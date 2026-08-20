@@ -1,0 +1,12 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+ init ──────────────────────────────
+~ ~/.zshrc   content differs
+~ 1 checked · 1 would change
+ 
+ ~/.zshrc ──────────────────────────
+ - export EDITOR=nvim
+ + export EDITOR=hx
+   alias ll=eza -l
