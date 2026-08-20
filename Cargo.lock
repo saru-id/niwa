@@ -557,6 +557,7 @@ name = "drills-runner"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "insta",
  "mlua",
  "rexpect",
  "tempfile",

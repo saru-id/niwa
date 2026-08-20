@@ -68,16 +68,31 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
         refuse_without_binary();
         return ExitCode::FAILURE;
     };
+    // Each scenario owns a thread, so one machine's slow command
+    // never waits on another's, and a panicking assertion takes down
+    // its own scenario instead of the run.
     let mut failed = 0usize;
-    for path in scenarios {
-        match scenario::load(path).and_then(|scenario| {
-            execute::scenario(&scenario, &niwa)
-                .map(|()| scenario.id.clone())
-                .map_err(|detail| format!("{} · {detail}", scenario.id))
-        }) {
-            Ok(id) => println!("✓ {id}"),
-            Err(detail) => {
+    let verdicts = std::thread::scope(|scope| {
+        // Every scenario starts before any of them is waited on.
+        let mut workers = Vec::new();
+        for path in scenarios {
+            workers.push(scope.spawn(|| one(path, &niwa)));
+        }
+        workers
+            .into_iter()
+            .map(std::thread::ScopedJoinHandle::join)
+            .collect::<Vec<_>>()
+    });
+    for (path, verdict) in scenarios.iter().zip(verdicts) {
+        match verdict {
+            Ok(Ok(id)) => println!("✓ {id}"),
+            Ok(Err(detail)) => {
                 println!("✗ {detail}");
+                failed += 1;
+            }
+            Err(_) => {
+                println!("✗ {} · it stopped on the panic above", path.display());
+                println!("  a snapshot that changed on purpose is taken with cargo insta review");
                 failed += 1;
             }
         }
@@ -88,6 +103,14 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// One scenario, from file to verdict. The id leads every line it
+/// prints, because the scenarios finish in whatever order they like.
+fn one(path: &Path, niwa: &Path) -> Result<String, String> {
+    let scenario = scenario::load(path)?;
+    execute::scenario(&scenario, niwa).map_err(|detail| format!("{} · {detail}", scenario.id))?;
+    Ok(scenario.id)
 }
 
 /// Every scenario file whose id holds the filter, in id order.

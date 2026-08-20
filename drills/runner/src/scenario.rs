@@ -31,6 +31,7 @@ pub enum Step {
 pub struct RunOptions {
     pub exit: i32,
     pub deadline: Duration,
+    pub snapshot: Option<String>,
     pub tty: Vec<Turn>,
 }
 
@@ -302,6 +303,7 @@ fn run_of(step: &Table, id: &str) -> Result<Step, String> {
         Ok(None) => RunOptions {
             exit: 0,
             deadline: DEFAULT_DEADLINE,
+            snapshot: None,
             tty: Vec::new(),
         },
         Err(error) => return Err(broke(id, &format!("a run step: {error}"))),
@@ -343,7 +345,7 @@ fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
         .get::<Option<i32>>("exit")
         .map_err(|error| broke(id, &format!("exit: {error}")))?
         .unwrap_or(0);
-    options
+    let snapshot = options
         .get::<Option<String>>("snapshot")
         .map_err(|error| broke(id, &format!("snapshot: {error}")))?;
     let deadline = match options
@@ -366,6 +368,7 @@ fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
     Ok(RunOptions {
         exit,
         deadline,
+        snapshot,
         tty,
     })
 }
@@ -476,6 +479,7 @@ mod tests {
         assert_eq!(command, &["niwa", "apply"]);
         assert_eq!(options.exit, 0);
         assert_eq!(options.deadline, Duration::from_millis(250));
+        assert_eq!(options.snapshot.as_deref(), Some("asks"));
         assert_eq!(options.tty.len(), 2);
         let Step::File { path, present } = &scenario.steps[3] else {
             panic!("the last step is a file assertion");

@@ -10,15 +10,16 @@ use crate::scenario::{RunOptions, Scenario, Step};
 pub fn scenario(scenario: &Scenario, niwa: &Path) -> Result<(), String> {
     let sandbox = Sandbox::new(&scenario.id)?;
     for (index, step) in scenario.steps.iter().enumerate() {
-        perform(step, &sandbox, niwa).map_err(|detail| format!("step {} · {detail}", index + 1))?;
+        perform(step, &sandbox, niwa, &scenario.id)
+            .map_err(|detail| format!("step {} · {detail}", index + 1))?;
     }
     Ok(())
 }
 
-fn perform(step: &Step, sandbox: &Sandbox, niwa: &Path) -> Result<(), String> {
+fn perform(step: &Step, sandbox: &Sandbox, niwa: &Path, id: &str) -> Result<(), String> {
     match step {
         Step::Config(source) => write_config(sandbox, source),
-        Step::Run { command, options } => run(sandbox, niwa, command, options),
+        Step::Run { command, options } => run(sandbox, niwa, command, options, id),
         Step::File { path, present } => assert_file(sandbox, path, *present),
     }
 }
@@ -36,12 +37,16 @@ fn run(
     niwa: &Path,
     command: &[String],
     options: &RunOptions,
+    id: &str,
 ) -> Result<(), String> {
     let spoken = command.join(" ");
     let mut spawned = sandbox.command(niwa);
     spawned.args(&command[1..]);
     let transcript = pty::converse(spawned, &options.tty, options.deadline)
         .map_err(|detail| format!("run \"{spoken}\" · {detail}"))?;
+    if let Some(name) = &options.snapshot {
+        compare(id, name, sandbox.home(), &transcript.text);
+    }
     if transcript.code == options.exit {
         return Ok(());
     }
@@ -51,6 +56,20 @@ fn run(
         options.exit,
         quoted(&transcript.text)
     ))
+}
+
+/// Hold the transcript against the snapshot of the same name. A
+/// mismatch panics, which the runner turns into one failed scenario.
+fn compare(id: &str, name: &str, home: &Path, text: &str) {
+    // The machine's home is a fresh temporary directory every run,
+    // and the summary line carries the seconds the run took. Both are
+    // true and neither is the screen's contract.
+    let text = text.replace(&home.display().to_string(), "[home]");
+    let mut settings = insta::Settings::clone_current();
+    settings.set_snapshot_path("../../snapshots");
+    settings.set_prepend_module_to_snapshot(false);
+    settings.add_filter(r"\d+\.\d+s", "[t]");
+    settings.bind(|| insta::assert_snapshot!(format!("{id}__{name}"), text));
 }
 
 /// The transcript, indented and barred, so a report never reads as

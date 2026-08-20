@@ -21,23 +21,29 @@ deny:
 verify: check coverage
 
 drills:
-	cargo build
+	cargo build --workspace
 	@for drill in drills/[0-9]*.sh; do \
 		NIWA_BIN="$(CURDIR)/target/debug/niwa" sh "$$drill" || exit 1; \
 	done
+	@NIWA_BIN="$(CURDIR)/target/debug/niwa" ./target/debug/drills run $(FILTER)
 
-# Coverage merges both testing tiers: the cargo tests and the drills,
-# all driving one instrumented binary. Drills carry most of the verb
-# coverage, so a report without them reads falsely thin.
+# Coverage merges every testing tier: the cargo tests, the drills and
+# the scenarios, all driving one instrumented binary. Drills carry
+# most of the verb coverage, so a report without them reads falsely
+# thin. The runner is instrumented too, and its own lines are left out
+# of the report: they measure the harness, not niwa.
 coverage:
 	@sh -c 'eval "$$(cargo llvm-cov show-env --export-prefix)" && \
 		cargo llvm-cov clean --workspace && \
-		cargo test && \
-		cargo build && \
+		cargo test --workspace && \
+		cargo build --workspace && \
 		for drill in drills/[0-9]*.sh; do \
 			NIWA_BIN="$$CARGO_LLVM_COV_TARGET_DIR/debug/niwa" sh "$$drill" || exit 1; \
 		done && \
-		cargo llvm-cov report'; status=$$?; rm -f default_*.profraw; exit $$status
+		NIWA_BIN="$$CARGO_LLVM_COV_TARGET_DIR/debug/niwa" \
+			"$$CARGO_LLVM_COV_TARGET_DIR/debug/drills" run && \
+		cargo llvm-cov report --ignore-filename-regex "drills/runner/"'; \
+		status=$$?; rm -f default_*.profraw; exit $$status
 
 # The documentation site has its own gate. It is separate from `check` on
 # purpose: a tool commit must never require building the site.

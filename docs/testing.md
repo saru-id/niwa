@@ -14,6 +14,13 @@ carve-out is documented here.
 - **Drills** (`drills/`) are
   hermetic end-to-end scenarios with numbered, self-checking steps.
   They assert on files first, and on captured output where the screen is the contract.
+- **Scenarios** (`drills/scenarios/`) are drills written as Luau
+  files and run by the development binary in `drills/runner`. The
+  runner builds the same throwaway home the shell drills use, drives
+  niwa through a real pseudo-terminal, and holds what the terminal
+  showed against a snapshot. `make drills` runs them after the shell
+  drills. Every scenario runs against stubs; nothing here reaches a
+  real machine.
 - **Snapshots** cover every screen the design mocks, through the one
   output layer.
 - **Simulations** run property-based converge, drift, and undo cycles
@@ -30,13 +37,15 @@ child writes its profile where `cargo llvm-cov` expects it instead of
 littering `default_*.profraw` into the working directory, and the
 coverage report sees the code that only the spawned binary exercises.
 Drills inherit the variable from the calling shell for the same
-reason.
+reason, and the scenario runner passes it to every niwa it spawns.
 
 ## Coverage, and what stays uncovered on purpose
 
-`make coverage` merges both testing tiers — the cargo tests and the
-drills — over one instrumented binary; drills carry most of the verb
-coverage, so a report without them reads falsely thin.
+`make coverage` merges the testing tiers — the cargo tests, the drills
+and the scenarios — over one instrumented binary; drills carry most of
+the verb coverage, so a report without them reads falsely thin. The
+runner's own lines are left out of the report: they measure the
+harness, not niwa.
 
 Some territory is uncovered by design, not by neglect. The list, so
 nobody re-derives it:
