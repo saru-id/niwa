@@ -58,7 +58,13 @@ fn main() -> ExitCode {
                 refuse_real_world();
                 return ExitCode::FAILURE;
             }
-            run(&discover(filter.as_deref()))
+            match discover(&Path::new(REPO).join("drills/scenarios"), filter.as_deref()) {
+                Ok(scenarios) => run(&scenarios),
+                Err(refusal) => {
+                    eprintln!("{refusal}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Verb::Replay { file } => run(&[file]),
     }
@@ -93,13 +99,19 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
                 failed += 1;
             }
             Err(_) => {
-                println!("✗ {} · it stopped on the panic above", path.display());
-                println!("  a snapshot that changed on purpose is taken with cargo insta review");
+                println!(
+                    "✗ {} · it stopped on the panic above",
+                    shown(path).display()
+                );
+                println!("  the scenario made no report of its own");
+                println!("  read the panic, then run that one scenario again");
+                println!("  the machine it ran on went away with the thread");
                 failed += 1;
             }
         }
     }
-    println!("{} · {failed} failed", count(scenarios.len(), "scenario"));
+    let plural = if scenarios.len() == 1 { "" } else { "s" };
+    println!("{} scenario{plural} · {failed} failed", scenarios.len());
     if failed == 0 {
         ExitCode::SUCCESS
     } else {
@@ -131,10 +143,21 @@ fn binary() -> PathBuf {
 }
 
 /// Every scenario file whose id holds the filter, in id order.
-fn discover(filter: Option<&str>) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(Path::new(REPO).join("drills/scenarios")) else {
-        return Vec::new();
-    };
+///
+/// A directory the runner cannot read and a filter that matches no id
+/// are both refusals. Either one would otherwise report a green run
+/// of nothing at all, which is the one verdict a gate must never give
+/// by accident.
+fn discover(directory: &Path, filter: Option<&str>) -> Result<Vec<PathBuf>, String> {
+    let entries = std::fs::read_dir(directory).map_err(|error| {
+        format!(
+            "✗ finding the scenarios\n  \
+             {} could not be read: {error}\n  \
+             run the drills from a checkout that still holds that directory\n  \
+             nothing was touched",
+            shown(directory).display()
+        )
+    })?;
     let mut found: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
@@ -142,22 +165,37 @@ fn discover(filter: Option<&str>) -> Vec<PathBuf> {
             path.extension()
                 .is_some_and(|extension| extension == "luau")
         })
-        .filter(|path| match (filter, path.file_stem()) {
-            (Some(filter), Some(stem)) => stem.to_string_lossy().contains(filter),
-            (Some(_), None) => false,
-            (None, _) => true,
+        .filter(|path| {
+            filter.is_none_or(|filter| {
+                path.file_stem()
+                    .is_some_and(|stem| stem.to_string_lossy().contains(filter))
+            })
         })
         .collect();
     found.sort();
-    found
+    if let Some(filter) = filter
+        && found.is_empty()
+    {
+        return Err(format!(
+            "✗ finding the scenarios whose id holds \"{filter}\"\n  \
+             no scenario id holds it\n  \
+             run the same command without the filter to see every scenario\n  \
+             nothing was touched"
+        ));
+    }
+    Ok(found)
 }
 
 /// The runner drives a binary somebody built; it never builds one.
+///
+/// The check is here rather than left to the terminal, which reports
+/// a missing binary as an aborted fork inside the transcript.
 fn refuse_without_binary(niwa: &Path) {
     eprintln!("✗ running the scenarios");
     eprintln!("  there is no binary at {}", niwa.display());
-    eprintln!("  the scenarios expect a built niwa, either at that path or at NIWA_BIN");
+    eprintln!("  the scenarios drive a built niwa, at that path or at NIWA_BIN");
     eprintln!("  build it with cargo build, or run make drills, which builds it first");
+    eprintln!("  nothing was touched");
 }
 
 /// The four questions, in order: the real world is a later tier and
@@ -169,11 +207,36 @@ fn refuse_real_world() {
     eprintln!("  nothing was touched");
 }
 
-/// `1 scenario`, `3 scenarios`, the way niwa's own output counts.
-fn count(n: usize, singular: &str) -> String {
-    if n == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{n} {singular}s")
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+
+    use super::*;
+
+    fn scenarios() -> PathBuf {
+        Path::new(REPO).join("drills/scenarios")
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_read_is_a_refusal() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let refused = discover(&elsewhere.path().join("gone"), None)
+            .err()
+            .unwrap();
+        assert!(refused.contains("could not be read"), "{refused}");
+        assert!(refused.contains("nothing was touched"), "{refused}");
+    }
+
+    #[test]
+    fn a_filter_that_selects_nothing_is_a_refusal() {
+        let refused = discover(&scenarios(), Some("no-scenario-holds-this"))
+            .err()
+            .unwrap();
+        assert!(refused.contains("no scenario id holds it"), "{refused}");
+    }
+
+    #[test]
+    fn without_a_filter_every_scenario_is_found() {
+        assert!(!discover(&scenarios(), None).unwrap().is_empty());
     }
 }
