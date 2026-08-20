@@ -55,10 +55,15 @@ harness, not niwa.
 Some territory is uncovered by design, not by neglect. The list, so
 nobody re-derives it:
 
-- **Interactive walks (residue).** The drills drive the key paths
-  through a pseudo-terminal — the apply walk's answers, the pull
-  review's four answers, the dashboard's keys. What stays manual is
-  the feel of it: editor round-trips and a human watching the screen.
+- **Interactive walks (residue).** The scenarios drive the key paths
+  through a pseudo-terminal: the apply walk's answers
+  (`interactive-apply-walk`, `interactive-diff`, `four-answers`), the
+  pull review's four answers (`four-answers`), and every key the
+  dashboard prints (`dashboard-keys`). What stays manual is the feel
+  of it, and the one answer that leaves niwa. `[e]dit` hands a
+  proposed line to `$EDITOR`, and only for settings flips and
+  unmanaged packages. The sandbox cannot build that fixture at this
+  version.
 - **The real machine's providers.** Password prompts under
   privileged apply, the real keychain, the real launchd, and the
   real package managers stay out of every gate by law. Drills prove
