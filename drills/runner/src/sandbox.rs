@@ -16,7 +16,7 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
-    /// A home, a bin holding the one stub, and the directories niwa's
+    /// A home, a bin holding the stubs, and the directories niwa's
     /// environment variables point at.
     pub fn new(id: &str) -> Result<Self, String> {
         let root = tempfile::Builder::new()
@@ -29,13 +29,12 @@ impl Sandbox {
             root.path().join("bin"),
             root.path().join("tmp"),
             root.path().join("managed"),
-            root.path().join("brew/Cellar"),
-            root.path().join("brew/Caskroom"),
         ] {
             std::fs::create_dir_all(&directory)
                 .map_err(|error| format!("the sandbox was not built: {error}"))?;
         }
-        stub_host_name(&root.path().join("bin/scutil"))?;
+        stub(&root.path().join("bin/scutil"), "drillhost")?;
+        stub(&root.path().join("bin/tput"), "80")?;
         Ok(Self { root, home })
     }
 
@@ -67,16 +66,14 @@ impl Sandbox {
             .env("HOME", &self.home)
             .env("PATH", path)
             .env("TERM", "xterm-256color")
-            .env("LANG", "C.UTF-8")
+            .env("LANG", "en_US.UTF-8")
             .env("TMPDIR", root.join("tmp"))
             .env("NIWA_MANAGED_PREFS", root.join("managed"))
             .env("HOMEBREW_PREFIX", root.join("brew"))
-            // A pty makes niwa pick the terminal shape. NO_COLOR keeps
-            // the marks and the layout and drops the escapes, and
-            // COLUMNS pins the width niwa reads, so a row truncates
-            // the same way on every machine.
+            // A pty makes niwa take the terminal path. NO_COLOR keeps
+            // the marks and the layout and drops the escape codes, so
+            // a snapshot holds what a person sees.
             .env("NO_COLOR", "1")
-            .env("COLUMNS", "80")
             .env("LLVM_PROFILE_FILE", self.profile());
         command
     }
@@ -91,12 +88,20 @@ impl Sandbox {
     }
 }
 
-/// scutil answers with a fixed name, so a stamp file never carries
-/// the developer machine's host name and every run stamps the same.
-fn stub_host_name(path: &Path) -> Result<(), String> {
+/// A tool that answers with one fixed word, first on the sandbox's
+/// PATH so the real one is never reached.
+///
+/// `scutil` names the host: a stamp file must never carry the
+/// developer machine's name, and every run must stamp the same.
+/// `tput cols` reports the width niwa truncates rows against. rexpect
+/// never sends TIOCSWINSZ, so the terminal is zero columns wide and
+/// the real tput answers from whatever terminfo holds for TERM. The
+/// stub takes that guess out of the snapshots.
+fn stub(path: &Path, answer: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt as _;
-    std::fs::write(path, "#!/bin/sh\necho \"drillhost\"\n")
-        .map_err(|error| format!("the scutil stub was not written: {error}"))?;
+    let name = path.display();
+    std::fs::write(path, format!("#!/bin/sh\necho \"{answer}\"\n"))
+        .map_err(|error| format!("the stub {name} was not written: {error}"))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .map_err(|error| format!("the scutil stub is not executable: {error}"))
+        .map_err(|error| format!("the stub {name} is not executable: {error}"))
 }
