@@ -10,6 +10,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod scenario;
+
 /// The repository root, fixed at compile time so the runner finds the
 /// scenarios from any working directory.
 const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -59,8 +61,19 @@ fn main() -> ExitCode {
 }
 
 fn run(scenarios: &[PathBuf]) -> ExitCode {
-    println!("{}", count(scenarios.len(), "scenario"));
-    ExitCode::SUCCESS
+    let mut failed = 0usize;
+    for path in scenarios {
+        if let Err(detail) = scenario::load(path) {
+            refuse_scenario(&detail);
+            failed += 1;
+        }
+    }
+    println!("{} · {failed} failed", count(scenarios.len(), "scenario"));
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// Every scenario file whose id holds the filter, in id order.
@@ -83,6 +96,14 @@ fn discover(filter: Option<&str>) -> Vec<PathBuf> {
         .collect();
     found.sort();
     found
+}
+
+/// A file the runner could not read is a red gate, not a skip.
+fn refuse_scenario(detail: &str) {
+    eprintln!("✗ loading a scenario file");
+    eprintln!("  {detail}");
+    eprintln!("  fix the file named above and run the drills again");
+    eprintln!("  nothing ran");
 }
 
 /// The four questions, in order: the real world is a later tier and
