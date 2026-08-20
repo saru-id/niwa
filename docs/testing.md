@@ -16,11 +16,16 @@ carve-out is documented here.
   They assert on files first, and on captured output where the screen is the contract.
 - **Scenarios** (`drills/scenarios/`) are drills written as Luau
   files and run by the development binary in `drills/runner`. The
-  runner builds the same throwaway home the shell drills use, drives
-  niwa through a real pseudo-terminal, and holds what the terminal
-  showed against a snapshot. `make drills` runs them after the shell
-  drills. Every scenario runs against stubs; nothing here reaches a
-  real machine.
+  runner gives each scenario a throwaway home, clears the environment
+  and points it at that sandbox, drives niwa through a real
+  pseudo-terminal, and holds what the terminal showed against a
+  snapshot. `make drills` runs them after the shell drills. Two stubs
+  stand first on the sandbox `PATH`: `scutil` answers with a fixed
+  host name, `tput` with a fixed width, so a snapshot carries neither
+  the developer's machine nor its terminal. The wider stub set the
+  shell drills install is not built at this version, so a scenario
+  that would reach brew, launchd, the keychain or the network belongs
+  in a shell drill until it is.
 - **Snapshots** cover every screen the design mocks, through the one
   output layer.
 - **Simulations** run property-based converge, drift, and undo cycles
