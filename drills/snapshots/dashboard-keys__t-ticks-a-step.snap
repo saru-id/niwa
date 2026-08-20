@@ -1,0 +1,13 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+ niwa · drillhost · 2 resources
+ 
+▸ 1 would change · file:~/.dash
+→ 1 manual step in the checklist · Sign in to Tailscale
+ 
+[a]pply  [p]lan  [r]eview  [t]ick  [u]pdate  [h]istory  [q]uit t
+ 1 · Sign in to Tailscale
+which one is done? (a number, or enter to cancel) 1
+✓ Sign in to Tailscale · ticked
