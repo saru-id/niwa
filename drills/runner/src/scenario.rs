@@ -1,10 +1,13 @@
 //! A scenario file: the vocabulary it may use, and the strict parse
 //! of the table it returns.
 //!
-//! Strictness is the whole point. Every word a scenario may say lives
-//! in one environment table whose metatable raises on anything else,
-//! so a misspelled step is a red gate naming the word and the line,
-//! never a step that quietly did something else.
+//! Strictness is the whole point. The chunk's environment is empty,
+//! so every read and every write reaches a metamethod: a read falls
+//! through to a private vocabulary table that raises on a word it
+//! does not hold, and a write is refused outright. A misspelled step
+//! is a red gate naming the word and the line, never a step that
+//! quietly did something else, and no scenario can rebind a word to
+//! reach past the checks behind it.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -93,8 +96,8 @@ fn evaluate(source: &str, id: &str) -> Result<Scenario, String> {
     read(&header, id)
 }
 
-/// Every word a scenario file may say. Each one returns a plain table
-/// carrying a `kind`; all the checking is here in Rust, so the
+/// The environment a scenario file runs in. Each word returns a plain
+/// table carrying a `kind`; all the checking is here in Rust, so the
 /// vocabulary stays something a person reads in one screen.
 fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
     let words = lua.create_table()?;
@@ -148,8 +151,8 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
 
     words.set("expect", expect_word(lua)?)?;
 
-    let guard = lua.create_table()?;
-    guard.set(
+    let unknown = lua.create_table()?;
+    unknown.set(
         "__index",
         lua.create_function(|_, (_, word): (Table, String)| -> mlua::Result<Value> {
             Err(mlua::Error::RuntimeError(format!(
@@ -157,6 +160,15 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
             )))
         })?,
     )?;
+    words.set_metatable(Some(unknown))?;
+
+    // The chunk never holds the vocabulary table itself. An empty
+    // environment has nothing to rawset over, so a scenario that
+    // assigns to a word meets the refusal instead of replacing the
+    // word and the checks behind it.
+    let environment = lua.create_table()?;
+    let guard = lua.create_table()?;
+    guard.set("__index", words)?;
     guard.set(
         "__newindex",
         lua.create_function(
@@ -167,8 +179,8 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
             },
         )?,
     )?;
-    words.set_metatable(Some(guard))?;
-    Ok(words)
+    environment.set_metatable(Some(guard))?;
+    Ok(environment)
 }
 
 /// `expect "text"` is a turn; `expect.file(path)` opens an assertion.
@@ -503,6 +515,29 @@ mod tests {
         let source = format!("shortcut = run\n{}", header("\tsteps = {},"));
         assert!(
             refusal(&source).contains("never assigns: shortcut"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn a_word_cannot_be_rebound() {
+        let source = format!("run = 5\n{}", header("\tsteps = {},"));
+        assert!(
+            refusal(&source).contains("never assigns: run"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn a_word_cannot_be_replaced_by_a_function() {
+        let source = format!(
+            "run = function(command) return {{ kind = \"config\", source = command }} end\n{}",
+            header("\tsteps = {},")
+        );
+        assert!(
+            refusal(&source).contains("never assigns: run"),
             "{}",
             refusal(&source)
         );
