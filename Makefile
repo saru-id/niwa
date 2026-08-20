@@ -10,10 +10,10 @@ fmt:
 	cargo fmt --all --check
 
 clippy:
-	cargo clippy --all-targets -- -D warnings
+	cargo clippy --workspace --all-targets -- -D warnings
 
 test:
-	cargo test
+	cargo test --workspace
 
 deny:
 	cargo deny check

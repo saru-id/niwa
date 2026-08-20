@@ -541,6 +541,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "drills-runner"
+version = "0.0.0"
+dependencies = [
+ "clap",
+]
+
+[[package]]
 name = "either"
 version = "1.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

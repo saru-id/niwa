@@ -1,0 +1,18 @@
+[package]
+name = "drills-runner"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+description = "Runs niwa's drill scenarios. Development only."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "drills"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[lints]
+workspace = true
