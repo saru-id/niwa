@@ -43,6 +43,12 @@ impl Sandbox {
         &self.home
     }
 
+    /// Leave the machine standing. A failure is worth reading in the
+    /// state that produced it, so nothing is swept away first.
+    pub fn keep(self) -> PathBuf {
+        self.root.keep()
+    }
+
     /// One niwa command, wired to this machine and nothing else.
     pub fn command(&self, niwa: &Path) -> Command {
         let root = self.root.path();

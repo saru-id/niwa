@@ -12,6 +12,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 mod execute;
 mod pty;
+mod report;
 mod sandbox;
 mod scenario;
 
@@ -64,10 +65,11 @@ fn main() -> ExitCode {
 }
 
 fn run(scenarios: &[PathBuf]) -> ExitCode {
-    let Some(niwa) = std::env::var_os("NIWA_BIN").map(PathBuf::from) else {
-        refuse_without_binary();
+    let niwa = binary();
+    if !niwa.exists() {
+        refuse_without_binary(&niwa);
         return ExitCode::FAILURE;
-    };
+    }
     // Each scenario owns a thread, so one machine's slow command
     // never waits on another's, and a panicking assertion takes down
     // its own scenario instead of the run.
@@ -86,8 +88,8 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
     for (path, verdict) in scenarios.iter().zip(verdicts) {
         match verdict {
             Ok(Ok(id)) => println!("✓ {id}"),
-            Ok(Err(detail)) => {
-                println!("✗ {detail}");
+            Ok(Err(report)) => {
+                println!("{report}");
                 failed += 1;
             }
             Err(_) => {
@@ -108,9 +110,17 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
 /// One scenario, from file to verdict. The id leads every line it
 /// prints, because the scenarios finish in whatever order they like.
 fn one(path: &Path, niwa: &Path) -> Result<String, String> {
-    let scenario = scenario::load(path)?;
-    execute::scenario(&scenario, niwa).map_err(|detail| format!("{} · {detail}", scenario.id))?;
+    let scenario = scenario::load(path).map_err(|detail| report::unreadable(path, &detail))?;
+    execute::scenario(&scenario, niwa)?;
     Ok(scenario.id)
+}
+
+/// The binary the scenarios drive. `make drills` names one; a person
+/// running a scenario by hand gets this checkout's own debug build,
+/// which is what the command a failure prints depends on.
+fn binary() -> PathBuf {
+    std::env::var_os("NIWA_BIN")
+        .map_or_else(|| Path::new(REPO).join("target/debug/niwa"), PathBuf::from)
 }
 
 /// Every scenario file whose id holds the filter, in id order.
@@ -136,11 +146,11 @@ fn discover(filter: Option<&str>) -> Vec<PathBuf> {
 }
 
 /// The runner drives a binary somebody built; it never builds one.
-fn refuse_without_binary() {
+fn refuse_without_binary(niwa: &Path) {
     eprintln!("✗ running the scenarios");
-    eprintln!("  NIWA_BIN names no binary, so there is nothing to drive");
-    eprintln!("  run the scenarios through make drills, which builds it first");
-    eprintln!("  nothing ran");
+    eprintln!("  there is no binary at {}", niwa.display());
+    eprintln!("  the scenarios expect a built niwa, either at that path or at NIWA_BIN");
+    eprintln!("  build it with cargo build, or run make drills, which builds it first");
 }
 
 /// The four questions, in order: the real world is a later tier and
