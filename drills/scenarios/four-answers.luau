@@ -54,6 +54,9 @@ return scenario {
 			niwa.file("~/.pull-s", { content = "s\n" })
 		]],
 		run "niwa apply --yes",
+		expect.file("~/.walk-a"):exists(),
+		expect.file("~/.pull-a"):exists(),
+		expect.file("~/.pull-e"):exists(),
 
 		given.config [[
 			local niwa = require("@niwa")

@@ -60,7 +60,7 @@ nobody re-derives it:
   (`interactive-apply-walk`, `interactive-diff`, `four-answers`), the
   pull review's four answers (`four-answers`), and every key the
   dashboard prints (`dashboard-keys`). What stays manual is the feel
-  of it, and the one answer that leaves niwa. `[e]dit` hands a
+  of it, and the one round-trip that leaves niwa. `[e]dit` hands a
   proposed line to `$EDITOR`, and only for settings flips and
   unmanaged packages. The sandbox cannot build that fixture at this
   version.

@@ -1,8 +1,8 @@
 --!strict
 -- Every key the dashboard prints, one run each. The screen is a view:
 -- a key runs the verb, and the verb's exit code is the dashboard's.
--- The dashboard reads a line (src/out.rs:290), so Esc is a byte on
--- that line and anything unrecognized backs out (dashboard.rs:117).
+-- The dashboard reads a line (Out::prompt), so Esc is a byte on that
+-- line and the key match's last arm backs out of anything else.
 return scenario {
 	name = "dashboard-keys",
 	cites = { "C12-13" },
@@ -28,6 +28,15 @@ return scenario {
 				expect "[a]pply  [p]lan  [r]eview  [t]ick  [u]pdate  [h]istory  [q]uit ",
 				send "\27",
 			},
+		},
+		expect.file("~/.dash"):absent(),
+
+		run "niwa" {
+			tty = {
+				expect "[a]pply  [p]lan  [r]eview  [t]ick  [u]pdate  [h]istory  [q]uit ",
+				send "z",
+			},
+			snapshot = "unrecognized-backs-out",
 		},
 		expect.file("~/.dash"):absent(),
 
@@ -70,6 +79,13 @@ return scenario {
 				send "1",
 			},
 			snapshot = "t-ticks-a-step",
+		},
+		run "niwa" {
+			tty = {
+				expect "[a]pply  [p]lan  [r]eview  [u]pdate  [h]istory  [q]uit ",
+				send "t",
+			},
+			snapshot = "an-unprinted-key-backs-out",
 		},
 		run "niwa" {
 			tty = {
