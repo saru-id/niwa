@@ -10,15 +10,17 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+use crate::contract::Contracts;
+
 pub struct Sandbox {
     root: TempDir,
     home: PathBuf,
 }
 
 impl Sandbox {
-    /// A home, a bin holding the stubs, and the directories niwa's
-    /// environment variables point at.
-    pub fn new(id: &str) -> Result<Self, String> {
+    /// A home, a bin holding the tools the contracts cover, and the
+    /// directories niwa's environment variables point at.
+    pub fn new(id: &str, contracts: &Contracts) -> Result<Self, String> {
         let root = tempfile::Builder::new()
             .prefix(&format!("drill-{id}-"))
             .tempdir()
@@ -33,8 +35,7 @@ impl Sandbox {
             std::fs::create_dir_all(&directory)
                 .map_err(|error| format!("the sandbox was not built: {error}"))?;
         }
-        stub(&root.path().join("bin/scutil"), "drillhost")?;
-        stub(&root.path().join("bin/tput"), "80")?;
+        contracts.plant(root.path())?;
         Ok(Self { root, home })
     }
 
@@ -86,22 +87,4 @@ impl Sandbox {
         std::env::var_os("LLVM_PROFILE_FILE")
             .unwrap_or_else(|| OsString::from(self.root.path().join("%p-%m.profraw")))
     }
-}
-
-/// A tool that answers with one fixed word, first on the sandbox's
-/// PATH so the real one is never reached.
-///
-/// `scutil` names the host: a stamp file must never carry the
-/// developer machine's name, and every run must stamp the same.
-/// `tput cols` reports the width niwa truncates rows against. rexpect
-/// never sends TIOCSWINSZ, so the terminal is zero columns wide and
-/// the real tput answers from whatever terminfo holds for TERM. The
-/// stub takes that guess out of the snapshots.
-fn stub(path: &Path, answer: &str) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let name = path.display();
-    std::fs::write(path, format!("#!/bin/sh\necho \"{answer}\"\n"))
-        .map_err(|error| format!("the stub {name} was not written: {error}"))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .map_err(|error| format!("the stub {name} is not executable: {error}"))
 }

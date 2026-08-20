@@ -59,7 +59,8 @@ pinned in place of what it weighs. For the crates in the dependency graph,
 
 ### serde and serde_json
 
-- Does: serialization for the journal and the `--json` interface.
+- Does: serialization for the journal and the `--json` interface, and
+  for the compiled drill contracts the runner hands the shim.
 - Why not our own: serde is the Rust serialization layer; a hand-rolled
   format would be a liability in a schema-versioned file.
 - Maintenance: dtolnay, current, foundational to the ecosystem.

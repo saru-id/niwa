@@ -7,10 +7,16 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+use contract::Contracts;
+
+mod contract;
 mod execute;
+mod inventory;
+mod luau;
 mod pty;
 mod report;
 mod sandbox;
@@ -76,25 +82,44 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
         refuse_without_binary(&niwa);
         return ExitCode::FAILURE;
     }
+    // The shim is built by the same `cargo build` as the binary under
+    // test, so it sits beside it wherever that was put.
+    let shim = niwa.with_file_name("niwa-drill-shim");
+    if !shim.exists() {
+        refuse_without_shim(&shim);
+        return ExitCode::FAILURE;
+    }
+    let contracts = match Contracts::load(&Path::new(REPO).join("drills/contracts"), shim) {
+        Ok(contracts) => contracts,
+        Err(detail) => {
+            eprintln!("{}", report::uncompiled(&detail));
+            return ExitCode::FAILURE;
+        }
+    };
     // Each scenario owns a thread, so one machine's slow command
     // never waits on another's, and a panicking assertion takes down
     // its own scenario instead of the run.
     let mut failed = 0usize;
+    let started = Instant::now();
     let verdicts = std::thread::scope(|scope| {
         // Every scenario starts before any of them is waited on.
         let mut workers = Vec::new();
         for path in scenarios {
-            workers.push(scope.spawn(|| one(path, &niwa)));
+            workers.push(scope.spawn(|| {
+                let started = Instant::now();
+                (one(path, &niwa, &contracts), started.elapsed())
+            }));
         }
         workers
             .into_iter()
             .map(std::thread::ScopedJoinHandle::join)
             .collect::<Vec<_>>()
     });
+    let wall = started.elapsed();
     for (path, verdict) in scenarios.iter().zip(verdicts) {
         match verdict {
-            Ok(Ok(id)) => println!("✓ {id}"),
-            Ok(Err(report)) => {
+            Ok((Ok(id), elapsed)) => println!("✓ {id} · {}", spelled(elapsed)),
+            Ok((Err(report), _)) => {
                 println!("{report}");
                 failed += 1;
             }
@@ -111,7 +136,11 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
         }
     }
     let plural = if scenarios.len() == 1 { "" } else { "s" };
-    println!("{} scenario{plural} · {failed} failed", scenarios.len());
+    println!(
+        "{} scenario{plural} · {failed} failed · {}",
+        scenarios.len(),
+        spelled(wall)
+    );
     if failed == 0 {
         ExitCode::SUCCESS
     } else {
@@ -120,11 +149,17 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
 }
 
 /// One scenario, from file to verdict.
-fn one(path: &Path, niwa: &Path) -> Result<String, String> {
+fn one(path: &Path, niwa: &Path, contracts: &Contracts) -> Result<String, String> {
     let named = shown(path);
     let scenario = scenario::load(path).map_err(|detail| report::unreadable(&named, &detail))?;
-    execute::scenario(&scenario, &named, niwa)?;
+    execute::scenario(&scenario, &named, niwa, contracts)?;
     Ok(scenario.id)
+}
+
+/// What a scenario cost, to a tenth of a second. This tier is
+/// budgeted in tens of seconds, so anything finer is noise.
+fn spelled(elapsed: Duration) -> String {
+    format!("{:.1}s", elapsed.as_secs_f64())
 }
 
 /// The path a report names. A discovered scenario hangs off a
@@ -194,6 +229,16 @@ fn refuse_without_binary(niwa: &Path) {
     eprintln!("✗ running the scenarios");
     eprintln!("  there is no binary at {}", niwa.display());
     eprintln!("  the scenarios drive a built niwa, at that path or at NIWA_BIN");
+    eprintln!("  build it with cargo build, or run make drills, which builds it first");
+    eprintln!("  nothing was touched");
+}
+
+/// Every tool a scenario's machine offers is a symlink to the shim,
+/// so without it the machine has no tools at all.
+fn refuse_without_shim(shim: &Path) {
+    eprintln!("✗ running the scenarios");
+    eprintln!("  there is no shim at {}", shim.display());
+    eprintln!("  every tool on a scenario's machine is a symlink to that binary");
     eprintln!("  build it with cargo build, or run make drills, which builds it first");
     eprintln!("  nothing was touched");
 }

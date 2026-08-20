@@ -560,6 +560,8 @@ dependencies = [
  "insta",
  "mlua",
  "rexpect",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

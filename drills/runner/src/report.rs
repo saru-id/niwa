@@ -78,6 +78,18 @@ impl Failure {
     }
 }
 
+/// A contract that will not compile stops the run before a machine
+/// is built, so no scenario reads it as a tool that failed.
+pub fn uncompiled(detail: &str) -> String {
+    format!(
+        "✗ compiling the contracts\n  \
+         {detail}\n  \
+         a contract says only the words drills/contract.d.luau declares\n  \
+         fix the file, then run the drills again\n  \
+         nothing was touched"
+    )
+}
+
 /// A file the runner could not read is a red gate, not a skip.
 pub fn unreadable(path: &Path, detail: &str) -> String {
     format!(

@@ -1,18 +1,12 @@
 //! A scenario file: the vocabulary it may use, and the strict parse
-//! of the table it returns.
-//!
-//! Strictness is the whole point. The chunk's environment is empty,
-//! so every read and every write reaches a metamethod: a read falls
-//! through to a private vocabulary table that raises on a word it
-//! does not hold, and a write is refused outright. A misspelled step
-//! is a red gate naming the word and the line, never a step that
-//! quietly did something else, and no scenario can rebind a word to
-//! reach past the checks behind it.
+//! of the table it returns. `luau.rs` holds the strictness itself.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use mlua::{Lua, Table, Value, VmState};
+use mlua::{Lua, Table};
+
+use crate::luau::{broke, only, text};
 
 /// One scenario, read and ready to run.
 pub struct Scenario {
@@ -44,14 +38,6 @@ pub enum Turn {
     Send(String),
 }
 
-/// A scenario file declares steps and computes nothing, so a file
-/// that has not finished in five seconds is looping.
-const TIME_LIMIT: Duration = Duration::from_secs(5);
-
-/// Far past the few dozen tables a scenario file builds, and still
-/// short of a machine a runaway table could exhaust.
-const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
-
 /// The deadline a run step carries when it names none. A stub-world
 /// step that has not answered in thirty seconds is hung, and one
 /// scenario is budgeted in seconds.
@@ -71,28 +57,16 @@ pub fn load(path: &Path) -> Result<Scenario, String> {
 /// returned. The id is the file's stem, so the read can hold the
 /// scenario to the name of the file it lives in.
 fn evaluate(source: &str, id: &str) -> Result<Scenario, String> {
-    let lua = Lua::new();
-    let broke = |error: mlua::Error| format!("{id}.luau: {error}");
-    lua.set_memory_limit(MEMORY_LIMIT).map_err(broke)?;
-
-    let limit = Instant::now() + TIME_LIMIT;
-    lua.set_interrupt(move |_| {
-        if Instant::now() < limit {
-            Ok(VmState::Continue)
-        } else {
-            Err(mlua::Error::RuntimeError(
-                "the scenario file ran past its time limit".to_string(),
-            ))
-        }
-    });
-
-    let words = vocabulary(&lua).map_err(broke)?;
+    let raised = |error: mlua::Error| format!("{id}.luau: {error}");
+    let lua = crate::luau::interpreter("scenario").map_err(raised)?;
+    let words = vocabulary(&lua).map_err(raised)?;
+    let environment = crate::luau::environment(&lua, words, "scenario").map_err(raised)?;
     let header: Table = lua
         .load(source)
         .set_name(format!("@{id}.luau"))
-        .set_environment(words)
+        .set_environment(environment)
         .call(())
-        .map_err(broke)?;
+        .map_err(raised)?;
     read(&header, id)
 }
 
@@ -150,37 +124,7 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
     )?;
 
     words.set("expect", expect_word(lua)?)?;
-
-    let unknown = lua.create_table()?;
-    unknown.set(
-        "__index",
-        lua.create_function(|_, (_, word): (Table, String)| -> mlua::Result<Value> {
-            Err(mlua::Error::RuntimeError(format!(
-                "unknown scenario word: {word}"
-            )))
-        })?,
-    )?;
-    words.set_metatable(Some(unknown))?;
-
-    // The chunk never holds the vocabulary table itself. An empty
-    // environment has nothing to rawset over, so a scenario that
-    // assigns to a word meets the refusal instead of replacing the
-    // word and the checks behind it.
-    let environment = lua.create_table()?;
-    let guard = lua.create_table()?;
-    guard.set("__index", words)?;
-    guard.set(
-        "__newindex",
-        lua.create_function(
-            |_, (_, word, _): (Table, String, Value)| -> mlua::Result<()> {
-                Err(mlua::Error::RuntimeError(format!(
-                    "a scenario file declares and never assigns: {word}"
-                )))
-            },
-        )?,
-    )?;
-    environment.set_metatable(Some(guard))?;
-    Ok(environment)
+    Ok(words)
 }
 
 /// `expect "text"` is a turn; `expect.file(path)` opens an assertion.
@@ -418,33 +362,6 @@ fn duration_of(spelled: &str, id: &str) -> Result<Duration, String> {
         .parse()
         .map(Duration::from_secs)
         .map_err(|_| unmeasured())
-}
-
-/// Refuse every key outside the known set, naming the key. A table
-/// that quietly ignored `snapsot` would assert nothing, and say so to
-/// nobody.
-fn only(table: &Table, known: &[&str], whose: &str, id: &str) -> Result<(), String> {
-    for pair in table.pairs::<Value, Value>() {
-        let (key, _) = pair.map_err(|error| broke(id, &format!("{whose}: {error}")))?;
-        match key.as_string().map(mlua::LuaString::to_string_lossy) {
-            Some(name) if known.contains(&name.as_str()) => {}
-            Some(name) => return Err(broke(id, &format!("unknown key in {whose}: {name}"))),
-            None => {
-                return Err(broke(id, &format!("{whose} holds a key that is not text")));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn text(table: &Table, key: &str, whose: &str, id: &str) -> Result<String, String> {
-    table
-        .get::<String>(key)
-        .map_err(|error| broke(id, &format!("{whose} needs {key}: {error}")))
-}
-
-fn broke(id: &str, detail: &str) -> String {
-    format!("{id}.luau: {detail}")
 }
 
 #[cfg(test)]

@@ -19,13 +19,18 @@ carve-out is documented here.
   runner gives each scenario a throwaway home, clears the environment
   and points it at that sandbox, drives niwa through a real
   pseudo-terminal, and holds what the terminal showed against a
-  snapshot. `make drills` runs them after the shell drills. Two stubs
-  stand first on the sandbox `PATH`: `scutil` answers with a fixed
-  host name, `tput` with a fixed width, so a snapshot carries neither
-  the developer's machine nor its terminal. The wider stub set the
-  shell drills install is not built at this version, so a scenario
-  that would reach brew, launchd, the keychain or the network belongs
-  in a shell drill until it is.
+  snapshot. `make drills` runs them after the shell drills.
+- **Contracts** (`drills/contracts/`) say what a scenario's machine
+  offers. One Luau file per tool lists every invocation niwa makes of
+  it, the niwa code that makes it, and the answer it gets. The runner
+  compiles them onto each machine and links every named tool to one
+  shim binary, so an argv shape no contract holds is a refusal rather
+  than a fall-through to the developer's own tools. `scutil` answers
+  with a fixed host name and `tput` with a fixed width, so a snapshot
+  carries neither the developer's machine nor its terminal. The wider
+  tool set is not inventoried at this version, so a scenario that
+  would reach brew, launchd, the keychain or the network belongs in a
+  shell drill until it is.
 - **Snapshots** cover every screen the design mocks, through the one
   output layer.
 - **Simulations** run property-based converge, drift, and undo cycles

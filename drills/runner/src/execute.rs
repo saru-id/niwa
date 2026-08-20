@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::contract::Contracts;
 use crate::pty;
 use crate::report::{Failure, Trouble};
 use crate::sandbox::Sandbox;
@@ -10,8 +11,13 @@ use crate::scenario::{RunOptions, Scenario, Step};
 /// Run every step in order, on a machine of this scenario's own. A
 /// scenario that fails keeps its machine, so the state that produced
 /// the failure is still there to read.
-pub fn scenario(scenario: &Scenario, source: &Path, niwa: &Path) -> Result<(), String> {
-    let sandbox = Sandbox::new(&scenario.id).map_err(|happened| {
+pub fn scenario(
+    scenario: &Scenario,
+    source: &Path,
+    niwa: &Path,
+    contracts: &Contracts,
+) -> Result<(), String> {
+    let sandbox = Sandbox::new(&scenario.id, contracts).map_err(|happened| {
         Failure {
             id: scenario.id.clone(),
             doing: "building the machine".to_string(),
