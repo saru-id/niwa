@@ -10,7 +10,7 @@ use crate::scenario::{RunOptions, Scenario, Step};
 /// Run every step in order, on a machine of this scenario's own. A
 /// scenario that fails keeps its machine, so the state that produced
 /// the failure is still there to read.
-pub fn scenario(scenario: &Scenario, niwa: &Path) -> Result<(), String> {
+pub fn scenario(scenario: &Scenario, source: &Path, niwa: &Path) -> Result<(), String> {
     let sandbox = Sandbox::new(&scenario.id).map_err(|happened| {
         Failure {
             id: scenario.id.clone(),
@@ -19,6 +19,7 @@ pub fn scenario(scenario: &Scenario, niwa: &Path) -> Result<(), String> {
                 happened,
                 "every scenario runs on a temporary home of its own".to_string(),
             ),
+            source: source.to_path_buf(),
             machine: None,
         }
         .render()
@@ -29,6 +30,7 @@ pub fn scenario(scenario: &Scenario, niwa: &Path) -> Result<(), String> {
                 id: scenario.id.clone(),
                 doing: format!("step {} · {}", index + 1, spoken(step)),
                 trouble,
+                source: source.to_path_buf(),
                 machine: Some(sandbox.keep()),
             }
             .render());
@@ -78,7 +80,7 @@ fn run(
     spawned.args(&command[1..]);
     let transcript = pty::converse(spawned, &options.tty, options.deadline)?;
     if let Some(name) = &options.snapshot {
-        compare(id, name, sandbox.home(), &transcript.text);
+        compare(id, name, sandbox, &transcript.text)?;
     }
     if transcript.code == options.exit {
         return Ok(());
@@ -87,21 +89,54 @@ fn run(
         happened: format!("it exited {}", transcript.code),
         expected: format!("the scenario expects exit {}", options.exit),
         seen: Some(transcript.text),
+        next: None,
     })
 }
 
-/// Hold the transcript against the snapshot of the same name. A
-/// mismatch panics, which the runner turns into one failed scenario.
-fn compare(id: &str, name: &str, home: &Path, text: &str) {
-    // The machine's home is a fresh temporary directory every run,
-    // and the summary line carries the seconds the run took. Both are
-    // true and neither is the screen's contract.
-    let text = text.replace(&home.display().to_string(), "[home]");
+/// Hold the transcript against the snapshot of the same name.
+///
+/// insta reports a mismatch by panicking, once it has printed the
+/// difference and written the new snapshot beside the old one.
+/// Catching that unwind keeps both, and keeps the machine: an unwind
+/// through the runner would take the sandbox down with it.
+fn compare(id: &str, name: &str, sandbox: &Sandbox, text: &str) -> Result<(), Trouble> {
+    let text = scrubbed(sandbox, text);
     let mut settings = insta::Settings::clone_current();
     settings.set_snapshot_path("../../snapshots");
     settings.set_prepend_module_to_snapshot(false);
+    // The summary line carries the seconds the run took. That is
+    // true, and it is not the screen's contract.
     settings.add_filter(r"\d+\.\d+s", "[t]");
-    settings.bind(|| insta::assert_snapshot!(format!("{id}__{name}"), text));
+    let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        settings.bind(|| insta::assert_snapshot!(format!("{id}__{name}"), text));
+    }));
+    if held.is_ok() {
+        return Ok(());
+    }
+    Err(Trouble {
+        happened: format!("the terminal did not show what snapshot {name} holds"),
+        expected: "the difference is printed above, and the new snapshot sits beside the old one"
+            .to_string(),
+        seen: None,
+        next: Some(
+            "run cargo insta review to accept a snapshot you changed on purpose".to_string(),
+        ),
+    })
+}
+
+/// A transcript with this machine's own paths taken out. The sandbox
+/// is a fresh temporary directory every run, and macOS reaches it
+/// through both `/var` and `/private/var`, so a path can arrive
+/// spelled either way.
+fn scrubbed(sandbox: &Sandbox, text: &str) -> String {
+    let mut text = text.to_string();
+    for (place, name) in [(sandbox.home(), "[home]"), (sandbox.root(), "[machine]")] {
+        if let Ok(resolved) = place.canonicalize() {
+            text = text.replace(&resolved.display().to_string(), name);
+        }
+        text = text.replace(&place.display().to_string(), name);
+    }
+    text
 }
 
 fn assert_file(sandbox: &Sandbox, path: &str, present: bool) -> Result<(), Trouble> {

@@ -43,6 +43,13 @@ impl Sandbox {
         &self.home
     }
 
+    /// Everything the environment points at sits under this: the
+    /// temporary directory, the managed preferences, the package
+    /// prefix. A snapshot may hold none of them.
+    pub fn root(&self) -> &Path {
+        self.root.path()
+    }
+
     /// Leave the machine standing. A failure is worth reading in the
     /// state that produced it, so nothing is swept away first.
     pub fn keep(self) -> PathBuf {

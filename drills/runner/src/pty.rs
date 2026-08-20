@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use rexpect::error::Error;
 use rexpect::process::{Signal, WaitStatus};
-use rexpect::session::{Options, spawn_with_options};
+use rexpect::session::{Options, PtySession, spawn_with_options};
 
 use crate::report::Trouble;
 use crate::scenario::Turn;
@@ -22,10 +22,18 @@ pub struct Transcript {
 /// stuck command does not hold the whole scenario.
 const KILL_GRACE_MS: u64 = 2_000;
 
-/// Run the command, answering the prompts the turns name. The
-/// deadline is enforced twice: once per wait by the pty reader, and
-/// once for the whole conversation here, so a command that answers
-/// every prompt slowly still has a bound.
+/// How often the runner asks a finished command for its exit status.
+/// Twenty milliseconds is under the time a person notices and far
+/// above the cost of one waitpid.
+const STATUS_POLL_MS: u64 = 20;
+
+/// Run the command, answering the prompts the turns name.
+///
+/// The pty reader restarts the deadline on every wait, so the budget
+/// is checked either side of each one, including the wait for the end
+/// of output and the poll for the exit status. The runner kills the
+/// command at the first overrun, which bounds a conversation by the
+/// budget plus one overrunning wait.
 pub fn converse(
     command: Command,
     turns: &[Turn],
@@ -49,6 +57,9 @@ pub fn converse(
 
     let mut text = String::new();
     for turn in turns {
+        if let Some(overrun) = overrun(&mut session, budget, deadline, &text) {
+            return Err(overrun);
+        }
         match turn {
             Turn::Expect(wanted) => {
                 let before = session
@@ -66,37 +77,25 @@ pub fn converse(
                     happened: format!("the answer \"{keys}\" did not reach the terminal: {error}"),
                     expected: "every prompt this scenario names gets an answer".to_string(),
                     seen: Some(as_the_screen_showed(&text)),
+                    next: None,
                 })?;
                 text.push_str(keys);
                 text.push('\n');
             }
         }
-        if Instant::now() > budget {
-            let _ = session.process_mut().kill(Signal::SIGKILL);
-            return Err(Trouble {
-                happened: format!(
-                    "the command ran past its {} second deadline and was killed",
-                    deadline.as_secs()
-                ),
-                expected: "the whole step finishes inside that deadline".to_string(),
-                seen: Some(as_the_screen_showed(&text)),
-            });
-        }
+    }
+    if let Some(overrun) = overrun(&mut session, budget, deadline, &text) {
+        return Err(overrun);
     }
 
     let tail = session.exp_eof().map_err(|error| Trouble {
         happened: format!("the command never finished: {error}"),
         expected: "the command ends on its own once its prompts are answered".to_string(),
         seen: Some(as_the_screen_showed(&text)),
+        next: None,
     })?;
     text.push_str(&from_byte_per_char(&tail));
-    let status = session.process().wait().map_err(|error| {
-        Trouble::plain(
-            format!("the exit status did not come back: {error}"),
-            "every command reports how it ended".to_string(),
-        )
-    })?;
-    match status {
+    match reap(&mut session, budget, deadline, &text)? {
         WaitStatus::Exited(_, code) => Ok(Transcript {
             text: as_the_screen_showed(&text),
             code,
@@ -105,12 +104,70 @@ pub fn converse(
             happened: format!("the command was killed by {signal}"),
             expected: "the command exits on its own".to_string(),
             seen: Some(as_the_screen_showed(&text)),
+            next: None,
         }),
         other => Err(Trouble {
             happened: format!("the command ended as {other:?}"),
             expected: "the command exits on its own".to_string(),
             seen: Some(as_the_screen_showed(&text)),
+            next: None,
         }),
+    }
+}
+
+/// The budget, checked either side of a wait. A command still running
+/// past it is killed here, because nothing else in the conversation
+/// will stop it.
+fn overrun(
+    session: &mut PtySession,
+    budget: Instant,
+    deadline: Duration,
+    text: &str,
+) -> Option<Trouble> {
+    if Instant::now() <= budget {
+        return None;
+    }
+    let _ = session.process_mut().kill(Signal::SIGKILL);
+    Some(Trouble {
+        happened: format!(
+            "the command ran past its {} second deadline and was killed",
+            deadline.as_secs()
+        ),
+        expected: "the whole step finishes inside that deadline".to_string(),
+        seen: Some(as_the_screen_showed(text)),
+        next: None,
+    })
+}
+
+/// The exit status, polled rather than waited on.
+///
+/// The end of output is not the end of the command: a grandchild can
+/// hold the terminal open, and a command can close its own output and
+/// keep running. A blocking wait on either has no bound, so the poll
+/// carries the budget the rest of the conversation carries.
+fn reap(
+    session: &mut PtySession,
+    budget: Instant,
+    deadline: Duration,
+    text: &str,
+) -> Result<WaitStatus, Trouble> {
+    loop {
+        match session.process().status() {
+            Some(WaitStatus::StillAlive) => {}
+            Some(status) => return Ok(status),
+            None => {
+                return Err(Trouble {
+                    happened: "the exit status did not come back".to_string(),
+                    expected: "every command reports how it ended".to_string(),
+                    seen: Some(as_the_screen_showed(text)),
+                    next: None,
+                });
+            }
+        }
+        if let Some(overrun) = overrun(session, budget, deadline, text) {
+            return Err(overrun);
+        }
+        std::thread::sleep(Duration::from_millis(STATUS_POLL_MS));
     }
 }
 
@@ -136,6 +193,7 @@ fn unanswered(wanted: &str, error: &Error, text: &str) -> Trouble {
         happened,
         expected: "the scenario waits for that text, then answers it".to_string(),
         seen: Some(as_the_screen_showed(&seen)),
+        next: None,
     }
 }
 
@@ -170,4 +228,44 @@ fn as_the_screen_showed(raw: &str) -> String {
         .map(|line| line.rsplit_once('\r').map_or(line, |(_, last)| last))
         .collect::<Vec<&str>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+
+    use super::*;
+
+    /// Three waits of four hundred milliseconds each sit inside an
+    /// eight hundred millisecond per-wait timeout and outside an
+    /// eight hundred millisecond budget. Only the budget stops this,
+    /// and the last command holds the terminal open after its parent
+    /// dies, which is the case a blocking wait never returns from.
+    #[test]
+    fn the_budget_stops_a_command_no_single_wait_would() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("echo a; sleep 0.4; echo b; sleep 0.4; echo c; sleep 0.4; echo d; sleep 5");
+        let turns: Vec<Turn> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|wanted| Turn::Expect((*wanted).to_string()))
+            .collect();
+
+        let started = Instant::now();
+        let trouble = converse(command, &turns, Duration::from_millis(800))
+            .err()
+            .unwrap();
+
+        assert!(
+            trouble.happened.contains("was killed"),
+            "{}",
+            trouble.happened
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the command outlived its budget by {:?}",
+            started.elapsed()
+        );
+    }
 }

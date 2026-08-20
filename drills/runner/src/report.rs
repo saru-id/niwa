@@ -1,9 +1,9 @@
 //! What a failed scenario says.
 //!
 //! Every report answers the same four questions in order: what was
-//! being done, what happened, what the scenario expected, and what to
-//! do next. The last line is one command that runs the same scenario
-//! again, so nobody has to reconstruct it from the report.
+//! being done, what happened, what to do next, and what state the
+//! machine is in. What to do next is always a command that runs the
+//! same scenario again, so nobody has to rebuild it from the report.
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +13,9 @@ pub struct Trouble {
     pub expected: String,
     /// The transcript, when the step had a terminal.
     pub seen: Option<String>,
+    /// What to do about this trouble in particular, when running the
+    /// scenario again is not the whole answer.
+    pub next: Option<String>,
 }
 
 impl Trouble {
@@ -21,6 +24,7 @@ impl Trouble {
             happened,
             expected,
             seen: None,
+            next: None,
         }
     }
 }
@@ -31,6 +35,10 @@ pub struct Failure {
     /// The step, and the word the scenario used for it.
     pub doing: String,
     pub trouble: Trouble,
+    /// The scenario file as the reproduce line should spell it. A
+    /// replayed scenario lives wherever it was given from, which is
+    /// not always under `drills/scenarios`.
+    pub source: PathBuf,
     /// Where the machine was left standing, for reading afterwards.
     pub machine: Option<PathBuf>,
 }
@@ -54,14 +62,18 @@ impl Failure {
                 let _ = writeln!(report, "    | {line}");
             }
         }
-        if let Some(machine) = &self.machine {
-            let _ = writeln!(report, "  the machine is kept at {}", machine.display());
+        if let Some(next) = &self.trouble.next {
+            let _ = writeln!(report, "  {next}");
         }
-        let _ = write!(
+        let _ = writeln!(
             report,
-            "  reproduce: cargo run -q -p drills-runner -- replay drills/scenarios/{}.luau",
-            self.id
+            "  reproduce: cargo run -q -p drills-runner -- replay {}",
+            self.source.display()
         );
+        let _ = match &self.machine {
+            Some(machine) => write!(report, "  the machine is kept at {}", machine.display()),
+            None => write!(report, "  no machine was built"),
+        };
         report
     }
 }
@@ -72,7 +84,8 @@ pub fn unreadable(path: &Path, detail: &str) -> String {
         "✗ reading {}\n  \
          {detail}\n  \
          a scenario says only the words drills/scenario.d.luau declares\n  \
-         fix the file, then run the drills again",
+         fix the file, then run the drills again\n  \
+         nothing was touched",
         path.display()
     )
 }

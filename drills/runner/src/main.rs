@@ -107,12 +107,19 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
     }
 }
 
-/// One scenario, from file to verdict. The id leads every line it
-/// prints, because the scenarios finish in whatever order they like.
+/// One scenario, from file to verdict.
 fn one(path: &Path, niwa: &Path) -> Result<String, String> {
-    let scenario = scenario::load(path).map_err(|detail| report::unreadable(path, &detail))?;
-    execute::scenario(&scenario, niwa)?;
+    let named = shown(path);
+    let scenario = scenario::load(path).map_err(|detail| report::unreadable(&named, &detail))?;
+    execute::scenario(&scenario, &named, niwa)?;
     Ok(scenario.id)
+}
+
+/// The path a report names. A discovered scenario hangs off a
+/// compile-time root, and that root spelled out in full is no command
+/// anybody wants to read or retype.
+fn shown(path: &Path) -> PathBuf {
+    path.strip_prefix(REPO).unwrap_or(path).to_path_buf()
 }
 
 /// The binary the scenarios drive. `make drills` names one; a person
