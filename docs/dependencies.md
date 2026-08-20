@@ -162,6 +162,23 @@ pinned in place of what it weighs. For the crates in the dependency graph,
 - Weight: dev-only (rand and friends).
 - License: MIT OR Apache-2.0.
 
+### rexpect
+
+- Does: drives niwa through a real pseudo-terminal in the drill runner. It
+  spawns the binary, waits for a prompt, answers it, and reads the exit
+  status, which is what the `/usr/bin/script -q` and `perl alarm` pair does
+  for the shell drills.
+- Why not our own: a correct expect loop is forkpty, non-blocking reads, a
+  deadline on every wait, and a bounded kill on the way out. Each of those
+  has a way to go wrong that only shows up as a flaky test, which is the one
+  thing this tier may not have.
+- Maintenance: the rust-cli organization, current, releases through 2026,
+  edition 2024.
+- Weight: the drill runner's alone; niwa's own manifest is untouched, so
+  nothing reaches the release binary (comma, nix, regex, and tempfile and
+  thiserror, which are already here). The optional `which` feature stays off.
+- License: MIT OR Apache-2.0.
+
 ### cargo-llvm-cov
 
 - Does: produces the coverage report `make verify` adds. It instruments

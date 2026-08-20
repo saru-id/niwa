@@ -11,6 +11,35 @@ use std::time::{Duration, Instant};
 
 use mlua::{Lua, Table, Value, VmState};
 
+/// One scenario, read and ready to run.
+pub struct Scenario {
+    pub id: String,
+    pub steps: Vec<Step>,
+}
+
+pub enum Step {
+    /// Write this `init.luau` on the machine.
+    Config(String),
+    Run {
+        command: Vec<String>,
+        options: RunOptions,
+    },
+    /// A path that must be there, or must not be.
+    File { path: String, present: bool },
+}
+
+pub struct RunOptions {
+    pub exit: i32,
+    pub deadline: Duration,
+    pub tty: Vec<Turn>,
+}
+
+/// One turn of a conversation on the terminal.
+pub enum Turn {
+    Expect(String),
+    Send(String),
+}
+
 /// A scenario file declares steps and computes nothing, so a file
 /// that has not finished in five seconds is looping.
 const TIME_LIMIT: Duration = Duration::from_secs(5);
@@ -19,7 +48,12 @@ const TIME_LIMIT: Duration = Duration::from_secs(5);
 /// short of a machine a runaway table could exhaust.
 const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 
-pub fn load(path: &Path) -> Result<(), String> {
+/// The deadline a run step carries when it names none. A stub-world
+/// step that has not answered in thirty seconds is hung, and one
+/// scenario is budgeted in seconds.
+const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
+
+pub fn load(path: &Path) -> Result<Scenario, String> {
     let id = path
         .file_stem()
         .map(|id| id.to_string_lossy().into_owned())
@@ -32,7 +66,7 @@ pub fn load(path: &Path) -> Result<(), String> {
 /// Evaluate the file against the vocabulary, then read what it
 /// returned. The id is the file's stem, so the read can hold the
 /// scenario to the name of the file it lives in.
-fn evaluate(source: &str, id: &str) -> Result<(), String> {
+fn evaluate(source: &str, id: &str) -> Result<Scenario, String> {
     let lua = Lua::new();
     let broke = |error: mlua::Error| format!("{id}.luau: {error}");
     lua.set_memory_limit(MEMORY_LIMIT).map_err(broke)?;
@@ -181,7 +215,7 @@ fn file_step(lua: &Lua, assertion: &Table, present: bool) -> mlua::Result<Table>
     Ok(step)
 }
 
-fn read(header: &Table, id: &str) -> Result<(), String> {
+fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     only(
         header,
         &["name", "cites", "base", "steps"],
@@ -212,11 +246,15 @@ fn read(header: &Table, id: &str) -> Result<(), String> {
     let listed: Table = header
         .get("steps")
         .map_err(|error| broke(id, &format!("the scenario has no steps: {error}")))?;
+    let mut steps = Vec::new();
     for step in listed.sequence_values::<Table>() {
         let step = step.map_err(|error| broke(id, &format!("a step is not a step: {error}")))?;
-        step_is_whole(&step, id)?;
+        steps.push(step_of(&step, id)?);
     }
-    Ok(())
+    Ok(Scenario {
+        id: id.to_string(),
+        steps,
+    })
 }
 
 /// Claims matrix rows read `C07-02`; anything else cites nothing.
@@ -242,80 +280,101 @@ fn cites(header: &Table, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn step_is_whole(step: &Table, id: &str) -> Result<(), String> {
+fn step_of(step: &Table, id: &str) -> Result<Step, String> {
     let kind = text(step, "kind", "a step", id)?;
     match kind.as_str() {
-        "config" => text(step, "source", "a config step", id).map(drop),
-        "file" => text(step, "path", "a file assertion", id).map(drop),
-        "run" => run_is_whole(step, id),
+        "config" => Ok(Step::Config(text(step, "source", "a config step", id)?)),
+        "file" => Ok(Step::File {
+            path: text(step, "path", "a file assertion", id)?,
+            present: step
+                .get("present")
+                .map_err(|error| broke(id, &format!("a file assertion: {error}")))?,
+        }),
+        "run" => run_of(step, id),
         other => Err(broke(id, &format!("unknown step: {other}"))),
     }
 }
 
-fn run_is_whole(step: &Table, id: &str) -> Result<(), String> {
-    command(&text(step, "command", "a run step", id)?, id)?;
-    match step.get::<Option<Table>>("options") {
-        Ok(Some(options)) => options_are_whole(&options, id),
-        Ok(None) => Ok(()),
-        Err(error) => Err(broke(id, &format!("a run step: {error}"))),
-    }
+fn run_of(step: &Table, id: &str) -> Result<Step, String> {
+    let command = command_of(&text(step, "command", "a run step", id)?, id)?;
+    let options = match step.get::<Option<Table>>("options") {
+        Ok(Some(options)) => options_of(&options, id)?,
+        Ok(None) => RunOptions {
+            exit: 0,
+            deadline: DEFAULT_DEADLINE,
+            tty: Vec::new(),
+        },
+        Err(error) => return Err(broke(id, &format!("a run step: {error}"))),
+    };
+    Ok(Step::Run { command, options })
 }
 
 /// The command is split on plain whitespace. A quote is refused
 /// rather than half-honored, because a scenario that looks quoted and
 /// is not would pass the wrong argument in silence.
-fn command(command: &str, id: &str) -> Result<(), String> {
+fn command_of(command: &str, id: &str) -> Result<Vec<String>, String> {
     if command.contains('"') || command.contains('\'') {
         return Err(broke(
             id,
             &format!("the command `{command}` holds a quote, which this runner does not split"),
         ));
     }
-    if command.split_ascii_whitespace().next() != Some("niwa") {
+    let words: Vec<String> = command
+        .split_ascii_whitespace()
+        .map(ToString::to_string)
+        .collect();
+    if words.first().map(String::as_str) != Some("niwa") {
         return Err(broke(
             id,
             &format!("the command `{command}` does not start with niwa"),
         ));
     }
-    Ok(())
+    Ok(words)
 }
 
-fn options_are_whole(options: &Table, id: &str) -> Result<(), String> {
+fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
     only(
         options,
         &["exit", "deadline", "snapshot", "tty"],
         "a run step",
         id,
     )?;
-    options
+    let exit = options
         .get::<Option<i32>>("exit")
-        .map_err(|error| broke(id, &format!("exit: {error}")))?;
+        .map_err(|error| broke(id, &format!("exit: {error}")))?
+        .unwrap_or(0);
     options
         .get::<Option<String>>("snapshot")
         .map_err(|error| broke(id, &format!("snapshot: {error}")))?;
-    if let Some(spelled) = options
+    let deadline = match options
         .get::<Option<String>>("deadline")
         .map_err(|error| broke(id, &format!("deadline: {error}")))?
     {
-        deadline(&spelled, id)?;
-    }
+        Some(spelled) => duration_of(&spelled, id)?,
+        None => DEFAULT_DEADLINE,
+    };
+    let mut tty = Vec::new();
     if let Some(turns) = options
         .get::<Option<Table>>("tty")
         .map_err(|error| broke(id, &format!("tty: {error}")))?
     {
         for turn in turns.sequence_values::<Table>() {
             let turn = turn.map_err(|error| broke(id, &format!("tty: {error}")))?;
-            turn_is_whole(&turn, id)?;
+            tty.push(turn_of(&turn, id)?);
         }
     }
-    Ok(())
+    Ok(RunOptions {
+        exit,
+        deadline,
+        tty,
+    })
 }
 
-fn turn_is_whole(turn: &Table, id: &str) -> Result<(), String> {
+fn turn_of(turn: &Table, id: &str) -> Result<Turn, String> {
     let kind = text(turn, "kind", "a tty turn", id)?;
     match kind.as_str() {
-        "expect" => text(turn, "text", "a tty turn", id).map(drop),
-        "send" => text(turn, "keys", "a tty turn", id).map(drop),
+        "expect" => Ok(Turn::Expect(text(turn, "text", "a tty turn", id)?)),
+        "send" => Ok(Turn::Send(text(turn, "keys", "a tty turn", id)?)),
         other => Err(broke(
             id,
             &format!("a tty list holds {other}, and holds only expect and send"),
@@ -325,7 +384,7 @@ fn turn_is_whole(turn: &Table, id: &str) -> Result<(), String> {
 
 /// `30s` or `250ms`, and nothing else: a bare number leaves the unit
 /// to whoever reads it next.
-fn deadline(spelled: &str, id: &str) -> Result<Duration, String> {
+fn duration_of(spelled: &str, id: &str) -> Result<Duration, String> {
     let unmeasured = || {
         broke(
             id,
@@ -391,11 +450,11 @@ mod tests {
     }
 
     fn refusal(source: &str) -> String {
-        evaluate(source, "walk").unwrap_err()
+        evaluate(source, "walk").err().unwrap()
     }
 
     #[test]
-    fn a_whole_scenario_reads() {
+    fn a_whole_scenario_reads_into_steps() {
         let source = header(
             "\tsteps = {\n\
              \t\tgiven.config [[niwa.file(\"~/.zshrc\")]],\n\
@@ -408,7 +467,21 @@ mod tests {
              \t\texpect.file(\"~/.hushlogin\"):absent(),\n\
              \t},",
         );
-        assert_eq!(evaluate(&source, "walk"), Ok(()));
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        assert_eq!(scenario.id, "walk");
+        assert_eq!(scenario.steps.len(), 4);
+        let Step::Run { command, options } = &scenario.steps[1] else {
+            panic!("the second step is the run");
+        };
+        assert_eq!(command, &["niwa", "apply"]);
+        assert_eq!(options.exit, 0);
+        assert_eq!(options.deadline, Duration::from_millis(250));
+        assert_eq!(options.tty.len(), 2);
+        let Step::File { path, present } = &scenario.steps[3] else {
+            panic!("the last step is a file assertion");
+        };
+        assert_eq!(path, "~/.hushlogin");
+        assert!(!present);
     }
 
     #[test]
@@ -504,7 +577,7 @@ mod tests {
     #[test]
     fn the_name_must_be_the_file_stem() {
         let source = header("\tsteps = {},");
-        let refused = evaluate(&source, "the-walk").unwrap_err();
+        let refused = evaluate(&source, "the-walk").err().unwrap();
         assert!(
             refused.contains("named \"walk\" but the file is the-walk.luau"),
             "{refused}"
