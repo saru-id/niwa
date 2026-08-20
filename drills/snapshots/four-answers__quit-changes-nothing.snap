@@ -1,0 +1,10 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+ init ──────────────────────────────
++ ~/.walk-a
++ ~/.walk-b
++ ~/.walk-c
+file:~/.walk-a · [y]es [s]kip [d]iff [a]ll [q]uit q
+✓ canceled · nothing changed

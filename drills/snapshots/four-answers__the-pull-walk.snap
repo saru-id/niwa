@@ -1,0 +1,13 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+- file:~/.pull-a is no longer declared · accepting removes it
+[a]pply  [e]dit  [n]ever  [s]kip a
+- file:~/.pull-e is no longer declared · accepting removes it
+[a]pply  [e]dit  [n]ever  [s]kip e
+- file:~/.pull-n is no longer declared · accepting removes it
+[a]pply  [e]dit  [n]ever  [s]kip n
+- file:~/.pull-s is no longer declared · accepting removes it
+[a]pply  [e]dit  [n]ever  [s]kip s
+✓ 2 changes staged in your config · review with `git diff`
