@@ -580,8 +580,8 @@ pub fn names_a_row(id: &str) -> bool {
     }
 }
 
-/// Is this a shell drill's check? `13.5` is drill 13's fifth, and
-/// `14.2b` is the one the drill wrote between its second and third.
+/// Is this a shell drill's check? `14.1` is drill 14's first, and
+/// `14.2b` is the one that drill wrote between its second and third.
 pub fn names_a_check(id: &str) -> bool {
     let Some((drill, check)) = id.split_once('.') else {
         return false;
@@ -627,7 +627,7 @@ fn retires_of(header: &Table, id: &str) -> Result<Vec<String>, String> {
         if !names_a_check(&check) {
             return Err(broke(
                 id,
-                &format!("retires \"{check}\", and a check is one drill's one check, like 13.5"),
+                &format!("retires \"{check}\", and a check is one drill's one check, like 14.1"),
             ));
         }
         retired.push(check);

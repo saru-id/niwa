@@ -19,7 +19,8 @@ carve-out is documented here.
   runner gives each scenario a throwaway home, clears the environment
   and points it at that sandbox, drives niwa through a real
   pseudo-terminal, and holds what the terminal showed against a
-  snapshot. `make drills` runs them after the shell drills.
+  snapshot. A scenario about a run with no terminal asks for pipes
+  instead. `make drills` runs them after the shell drills.
 - **Contracts** (`drills/contracts/`) say what a scenario's machine
   offers. One Luau file per tool lists every invocation niwa makes of
   it, the niwa code that makes it, and the answer it gets. The runner
@@ -63,10 +64,11 @@ is a scenario proving whatever it would have proved anyway, and
 saying so on a green line.
 
 The scenarios that wound their machines are `brew-lock-held`,
-`brew-hangs`, `brew-garbage`, `keychain-denied` and
-`slow-run-progress`. `partial-apply-failure` wounds nothing: which
-formulae a machine can build is the contract's own fixture, because a
-per-item outcome is a fact about the machine and not damage to it.
+`brew-hangs`, `brew-garbage`, `keychain-denied`, `slow-run-progress`
+and `a-slow-install-does-not-kill-the-run`. `partial-apply-failure`
+wounds nothing: which formulae a machine can build is the contract's
+own fixture, because a per-item outcome is a fact about the machine
+and not damage to it.
 
 ## The laws
 
@@ -309,9 +311,8 @@ shut.
 A command a config runs is no exception under a harvest. Harvest
 shims every executable on the drill's own `PATH`, so an interior tool
 that a scenario machine would resolve past its shims is caught here.
-The drills reach `cat`, `touch` and `mkdir` that way in drill 13, and
-`nvim`, `ssh-keygen` and `rustup` twice in drill 10, and a harvest
-reports each of those shapes as new.
+Drill 10 reaches `nvim`, `ssh-keygen` and `rustup` twice that way, and
+a harvest reports each of those shapes as new.
 
 `drills harvest --check` writes nothing and answers one question: is
 every shape the drills produced either held by a contract entry or

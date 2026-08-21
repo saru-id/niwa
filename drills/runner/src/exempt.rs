@@ -249,8 +249,8 @@ mod tests {
         unsound(&[Step::Config(source.to_string())], TOOLS.iter().copied()).is_none()
     }
 
-    /// The interior tools drill 13's kinds reach. None is inventoried,
-    /// so each resolves past the shims to the real one.
+    /// The interior tools a custom kind's handlers reach. None is
+    /// inventoried, so each resolves past the shims to the real one.
     #[test]
     fn a_command_naming_no_inventoried_tool_is_sound() {
         assert!(sound(r#"read.exec("test -f $HOME/markers/alpha")"#));
