@@ -14,6 +14,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use clap::ValueEnum;
 use tempfile::TempDir;
@@ -49,11 +50,17 @@ pub enum Transport {
     Local,
     #[allow(
         dead_code,
-        reason = "the tart adapter builds one of these at the VM stage"
+        reason = "the boot that hands one of these a host waits on the Local Network grant"
     )]
     Ssh {
+        /// `user@address`, as ssh takes it.
         host: String,
+        /// The private key the runner authenticates with. It is the
+        /// only credential: the guest takes no password.
         key: PathBuf,
+        /// The shim, standing on the guest's own disk. A machine at
+        /// the far end answers about itself by running it.
+        shim: PathBuf,
     },
 }
 
@@ -75,9 +82,12 @@ pub enum Disposal {
     None,
 }
 
-/// What the far end of a transport answers until the adapter that
-/// boots it is built.
-const UNBUILT: &str = "the tart adapter arrives with the VM stage";
+/// How long one exchange with the far end may take.
+///
+/// A probe walks the guest's own disk and only its answer crosses the
+/// wire, and a payload file is a few megabytes. A minute is far past
+/// either and short of a connection that has wedged.
+const REACH: Duration = Duration::from_mins(1);
 
 pub struct Machine {
     places: Places,
@@ -214,15 +224,7 @@ impl Machine {
     /// Put these bytes on the machine, making the directories above
     /// them.
     pub fn send(&self, bytes: &[u8], to: &Path) -> Result<(), String> {
-        match self.transport {
-            Transport::Local => {
-                if let Some(parent) = to.parent() {
-                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                }
-                std::fs::write(to, bytes).map_err(|error| error.to_string())
-            }
-            Transport::Ssh { .. } => Err(UNBUILT.to_string()),
-        }
+        self.transport.send(bytes, to)
     }
 
     /// Everything the machine holds, as a law reads it.
@@ -348,18 +350,9 @@ impl Transport {
                 }
                 spawned
             }
-            Self::Ssh { host, key } => {
-                let mut spawned = Command::new("ssh");
-                spawned
-                    .arg("-o")
-                    .arg("BatchMode=yes")
-                    .arg("-i")
-                    .arg(key)
-                    .arg(host)
-                    .arg("-tt")
-                    .arg("--")
-                    .arg("env")
-                    .arg("-i");
+            Self::Ssh { host, key, .. } => {
+                let mut spawned = dial(host, key);
+                spawned.arg("-tt").arg("--").arg("env").arg("-i");
                 for (name, value) in wiring {
                     let mut set = OsString::from(format!("{name}="));
                     set.push(value);
@@ -371,13 +364,121 @@ impl Transport {
         }
     }
 
+    /// Put these bytes on the machine, making the directories above
+    /// them.
+    ///
+    /// The far end takes them on the standard input of one `cat`,
+    /// because a payload is bytes and ssh's own argv is words. The
+    /// remote shell reads what this builds, so every path it carries
+    /// is quoted for that shell and for no other.
+    fn send(&self, bytes: &[u8], to: &Path) -> Result<(), String> {
+        match self {
+            Self::Local => {
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                }
+                std::fs::write(to, bytes).map_err(|error| error.to_string())
+            }
+            Self::Ssh { host, key, .. } => {
+                let mut spawned = dial(host, key);
+                spawned.arg("--").arg("/bin/sh").arg("-c").arg(laying(to));
+                // The bytes go through as text: everything a scenario
+                // sends is a config, a script or a compiled inventory,
+                // and all three are UTF-8.
+                let held = String::from_utf8(bytes.to_vec())
+                    .map_err(|_| format!("{} is not text, and only text is sent", to.display()))?;
+                let transcript = crate::spawn::piped(spawned, Some(&held), REACH)
+                    .map_err(|trouble| trouble.happened)?;
+                if transcript.code == 0 {
+                    return Ok(());
+                }
+                Err(format!(
+                    "{} was not written: the far end exited {} · {}",
+                    to.display(),
+                    transcript.code,
+                    transcript.text.trim()
+                ))
+            }
+        }
+    }
+
     /// One question about the machine, answered where the machine is.
+    ///
+    /// The far end runs the same `probe.rs` this process would have
+    /// run, as `niwa-drill-shim --probe`: the request goes in as JSON
+    /// and the answer comes back as JSON. ssh may say things of its
+    /// own on the way, so the answer is the line that reads back as
+    /// one rather than the whole of what came out.
     fn probe(&self, request: &Request) -> Response {
         match self {
             Self::Local => crate::probe::answer(request),
-            Self::Ssh { .. } => Response::Unanswered(UNBUILT.to_string()),
+            Self::Ssh { host, key, shim } => {
+                let Ok(asked) = serde_json::to_string(request) else {
+                    return Response::Unanswered("the request did not render".to_string());
+                };
+                let mut spawned = dial(host, key);
+                spawned.arg("--").arg(shim).arg("--probe");
+                match crate::spawn::piped(spawned, Some(&asked), REACH) {
+                    Err(trouble) => Response::Unanswered(trouble.happened),
+                    Ok(transcript) => transcript
+                        .text
+                        .lines()
+                        .find_map(|line| serde_json::from_str(line).ok())
+                        .unwrap_or_else(|| {
+                            Response::Unanswered(format!(
+                                "the far end exited {} and answered nothing readable · {}",
+                                transcript.code,
+                                transcript.text.trim()
+                            ))
+                        }),
+                }
+            }
         }
     }
+}
+
+/// One ssh to a clone, before anything is asked of it.
+///
+/// A clone carries the image's own disk, so every clone offers the
+/// image's host key under an address the last clone had. Holding that
+/// key against a `known_hosts` file would refuse the second clone and
+/// go on refusing, so the key is not what says which machine this is:
+/// the address is, and the key in `-i` is what the machine asks of us.
+/// `BatchMode` is what turns a missing key into a failed command
+/// instead of a prompt nobody is there to answer.
+fn dial(host: &str, key: &Path) -> Command {
+    let mut spawned = Command::new("ssh");
+    spawned
+        .arg("-o")
+        .arg("BatchMode=yes")
+        .arg("-o")
+        .arg("StrictHostKeyChecking=no")
+        .arg("-o")
+        .arg("UserKnownHostsFile=/dev/null")
+        .arg("-i")
+        .arg(key)
+        .arg(host);
+    spawned
+}
+
+/// The command that lays one file at the far end, with the
+/// directories above it.
+fn laying(to: &Path) -> String {
+    let path = quoted(&to.display().to_string());
+    let above = to
+        .parent()
+        .map(|parent| format!("mkdir -p {} && ", quoted(&parent.display().to_string())))
+        .unwrap_or_default();
+    format!("{above}cat >{path}")
+}
+
+/// One word, as a shell reads it back whole.
+///
+/// Single quotes take every character literally, and the one
+/// character they cannot carry is the quote itself: it closes the
+/// string, is escaped outside it, and the next one opens the rest.
+fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 /// Why a real-world run stops before it starts.
@@ -432,27 +533,43 @@ mod tests {
 
     use super::*;
 
+    fn far() -> Transport {
+        Transport::Ssh {
+            host: "admin@192.168.64.5".to_string(),
+            key: PathBuf::from("/keys/drills"),
+            shim: PathBuf::from("/Users/admin/.niwa-drill/niwa-drill-shim"),
+        }
+    }
+
+    fn argv(spawned: &Command) -> Vec<String> {
+        spawned
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Every ssh a drill makes, before the work: no prompt, no
+    /// `known_hosts`, and the one key that authenticates the runner.
+    const DIALED: [&str; 7] = [
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-i",
+    ];
+
     /// The far end, as the drills will reach it: a key, no prompt, a
     /// pty, and the machine's own environment in place of the guest's.
     #[test]
     fn a_remote_command_carries_the_wiring_ssh_would_otherwise_drop() {
-        let transport = Transport::Ssh {
-            host: "admin@192.168.64.5".to_string(),
-            key: PathBuf::from("/keys/drills"),
-        };
         let wiring = [("HOME".to_string(), OsString::from("/Users/admin"))];
-        let spawned = transport.spawn(Path::new("niwa"), &["plan", "--json"], &wiring);
-        let argv: Vec<String> = spawned
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
+        let spawned = far().spawn(Path::new("niwa"), &["plan", "--json"], &wiring);
         assert_eq!(spawned.get_program(), "ssh");
-        assert_eq!(
-            argv,
+        let mut wanted: Vec<String> = DIALED.iter().map(ToString::to_string).collect();
+        wanted.extend(
             [
-                "-o",
-                "BatchMode=yes",
-                "-i",
                 "/keys/drills",
                 "admin@192.168.64.5",
                 "-tt",
@@ -464,7 +581,51 @@ mod tests {
                 "plan",
                 "--json",
             ]
+            .map(ToString::to_string),
         );
+        assert_eq!(argv(&spawned), wanted);
+    }
+
+    /// A payload crosses as bytes on one `cat`, under the directories
+    /// it needs, and the path reaches the remote shell quoted.
+    #[test]
+    fn a_file_sent_to_the_far_end_is_one_shell_command() {
+        assert_eq!(
+            laying(Path::new("/Users/admin/.config/niwa/init.luau")),
+            "mkdir -p '/Users/admin/.config/niwa' && cat >'/Users/admin/.config/niwa/init.luau'"
+        );
+    }
+
+    /// A path a shell would read as two words, or as a command of its
+    /// own, is one word again on the other side.
+    #[test]
+    fn a_path_a_shell_would_read_is_quoted_whole() {
+        assert_eq!(quoted("/Users/admin/a b"), "'/Users/admin/a b'");
+        assert_eq!(quoted("$(rm -rf /)"), "'$(rm -rf /)'");
+        assert_eq!(quoted("it's"), "'it'\\''s'");
+    }
+
+    /// A machine at the far end answers about itself by running the
+    /// shim that stands on its own disk.
+    #[test]
+    fn a_remote_probe_runs_the_shim_on_the_guests_own_disk() {
+        let Transport::Ssh { host, key, shim } = far() else {
+            panic!("the transport is the far end");
+        };
+        let mut spawned = dial(&host, &key);
+        spawned.arg("--").arg(&shim).arg("--probe");
+        let mut wanted: Vec<String> = DIALED.iter().map(ToString::to_string).collect();
+        wanted.extend(
+            [
+                "/keys/drills",
+                "admin@192.168.64.5",
+                "--",
+                "/Users/admin/.niwa-drill/niwa-drill-shim",
+                "--probe",
+            ]
+            .map(ToString::to_string),
+        );
+        assert_eq!(argv(&spawned), wanted);
     }
 
     /// A local command is the program itself, under that environment
@@ -479,21 +640,6 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert_eq!(argv, ["-c", "true"]);
-    }
-
-    /// The far end holds no machine until the adapter that boots one
-    /// is built, and says so rather than answering for a machine
-    /// nothing is standing on.
-    #[test]
-    fn the_far_end_refuses_until_the_vm_stage() {
-        let transport = Transport::Ssh {
-            host: "admin@192.168.64.5".to_string(),
-            key: PathBuf::from("/keys/drills"),
-        };
-        let answered = transport.probe(&Request::Ledger {
-            control: "/Users/admin/drill".to_string(),
-        });
-        assert_eq!(unanswered(&answered), UNBUILT);
     }
 
     /// The stub tier is a temporary directory on the developer's own
