@@ -81,7 +81,11 @@ const IDEMPOTENT: Law = Law {
 /// The machine after the undo is the machine before the apply the
 /// undo reversed, outside the carve-outs: the journal keeps its
 /// entries (C09-03), the archived bytes stay archived (C09-01), the
-/// history still browses them (C09-06), and the stamp stays (C10-06).
+/// history still browses them (C09-06), the stamp stays (C10-06), and
+/// the versions mise downloaded stay on disk (C09-04, and the
+/// asymmetry `src/mise.rs` documents). The download is the one
+/// carve-out no other law shares, because the undo is the only verb
+/// it is about.
 ///
 /// Only the restoring half of C09-05 is judged, and the naming half
 /// is read by nothing. What undo cannot take back is a `run` or a
@@ -356,7 +360,7 @@ fn restored(steps: &[Step], marks: &[Mark]) -> Judgment {
         let (Some(before), Some(after)) = (marks.get(apply - 1), marks.get(undo)) else {
             continue;
         };
-        let changes = carve::across_an_apply(snapshot::diff(before, after));
+        let changes = carve::across_an_undo(snapshot::diff(before, after));
         if !changes.is_empty() {
             left.push(format!(
                 "the undo at step {undo} left {} of the apply at step {apply}",

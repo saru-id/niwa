@@ -49,6 +49,22 @@ const CARVED: [&str; 4] = [
 /// the config repo is the machine's own (C13-02).
 const STAMP: &str = "~/.config/niwa/state/";
 
+/// The versions mise downloaded, which undo leaves on disk.
+///
+/// C09-04 says a package the run installed is uninstalled. niwa
+/// reverses a mise tool with `unuse`, which takes the tool out of the
+/// global config and keeps the downloaded versions, and `src/mise.rs`
+/// names that asymmetry and accepts it: presence is by filesystem, and
+/// downloads are never deleted. So an undo that left this directory
+/// did what niwa asked mise to do.
+///
+/// Only L2 ignores it, because the undo is the only verb the
+/// asymmetry is about. L1 and L4 read it, so an apply that installs
+/// nothing new and a plan that promises nothing are still held to
+/// leaving it alone; L6 reads it, so a version a scenario put there
+/// survives an uninstall (C13-02).
+const DOWNLOADED: &str = "~/.local/share/mise/installs/";
+
 /// The changes a law is left to judge.
 pub fn kept(changes: Vec<Change>) -> Vec<Change> {
     changes
@@ -62,6 +78,15 @@ pub fn across_an_apply(changes: Vec<Change>) -> Vec<Change> {
     kept(changes)
         .into_iter()
         .filter(|change| !carves(STAMP, change.path()))
+        .collect()
+}
+
+/// The same again, for the diff L2 reads from before an apply to
+/// after the undo that reversed it.
+pub fn across_an_undo(changes: Vec<Change>) -> Vec<Change> {
+    across_an_apply(changes)
+        .into_iter()
+        .filter(|change| !carves(DOWNLOADED, change.path()))
         .collect()
 }
 
@@ -84,6 +109,22 @@ mod tests {
     /// The same, for the laws whose diff spans an apply.
     fn carved_across_an_apply(path: &str) -> bool {
         across_an_apply(vec![Change::Added(path.to_string())]).is_empty()
+    }
+
+    /// And for L2, whose diff spans an apply and the undo of it.
+    fn carved_across_an_undo(path: &str) -> bool {
+        across_an_undo(vec![Change::Added(path.to_string())]).is_empty()
+    }
+
+    /// `unuse` keeps the downloads, so only the undo may ignore them.
+    /// L1, L4 and L6 read that directory like any other in the home.
+    #[test]
+    fn a_mise_download_is_carved_across_an_undo_and_nowhere_else() {
+        let held = "~/.local/share/mise/installs/node/1.0.0";
+        assert!(carved_across_an_undo(held));
+        assert!(!carved_across_an_apply(held));
+        assert!(!carved(held));
+        assert!(!carved_across_an_undo("~/.local/share/mise/plugins/node"));
     }
 
     #[test]

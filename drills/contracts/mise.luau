@@ -7,12 +7,12 @@
 -- here lay it and take it away again. A request is `tool@version`,
 -- which is two facts about one word, so the entries split it.
 --
--- The drill world's mise takes the install directory back on `unuse`.
--- The real one leaves the download and only takes the tool out of the
--- global config, which `src/mise.rs` names as an accepted asymmetry.
--- A world that kept the directory would fail L2 for the tool's
--- reasons rather than niwa's, and what undo asked for is what the
--- scenario reads.
+-- `unuse` takes the tool out of the global config and leaves the
+-- downloaded versions where they are, which is what the real mise
+-- does and what `src/mise.rs` names as an accepted asymmetry. The
+-- residue is niwa's own choice of `unuse` over `uninstall`, so the
+-- world shows it rather than tidying it away, and L2 carves it out
+-- under C09-04.
 return contract {
 	tool = "mise",
 
@@ -40,10 +40,7 @@ return contract {
 			cite = "src/mise.rs:unuse",
 			argv = { "unuse", "--global", "{tool}" },
 			types = { tool = "name" },
-			respond = {
-				exit = 0,
-				effect = { fs.remove("{home}/.local/share/mise/installs/{tool}") },
-			},
+			respond = { exit = 0 },
 		},
 
 		-- The one version the drill world serves, so a lockfile

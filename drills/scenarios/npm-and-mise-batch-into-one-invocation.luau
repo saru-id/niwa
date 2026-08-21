@@ -7,6 +7,11 @@
 --
 -- The scoped package is the point of check 4: `@biomejs/biome` nests a
 -- directory inside a directory, and the receipt is at the bottom of it.
+--
+-- The undo is not symmetrical, and the last check pins that. niwa
+-- reverses a mise tool with `unuse`, which takes it out of the global
+-- config and leaves the downloaded version on disk. The npm receipt
+-- goes, the mise one stays.
 return scenario {
 	name = "npm-and-mise-batch-into-one-invocation",
 	cites = { "C03-20", "C05-10", "C07-26", "C09-04" },
@@ -49,5 +54,12 @@ return scenario {
 		run "niwa undo --yes",
 		expect.calls("npm uninstall -g"):count(2),
 		expect.calls("mise unuse --global"):count(2),
+
+		-- 11, 12 · npm takes its receipt away and mise keeps its
+		--          download, which is the asymmetry src/mise.rs
+		--          accepts: presence is by filesystem, and nothing
+		--          niwa does deletes a download
+		expect.file("~/.npm-global/lib/node_modules/typescript"):absent(),
+		expect.file("~/.local/share/mise/installs/node/1.0.0"):exists(),
 	},
 }
