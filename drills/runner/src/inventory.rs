@@ -5,6 +5,8 @@
 //! is written once. The runner compiles `drills/contracts/*.luau`
 //! into it; the shim never sees Luau at all.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// A harvest machine's control file. Its presence is what puts the
@@ -31,21 +33,73 @@ pub struct Violation {
     pub happened: String,
 }
 
-/// Every tool a machine answers for.
+/// One line of the ordered call ledger.
+///
+/// The shim appends it; the runner reads it back after the last step
+/// to hold every declared behavior to having fired. The line on disk
+/// is the interface between the two, so both sides read this struct.
+#[derive(Serialize, Deserialize)]
+pub struct Call {
+    pub tool: String,
+    pub argv: Vec<String>,
+    /// The entry that answered. A harvest has no inventory to answer
+    /// from, and leaves this out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+    /// The behavior that took this call, when the world wounded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<String>,
+    /// The step the machine was on when the call came.
+    #[serde(default)]
+    pub step: u32,
+    pub ms: u128,
+    /// Set when the argv lost words to the line cap.
+    pub truncated: bool,
+}
+
+/// Every tool a machine answers for, and the ways this scenario has
+/// asked them to misbehave.
 #[derive(Serialize, Deserialize)]
 pub struct Inventory {
     pub tools: Vec<Tool>,
+    pub behaviors: Vec<Behaving>,
 }
 
 /// One tool, and every invocation of it niwa is allowed to make.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Tool {
     pub name: String,
+    /// Named facts the entries answer from: a version to write into a
+    /// receipt, a list of names that behave differently.
+    pub fixtures: BTreeMap<String, Fixture>,
+    /// What this tool says when a scenario wounds it. The words live
+    /// here so no scenario spells out one tool's phrasing.
+    pub refusals: BTreeMap<String, Respond>,
     pub entries: Vec<Entry>,
+    /// The environment variables the machines run under. Only
+    /// `knobs.luau` carries any.
+    pub knobs: Vec<Knob>,
+}
+
+/// A named fact: one word, or a list membership is tested against.
+#[derive(Serialize, Deserialize, Clone)]
+pub enum Fixture {
+    Word(String),
+    List(Vec<String>),
+}
+
+/// One environment variable a machine sets, and the niwa code that
+/// reads it. The cite is held to the same freeze test the entries
+/// are, so a knob nothing reads any more is a red gate.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Knob {
+    pub name: String,
+    pub cite: String,
+    pub value: String,
 }
 
 /// One invocation shape, and the answer it gets.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Entry {
     /// The entry's own name, so a report can point at one line of one
     /// contract file rather than at the file.
@@ -56,11 +110,64 @@ pub struct Entry {
     pub cite: String,
     /// The arguments after the tool's own name.
     pub argv: Vec<Word>,
+    pub answer: Answer,
+}
+
+/// How an entry answers.
+#[derive(Serialize, Deserialize, Clone)]
+pub enum Answer {
+    /// The first clause whose condition holds speaks for the whole
+    /// invocation.
+    Says(Vec<Clause>),
+    /// One invocation, one outcome per word the label bound, and one
+    /// exit code for all of them. This is the shape a batched install
+    /// takes: brew is asked once and answers about each package.
+    Each {
+        label: String,
+        clauses: Vec<Item>,
+        ok: u8,
+        any_failed: u8,
+    },
+}
+
+/// One conditional answer.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Clause {
+    pub when: Predicate,
     pub respond: Respond,
 }
 
+/// One item's outcome inside a batched invocation. A failed item
+/// speaks on stderr and leaves nothing behind; the rest lay their
+/// effects.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Item {
+    pub when: Predicate,
+    pub failed: bool,
+    pub stderr: String,
+    pub effect: Vec<Effect>,
+}
+
+/// The three conditions a contract may test. Growth here is reviewed
+/// the way an interface change is.
+#[derive(Serialize, Deserialize, Clone)]
+pub enum Predicate {
+    /// Always. The last clause of every list is this one.
+    Otherwise,
+    /// Is this word in that fixture's list?
+    FixtureHolds { fixture: String, value: String },
+}
+
+/// What answering an entry does to the machine.
+#[derive(Serialize, Deserialize, Clone)]
+pub enum Effect {
+    /// A real install leaves a receipt, and niwa reads the receipt
+    /// rather than the installer's exit code. So does a scenario's.
+    Write { path: String, content: String },
+}
+
 /// One word of an invocation shape.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub enum Word {
     /// Matched exactly, at its own position.
     Literal(String),
@@ -96,43 +203,105 @@ impl Kind {
     }
 }
 
+/// What every word of an invocation shape bound.
+pub type Bindings = BTreeMap<String, Vec<String>>;
+
 impl Entry {
-    /// Does this entry hold that invocation? Literals match exactly
-    /// and positionally; a placeholder binds a word its kind fits.
+    /// What this entry binds from that invocation, or nothing when it
+    /// does not hold it. Literals match exactly and positionally; a
+    /// placeholder binds a word its kind fits.
     ///
     /// A word a placeholder's kind refuses is a word this entry does
     /// not hold, not a failure of its own: another entry may hold it,
     /// and an invocation no entry holds is the refusal.
-    pub fn holds(&self, args: &[String]) -> bool {
+    pub fn binds(&self, args: &[String]) -> Option<Bindings> {
+        let mut bound = Bindings::new();
         let mut given = args.iter();
         for word in &self.argv {
             match word {
                 Word::Literal(text) => {
                     if given.next() != Some(text) {
-                        return false;
+                        return None;
                     }
                 }
-                Word::One { kind, .. } => {
-                    if !given.next().is_some_and(|held| kind.fits(held)) {
-                        return false;
+                Word::One { label, kind } => {
+                    let held = given.next()?;
+                    if !kind.fits(held) {
+                        return None;
                     }
+                    bound.insert(label.clone(), vec![held.clone()]);
                 }
-                Word::Rest { kind, .. } => {
-                    let rest: Vec<&String> = given.by_ref().collect();
-                    return !rest.is_empty() && rest.iter().all(|held| kind.fits(held));
+                Word::Rest { label, kind } => {
+                    let rest: Vec<String> = given.by_ref().cloned().collect();
+                    if rest.is_empty() || !rest.iter().all(|held| kind.fits(held)) {
+                        return None;
+                    }
+                    bound.insert(label.clone(), rest);
+                    return Some(bound);
                 }
             }
         }
-        given.next().is_none()
+        given.next().is_none().then_some(bound)
     }
 }
 
 /// What the tool says and what it exits with.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Respond {
     pub exit: u8,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// One scenario's wound: a behavior, the entries it covers, and the
+/// step it covers them for. The window ending is how a world heals.
+#[derive(Serialize, Deserialize)]
+pub struct Behaving {
+    pub tool: String,
+    pub entries: Vec<String>,
+    pub behavior: Behavior,
+    pub step: u32,
+}
+
+/// The ways a tool can be wrong. Each one is a way a real machine
+/// fails, and each is proved by a scenario.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub enum Behavior {
+    /// Answer, but take this long about it.
+    Slow { ms: u64 },
+    /// Refuse: another process holds the tool's own lock.
+    HoldLock,
+    /// Claim success, print noise, change nothing.
+    Garbage,
+    /// Refuse: the machine will not let this run ask.
+    Deny,
+    /// Never answer.
+    Hang,
+}
+
+impl Behavior {
+    /// The word a scenario used, written into the call ledger so the
+    /// runner can hold every declared behavior to having fired.
+    pub const fn spelled(self) -> &'static str {
+        match self {
+            Self::Slow { .. } => "slow",
+            Self::HoldLock => "hold_lock",
+            Self::Garbage => "garbage",
+            Self::Deny => "deny",
+            Self::Hang => "hang",
+        }
+    }
+
+    /// The refusal in the tool's own contract this behavior speaks
+    /// with, when it speaks at all.
+    pub const fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::HoldLock => Some("locked"),
+            Self::Garbage => Some("garbage"),
+            Self::Deny => Some("denied"),
+            Self::Slow { .. } | Self::Hang => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -150,11 +319,7 @@ mod tests {
                     kind,
                 },
             ],
-            respond: Respond {
-                exit: 0,
-                stdout: String::new(),
-                stderr: String::new(),
-            },
+            answer: Answer::Says(Vec::new()),
         }
     }
 
@@ -167,8 +332,16 @@ mod tests {
     #[test]
     fn a_name_may_be_qualified() {
         let entry = install(Kind::Name);
-        assert!(entry.holds(&words(&["install", "homebrew/core/jq"])));
-        assert!(entry.holds(&words(&["install", "ubi:owner/repo"])));
+        assert!(
+            entry
+                .binds(&words(&["install", "homebrew/core/jq"]))
+                .is_some()
+        );
+        assert!(
+            entry
+                .binds(&words(&["install", "ubi:owner/repo"]))
+                .is_some()
+        );
     }
 
     /// The leading dash is the whole job of the kind: it is what tells
@@ -176,7 +349,22 @@ mod tests {
     #[test]
     fn a_name_never_leads_with_a_dash() {
         let entry = install(Kind::Name);
-        assert!(!entry.holds(&words(&["install", "--cask", "ghostty"])));
-        assert!(entry.holds(&words(&["install", "ghostty"])));
+        assert!(
+            entry
+                .binds(&words(&["install", "--cask", "ghostty"]))
+                .is_none()
+        );
+        assert!(entry.binds(&words(&["install", "ghostty"])).is_some());
+    }
+
+    /// The words the placeholders bound are what the answer is
+    /// written from, so the match hands them back.
+    #[test]
+    fn a_match_hands_back_what_it_bound() {
+        let entry = install(Kind::Name);
+        let bound = entry
+            .binds(&words(&["install", "hello", "broken"]))
+            .unwrap();
+        assert_eq!(bound["formulae"], words(&["hello", "broken"]));
     }
 }

@@ -28,9 +28,9 @@ carve-out is documented here.
   than a fall-through to the developer's own tools. `scutil` answers
   with a fixed host name and `tput` with a fixed width, so a snapshot
   carries neither the developer's machine nor its terminal. An entry
-  answers and changes nothing: the contracts hold no effects, so a
-  scenario that needs an install to lay a receipt belongs in a shell
-  drill.
+  may also change the machine: a brew install writes the receipt niwa
+  goes looking for afterwards, because niwa reads receipts and never
+  a tool's exit code.
 - **Snapshots** cover every screen the design mocks, through the one
   output layer.
 - **Simulations** run property-based converge, drift, and undo cycles
@@ -38,6 +38,29 @@ carve-out is documented here.
 
 Anything that genuinely needs a real machine goes in a clearly named
 manual tier that no gate runs.
+
+## Wounded worlds
+
+A scenario says how its machine misbehaves, and for how long.
+
+```lua
+world = stub {
+    brew = on_install { behavior.hold_lock(), during = step(3) },
+},
+```
+
+`on_<verb>` binds every entry of that tool whose shape starts with
+the verb, and `on_any` binds the whole tool. The behaviors are
+`slow`, `hold_lock`, `garbage`, `deny` and `hang`. `during` is not
+optional. A world that never heals proves nothing about recovery, so
+a behavior covers one step and the machine is whole again on the
+next. The words a wounded tool says come from `refusals` in that
+tool's own contract, so no scenario spells out one tool's phrasing.
+
+After the last step the runner holds every behavior a scenario
+declared to having taken at least one call. A world nothing reached
+is a scenario proving whatever it would have proved anyway, and
+saying so on a green line.
 
 ## Harvesting the contracts
 
@@ -80,6 +103,11 @@ sets one.
   ever shortens a deadline. `src/util/proc.rs` reads it.
 - `NIWA_PROGRESS_EVERY` sets the seconds between progress lines on a
   run whose output is not a terminal. `src/verbs/apply.rs` reads it.
+
+`drills/contracts/knobs.luau` names both, with the code that reads
+each and the value a scenario machine sets. The runner reads that
+file for the environment it builds, so the list and the machines
+cannot disagree, and a cite that stops resolving is a red gate.
 
 ## Subprocess coverage
 

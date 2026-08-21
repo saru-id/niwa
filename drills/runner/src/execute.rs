@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::contract::Contracts;
-use crate::inventory::Violation;
+use crate::inventory::{Call, Violation};
 use crate::pty;
 use crate::report::{Failure, Trouble};
 use crate::sandbox::Sandbox;
@@ -18,7 +18,7 @@ pub fn scenario(
     niwa: &Path,
     contracts: &Contracts,
 ) -> Result<(), String> {
-    let sandbox = Sandbox::new(&scenario.id, contracts).map_err(|happened| {
+    let unbuilt = |happened: String| {
         Failure {
             id: scenario.id.clone(),
             doing: "building the machine".to_string(),
@@ -30,9 +30,18 @@ pub fn scenario(
             machine: None,
         }
         .render()
-    })?;
+    };
+    let behaviors = contracts.behaviors(&scenario.world).map_err(unbuilt)?;
+    let declared: Vec<(String, &'static str)> = behaviors
+        .iter()
+        .map(|held| (held.tool.clone(), held.behavior.spelled()))
+        .collect();
+    let sandbox = Sandbox::new(&scenario.id, contracts, behaviors).map_err(unbuilt)?;
     for (index, step) in scenario.steps.iter().enumerate() {
-        let outcome = perform(step, &sandbox, niwa, &scenario.id);
+        let outcome = sandbox
+            .at_step(index + 1)
+            .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
+            .and_then(|()| perform(step, &sandbox, niwa, &scenario.id));
         // A refusal comes first: a step that failed because a tool
         // answered nothing would otherwise report the exit code and
         // bury the reason for it.
@@ -47,7 +56,58 @@ pub fn scenario(
             .render());
         }
     }
+    // A world that wounded nothing is a scenario proving whatever it
+    // would have proved anyway, and saying so on a green line.
+    if let Some(trouble) = unfired(&sandbox.control(), &declared) {
+        return Err(Failure {
+            id: scenario.id.clone(),
+            doing: "the world this scenario declared".to_string(),
+            trouble,
+            source: source.to_path_buf(),
+            machine: Some(sandbox.keep()),
+        }
+        .render());
+    }
     Ok(())
+}
+
+/// Every behavior a scenario declared has to have taken a call.
+///
+/// The shim writes the behavior into the call ledger before it acts,
+/// so a behavior that never answers is still recorded as having
+/// fired. One that is missing means the entries the verb bound were
+/// never reached in that step, and the scenario passed on a world it
+/// only described.
+fn unfired(control: &Path, declared: &[(String, &'static str)]) -> Option<Trouble> {
+    if declared.is_empty() {
+        return None;
+    }
+    let held = std::fs::read_to_string(control.join("calls.log")).unwrap_or_default();
+    let fired: Vec<Call> = held
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Call>(line).ok())
+        .filter(|call| call.behavior.is_some())
+        .collect();
+    let missing: Vec<String> = declared
+        .iter()
+        .filter(|(tool, spelled)| {
+            !fired
+                .iter()
+                .any(|call| &call.tool == tool && call.behavior.as_deref() == Some(*spelled))
+        })
+        .map(|(tool, spelled)| format!("{tool} {spelled}"))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    Some(Trouble {
+        happened: format!("nothing reached {}", missing.join(", ")),
+        expected: "every behavior a world declares takes at least one call".to_string(),
+        seen: None,
+        next: Some(
+            "move the behavior's step, or run the verb that reaches those entries".to_string(),
+        ),
+    })
 }
 
 /// Any invocation the machine's contracts did not hold.
@@ -227,6 +287,36 @@ mod tests {
     fn a_machine_with_no_refusals_has_no_trouble() {
         let machine = tempfile::tempdir().unwrap();
         assert!(violated(machine.path()).is_none());
+    }
+
+    #[test]
+    fn a_behavior_that_took_a_call_is_no_trouble() {
+        let machine = tempfile::tempdir().unwrap();
+        std::fs::write(
+            machine.path().join("calls.log"),
+            "{\"tool\":\"brew\",\"argv\":[\"install\",\"hello\"],\
+             \"entry\":\"install-formulae\",\"behavior\":\"hold_lock\",\
+             \"step\":3,\"ms\":0,\"truncated\":false}\n",
+        )
+        .unwrap();
+        assert!(unfired(machine.path(), &[("brew".to_string(), "hold_lock")]).is_none());
+    }
+
+    #[test]
+    fn a_behavior_nothing_reached_names_itself() {
+        let machine = tempfile::tempdir().unwrap();
+        let trouble = unfired(machine.path(), &[("brew".to_string(), "hang")]).unwrap();
+        assert!(
+            trouble.happened.contains("nothing reached brew hang"),
+            "{}",
+            trouble.happened
+        );
+    }
+
+    #[test]
+    fn a_scenario_that_declared_no_world_is_held_to_nothing() {
+        let machine = tempfile::tempdir().unwrap();
+        assert!(unfired(machine.path(), &[]).is_none());
     }
 
     #[test]

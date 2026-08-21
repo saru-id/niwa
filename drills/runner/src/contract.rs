@@ -6,17 +6,30 @@
 //! answers from here, so an argv shape no contract holds is a failure
 //! rather than a fall-through to the developer's own tools.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use mlua::Table;
 
-use crate::inventory::{Entry, Inventory, Kind, Respond, Tool, Word};
+use crate::inventory::{
+    Answer, Behaving, Clause, Effect, Entry, Fixture, Inventory, Item, Kind, Knob, Predicate,
+    Respond, Tool, Word,
+};
 use crate::luau;
+use crate::scenario::Binding;
+
+/// The facts every template may name, whatever the tool. `{uid}` is
+/// the user id that owns the machine's home; `{brew_prefix}` is the
+/// package prefix the machine's environment points at.
+const MACHINE_FACTS: [&str; 2] = ["uid", "brew_prefix"];
+
+/// The refusals a behavior can speak with. One name per behavior that
+/// says anything, so a contract cannot carry words nothing reaches.
+const REFUSALS: [&str; 3] = ["locked", "denied", "garbage"];
 
 /// The compiled contracts, and the binary that answers from them.
 pub struct Contracts {
-    inventory: Inventory,
+    tools: Vec<Tool>,
     shim: PathBuf,
 }
 
@@ -37,39 +50,115 @@ impl Contracts {
         for file in &files {
             tools.push(compile(file)?);
         }
-        Ok(Self {
-            inventory: Inventory { tools },
-            shim,
-        })
+        Ok(Self { tools, shim })
     }
 
     pub fn tools(&self) -> &[Tool] {
-        &self.inventory.tools
+        &self.tools
     }
 
     pub fn shim(&self) -> &Path {
         &self.shim
     }
 
+    /// Every environment variable a machine runs under, from the one
+    /// contract file that names knobs instead of invocations.
+    pub fn knobs(&self) -> impl Iterator<Item = &Knob> {
+        self.tools.iter().flat_map(|tool| &tool.knobs)
+    }
+
+    /// Resolve a scenario's world against the contracts: which entries
+    /// each binding covers, and whether the tool can say what the
+    /// behavior needs it to say.
+    pub fn behaviors(&self, world: &[Binding]) -> Result<Vec<Behaving>, String> {
+        let mut behaviors = Vec::new();
+        for binding in world {
+            let Some(tool) = self.tools.iter().find(|held| held.name == binding.tool) else {
+                return Err(format!(
+                    "the world wounds {}, and drills/contracts holds no such tool",
+                    binding.tool
+                ));
+            };
+            let entries: Vec<String> =
+                tool.entries
+                    .iter()
+                    .filter(|entry| {
+                        binding.verb.as_ref().is_none_or(|asked| {
+                            verb(entry).is_some_and(|held| same_verb(held, asked))
+                        })
+                    })
+                    .map(|entry| entry.name.clone())
+                    .collect();
+            if entries.is_empty() {
+                return Err(format!(
+                    "the world wounds {} {}, and no entry of that tool starts with it",
+                    binding.tool,
+                    binding.verb.as_deref().unwrap_or("any")
+                ));
+            }
+            if let Some(refusal) = binding.behavior.refusal()
+                && !tool.refusals.contains_key(refusal)
+            {
+                return Err(format!(
+                    "the world asks {} to {}, and its contract holds no {refusal} refusal",
+                    binding.tool,
+                    binding.behavior.spelled()
+                ));
+            }
+            behaviors.push(Behaving {
+                tool: binding.tool.clone(),
+                entries,
+                behavior: binding.behavior,
+                step: binding.step,
+            });
+        }
+        Ok(behaviors)
+    }
+
     /// The control directory and one symlink per inventoried tool.
     /// The name the symlink carries is what tells the shim which tool
     /// it was called as, so the link name and the contract's `tool`
     /// are the same word.
-    pub fn plant(&self, root: &Path) -> Result<(), String> {
+    pub fn plant(&self, root: &Path, behaviors: Vec<Behaving>) -> Result<(), String> {
         let control = root.join("drill");
         std::fs::create_dir_all(&control)
             .map_err(|error| format!("the control directory was not built: {error}"))?;
-        let inventory = serde_json::to_string(&self.inventory)
+        let inventory = Inventory {
+            tools: self.tools.clone(),
+            behaviors,
+        };
+        let rendered = serde_json::to_string(&inventory)
             .map_err(|error| format!("the inventory did not render: {error}"))?;
-        std::fs::write(control.join("inventory.json"), inventory)
+        std::fs::write(control.join("inventory.json"), rendered)
             .map_err(|error| format!("the inventory was not written: {error}"))?;
-        for tool in &self.inventory.tools {
+        for tool in &self.tools {
+            // A file that names knobs rather than invocations answers
+            // nothing, so nothing on the machine links to it.
+            if tool.entries.is_empty() {
+                continue;
+            }
             let link = root.join("bin").join(&tool.name);
             std::os::unix::fs::symlink(&self.shim, &link)
                 .map_err(|error| format!("{} was not linked: {error}", link.display()))?;
         }
         Ok(())
     }
+}
+
+/// The tool's own verb: the first literal word of an entry's shape.
+/// This is what `on_install` in a scenario binds against.
+fn verb(entry: &Entry) -> Option<&str> {
+    entry.argv.iter().find_map(|word| match word {
+        Word::Literal(text) => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// `on_find_generic_password` binds `find-generic-password`. A word a
+/// scenario writes is a Luau name, so the dashes arrive as
+/// underscores and the two spellings are one verb.
+fn same_verb(entry: &str, asked: &str) -> bool {
+    entry.replace('-', "_") == asked.replace('-', "_")
 }
 
 fn compile(path: &Path) -> Result<Tool, String> {
@@ -97,8 +186,9 @@ fn evaluate(source: &str, id: &str) -> Result<Tool, String> {
 }
 
 /// The environment a contract file runs in. Each word returns the
-/// plain table it was given; all the checking is here in Rust, so the
-/// vocabulary stays something a person reads in one screen.
+/// plain table it was given, or the plain table it stands for; all
+/// the checking is here in Rust, so the vocabulary stays something a
+/// person reads in one screen.
 fn vocabulary(lua: &mlua::Lua) -> mlua::Result<Table> {
     let words = lua.create_table()?;
     words.set(
@@ -106,11 +196,44 @@ fn vocabulary(lua: &mlua::Lua) -> mlua::Result<Table> {
         lua.create_function(|_, header: Table| Ok(header))?,
     )?;
     words.set("entry", lua.create_function(|_, entry: Table| Ok(entry))?)?;
+    words.set("knob", lua.create_function(|_, knob: Table| Ok(knob))?)?;
+
+    words.set(
+        "fixture_holds",
+        lua.create_function(|lua, (fixture, value): (String, String)| {
+            let held = lua.create_table()?;
+            held.set("kind", "fixture_holds")?;
+            held.set("fixture", fixture)?;
+            held.set("value", value)?;
+            Ok(held)
+        })?,
+    )?;
+    let otherwise = lua.create_table()?;
+    otherwise.set("kind", "otherwise")?;
+    words.set("otherwise", otherwise)?;
+
+    let fs = lua.create_table()?;
+    fs.set(
+        "write",
+        lua.create_function(|lua, (path, content): (String, String)| {
+            let effect = lua.create_table()?;
+            effect.set("kind", "write")?;
+            effect.set("path", path)?;
+            effect.set("content", content)?;
+            Ok(effect)
+        })?,
+    )?;
+    words.set("fs", fs)?;
     Ok(words)
 }
 
 fn read(header: &Table, id: &str) -> Result<Tool, String> {
-    luau::only(header, &["tool", "entries"], "the contract", id)?;
+    luau::only(
+        header,
+        &["tool", "fixtures", "refusals", "entries", "knobs"],
+        "the contract",
+        id,
+    )?;
     let name = luau::text(header, "tool", "the contract", id)?;
     if name != id {
         return Err(luau::broke(
@@ -118,14 +241,135 @@ fn read(header: &Table, id: &str) -> Result<Tool, String> {
             &format!("the contract is for \"{name}\" but the file is {id}.luau"),
         ));
     }
-    let listed: Table = header
-        .get("entries")
-        .map_err(|error| luau::broke(id, &format!("the contract has no entries: {error}")))?;
+    let fixtures = fixtures_of(header, id)?;
+    let facts = machine_facts(&fixtures);
+    let refusals = refusals_of(header, &facts, id)?;
+    let knobs = knobs_of(header, id)?;
+    let entries = entries_of(header, &fixtures, &facts, id)?;
+    Ok(Tool {
+        name,
+        fixtures,
+        refusals,
+        entries,
+        knobs,
+    })
+}
+
+/// The names a template may hold before any entry binds a word: the
+/// machine's own facts, and every fixture that is a single word.
+fn machine_facts(fixtures: &BTreeMap<String, Fixture>) -> BTreeSet<String> {
+    let mut facts: BTreeSet<String> = MACHINE_FACTS.iter().map(ToString::to_string).collect();
+    for (name, fixture) in fixtures {
+        if matches!(fixture, Fixture::Word(_)) {
+            facts.insert(name.clone());
+        }
+    }
+    facts
+}
+
+fn fixtures_of(header: &Table, id: &str) -> Result<BTreeMap<String, Fixture>, String> {
+    let mut fixtures = BTreeMap::new();
+    let Some(listed) = header
+        .get::<Option<Table>>("fixtures")
+        .map_err(|error| luau::broke(id, &format!("fixtures: {error}")))?
+    else {
+        return Ok(fixtures);
+    };
+    for pair in listed.pairs::<String, mlua::Value>() {
+        let (name, value) = pair.map_err(|error| luau::broke(id, &format!("fixtures: {error}")))?;
+        let fixture = match value {
+            mlua::Value::String(word) => Fixture::Word(word.to_string_lossy()),
+            mlua::Value::Table(list) => {
+                let mut held = Vec::new();
+                for word in list.sequence_values::<String>() {
+                    held.push(
+                        word.map_err(|error| luau::broke(id, &format!("fixture {name}: {error}")))?,
+                    );
+                }
+                Fixture::List(held)
+            }
+            _ => {
+                return Err(luau::broke(
+                    id,
+                    &format!("fixture {name} is neither a word nor a list of words"),
+                ));
+            }
+        };
+        fixtures.insert(name, fixture);
+    }
+    Ok(fixtures)
+}
+
+fn refusals_of(
+    header: &Table,
+    facts: &BTreeSet<String>,
+    id: &str,
+) -> Result<BTreeMap<String, Respond>, String> {
+    let mut refusals = BTreeMap::new();
+    let Some(listed) = header
+        .get::<Option<Table>>("refusals")
+        .map_err(|error| luau::broke(id, &format!("refusals: {error}")))?
+    else {
+        return Ok(refusals);
+    };
+    for pair in listed.pairs::<String, Table>() {
+        let (name, held) = pair.map_err(|error| luau::broke(id, &format!("refusals: {error}")))?;
+        if !REFUSALS.contains(&name.as_str()) {
+            return Err(luau::broke(
+                id,
+                &format!(
+                    "refusal {name} answers no behavior; they are {}",
+                    REFUSALS.join(", ")
+                ),
+            ));
+        }
+        refusals.insert(
+            name.clone(),
+            respond_of(&held, facts, &format!("refusal {name}"), id)?,
+        );
+    }
+    Ok(refusals)
+}
+
+fn knobs_of(header: &Table, id: &str) -> Result<Vec<Knob>, String> {
+    let mut knobs = Vec::new();
+    let Some(listed) = header
+        .get::<Option<Table>>("knobs")
+        .map_err(|error| luau::broke(id, &format!("knobs: {error}")))?
+    else {
+        return Ok(knobs);
+    };
+    for knob in listed.sequence_values::<Table>() {
+        let knob = knob.map_err(|error| luau::broke(id, &format!("a knob: {error}")))?;
+        luau::only(&knob, &["name", "cite", "value"], "a knob", id)?;
+        let name = luau::text(&knob, "name", "a knob", id)?;
+        let cite = cite_of(&luau::text(&knob, "cite", "a knob", id)?, &name, id)?;
+        knobs.push(Knob {
+            name,
+            cite,
+            value: luau::text(&knob, "value", "a knob", id)?,
+        });
+    }
+    Ok(knobs)
+}
+
+fn entries_of(
+    header: &Table,
+    fixtures: &BTreeMap<String, Fixture>,
+    facts: &BTreeSet<String>,
+    id: &str,
+) -> Result<Vec<Entry>, String> {
     let mut entries: Vec<Entry> = Vec::new();
+    let Some(listed) = header
+        .get::<Option<Table>>("entries")
+        .map_err(|error| luau::broke(id, &format!("entries: {error}")))?
+    else {
+        return Ok(entries);
+    };
     for entry in listed.sequence_values::<Table>() {
         let entry = entry
             .map_err(|error| luau::broke(id, &format!("an entry is not an entry: {error}")))?;
-        let entry = entry_of(&entry, id)?;
+        let entry = entry_of(&entry, fixtures, facts, id)?;
         // A report points at one entry by its name, so two entries
         // sharing one name leave a refusal naming a line that could
         // be either of them.
@@ -142,7 +386,7 @@ fn read(header: &Table, id: &str) -> Result<Tool, String> {
         }
         entries.push(entry);
     }
-    Ok(Tool { name, entries })
+    Ok(entries)
 }
 
 /// The shape as a contract file spells it, for a report that has to
@@ -160,10 +404,17 @@ pub fn spelled(entry: &Entry) -> String {
         .join(" ")
 }
 
-fn entry_of(entry: &Table, id: &str) -> Result<Entry, String> {
+fn entry_of(
+    entry: &Table,
+    fixtures: &BTreeMap<String, Fixture>,
+    facts: &BTreeSet<String>,
+    id: &str,
+) -> Result<Entry, String> {
     luau::only(
         entry,
-        &["name", "cite", "argv", "types", "respond"],
+        &[
+            "name", "cite", "argv", "types", "respond", "each", "item", "exit",
+        ],
         "an entry",
         id,
     )?;
@@ -188,13 +439,212 @@ fn entry_of(entry: &Table, id: &str) -> Result<Entry, String> {
             ));
         }
     }
-    let respond = respond_of(entry, &name, id)?;
+    // A word that bound one word can be named in a template; a word
+    // that bound the rest cannot, because there is no one word to
+    // stand for it.
+    let mut facts = facts.clone();
+    for word in &argv {
+        if let Word::One { label, .. } = word {
+            facts.insert(label.clone());
+        }
+    }
+    let answer = answer_of(entry, fixtures, &facts, &name, id)?;
     Ok(Entry {
         name,
         cite,
         argv,
-        respond,
+        answer,
     })
+}
+
+fn answer_of(
+    entry: &Table,
+    fixtures: &BTreeMap<String, Fixture>,
+    facts: &BTreeSet<String>,
+    name: &str,
+    id: &str,
+) -> Result<Answer, String> {
+    let each = entry
+        .get::<Option<String>>("each")
+        .map_err(|error| luau::broke(id, &format!("entry {name}: each: {error}")))?;
+    let responds = entry
+        .get::<Option<Table>>("respond")
+        .map_err(|error| luau::broke(id, &format!("entry {name}: respond: {error}")))?;
+    match (each, responds) {
+        (Some(_), Some(_)) => Err(luau::broke(
+            id,
+            &format!("entry {name} both responds and answers per item; it does one or the other"),
+        )),
+        (None, Some(table)) => says_of(&table, fixtures, facts, name, id),
+        (Some(label), None) => each_of(entry, &label, fixtures, facts, name, id),
+        (None, None) => Err(luau::broke(
+            id,
+            &format!("entry {name} needs respond, or each and item"),
+        )),
+    }
+}
+
+/// `respond = { exit = 0 }` is one answer; a list of clauses is an
+/// answer per condition, and the first whose condition holds wins.
+fn says_of(
+    table: &Table,
+    fixtures: &BTreeMap<String, Fixture>,
+    facts: &BTreeSet<String>,
+    name: &str,
+    id: &str,
+) -> Result<Answer, String> {
+    if table.raw_len() == 0 {
+        return Ok(Answer::Says(vec![Clause {
+            when: Predicate::Otherwise,
+            respond: respond_of(table, facts, &format!("entry {name}"), id)?,
+        }]));
+    }
+    let mut clauses = Vec::new();
+    for clause in table.sequence_values::<Table>() {
+        let clause =
+            clause.map_err(|error| luau::broke(id, &format!("entry {name}: respond: {error}")))?;
+        luau::only(
+            &clause,
+            &["when", "exit", "stdout", "stderr"],
+            "a clause",
+            id,
+        )?;
+        clauses.push(Clause {
+            when: predicate_of(&clause, fixtures, facts, name, id)?,
+            respond: respond_of(&clause, facts, &format!("entry {name}"), id)?,
+        });
+    }
+    ends_open(clauses.iter().map(|clause| &clause.when), name, id)?;
+    Ok(Answer::Says(clauses))
+}
+
+fn each_of(
+    entry: &Table,
+    label: &str,
+    fixtures: &BTreeMap<String, Fixture>,
+    facts: &BTreeSet<String>,
+    name: &str,
+    id: &str,
+) -> Result<Answer, String> {
+    let listed: Table = entry
+        .get("item")
+        .map_err(|error| luau::broke(id, &format!("entry {name} needs item: {error}")))?;
+    // Inside an item clause the word being answered about is `{item}`.
+    let mut facts = facts.clone();
+    facts.insert("item".to_string());
+    let mut clauses = Vec::new();
+    for clause in listed.sequence_values::<Table>() {
+        let clause =
+            clause.map_err(|error| luau::broke(id, &format!("entry {name}: item: {error}")))?;
+        luau::only(
+            &clause,
+            &["when", "failed", "stderr", "effect"],
+            "an item clause",
+            id,
+        )?;
+        clauses.push(Item {
+            when: predicate_of(&clause, fixtures, &facts, name, id)?,
+            failed: clause
+                .get::<Option<bool>>("failed")
+                .map_err(|error| luau::broke(id, &format!("entry {name}: failed: {error}")))?
+                .unwrap_or(false),
+            stderr: template(&clause, "stderr", &facts, &format!("entry {name}"), id)?,
+            effect: effects_of(&clause, &facts, name, id)?,
+        });
+    }
+    ends_open(clauses.iter().map(|clause| &clause.when), name, id)?;
+    let exit: Table = entry
+        .get("exit")
+        .map_err(|error| luau::broke(id, &format!("entry {name} needs exit: {error}")))?;
+    luau::only(&exit, &["ok", "any_failed"], "an exit", id)?;
+    Ok(Answer::Each {
+        label: label.to_string(),
+        clauses,
+        ok: code_of(&exit, "ok", name, id)?,
+        any_failed: code_of(&exit, "any_failed", name, id)?,
+    })
+}
+
+/// Every list of conditions ends with `otherwise`. Without it an
+/// invocation can fall off the end and be answered by nothing at all.
+fn ends_open<'a>(
+    conditions: impl Iterator<Item = &'a Predicate>,
+    name: &str,
+    id: &str,
+) -> Result<(), String> {
+    match conditions.last() {
+        Some(Predicate::Otherwise) => Ok(()),
+        _ => Err(luau::broke(
+            id,
+            &format!("entry {name}: the last condition is `otherwise`, so nothing falls through"),
+        )),
+    }
+}
+
+fn predicate_of(
+    clause: &Table,
+    fixtures: &BTreeMap<String, Fixture>,
+    facts: &BTreeSet<String>,
+    name: &str,
+    id: &str,
+) -> Result<Predicate, String> {
+    let held: Table = clause
+        .get("when")
+        .map_err(|error| luau::broke(id, &format!("entry {name}: a clause needs when: {error}")))?;
+    let kind = luau::text(&held, "kind", "a condition", id)?;
+    match kind.as_str() {
+        "otherwise" => Ok(Predicate::Otherwise),
+        "fixture_holds" => {
+            let fixture = luau::text(&held, "fixture", "a condition", id)?;
+            if !matches!(fixtures.get(&fixture), Some(Fixture::List(_))) {
+                return Err(luau::broke(
+                    id,
+                    &format!(
+                        "entry {name} asks whether fixture {fixture} holds a word, and that fixture is no list"
+                    ),
+                ));
+            }
+            Ok(Predicate::FixtureHolds {
+                fixture,
+                value: template(&held, "value", facts, &format!("entry {name}"), id)?,
+            })
+        }
+        other => Err(luau::broke(
+            id,
+            &format!("entry {name}: {other} is no condition"),
+        )),
+    }
+}
+
+fn effects_of(
+    clause: &Table,
+    facts: &BTreeSet<String>,
+    name: &str,
+    id: &str,
+) -> Result<Vec<Effect>, String> {
+    let mut effects = Vec::new();
+    let Some(listed) = clause
+        .get::<Option<Table>>("effect")
+        .map_err(|error| luau::broke(id, &format!("entry {name}: effect: {error}")))?
+    else {
+        return Ok(effects);
+    };
+    for effect in listed.sequence_values::<Table>() {
+        let effect =
+            effect.map_err(|error| luau::broke(id, &format!("entry {name}: effect: {error}")))?;
+        let kind = luau::text(&effect, "kind", "an effect", id)?;
+        if kind != "write" {
+            return Err(luau::broke(
+                id,
+                &format!("entry {name}: {kind} is no effect"),
+            ));
+        }
+        effects.push(Effect::Write {
+            path: template(&effect, "path", facts, &format!("entry {name}"), id)?,
+            content: template(&effect, "content", facts, &format!("entry {name}"), id)?,
+        });
+    }
+    Ok(effects)
 }
 
 /// The label a word binds, when it binds one.
@@ -300,34 +750,82 @@ fn cite_of(cite: &str, name: &str, id: &str) -> Result<String, String> {
     ))
 }
 
-fn respond_of(entry: &Table, name: &str, id: &str) -> Result<Respond, String> {
-    let table: Table = entry
-        .get("respond")
-        .map_err(|error| luau::broke(id, &format!("entry {name} needs respond: {error}")))?;
-    luau::only(&table, &["exit", "stdout", "stderr"], "a response", id)?;
-    let field = |key: &str| -> Result<String, String> {
-        table
-            .get::<Option<String>>(key)
-            .map(Option::unwrap_or_default)
-            .map_err(|error| luau::broke(id, &format!("entry {name}: {key}: {error}")))
-    };
+fn respond_of(
+    table: &Table,
+    facts: &BTreeSet<String>,
+    whose: &str,
+    id: &str,
+) -> Result<Respond, String> {
+    Ok(Respond {
+        exit: code_of(table, "exit", whose, id)?,
+        stdout: template(table, "stdout", facts, whose, id)?,
+        stderr: template(table, "stderr", facts, whose, id)?,
+    })
+}
+
+/// An exit code, defaulting to zero. A process exit code is one byte;
+/// a contract naming anything else would be truncated by the
+/// operating system instead.
+fn code_of(table: &Table, key: &str, whose: &str, id: &str) -> Result<u8, String> {
     let spelled = table
-        .get::<Option<i64>>("exit")
-        .map_err(|error| luau::broke(id, &format!("entry {name}: exit: {error}")))?
+        .get::<Option<i64>>(key)
+        .map_err(|error| luau::broke(id, &format!("{whose}: {key}: {error}")))?
         .unwrap_or(0);
-    // A process exit code is one byte. A contract naming anything
-    // else would be truncated by the operating system instead.
-    let exit = u8::try_from(spelled).map_err(|_| {
+    u8::try_from(spelled).map_err(|_| {
         luau::broke(
             id,
-            &format!("entry {name} exits {spelled}, and an exit code is 0 to 255"),
+            &format!("{whose} exits {spelled}, and an exit code is 0 to 255"),
         )
-    })?;
-    Ok(Respond {
-        exit,
-        stdout: field("stdout")?,
-        stderr: field("stderr")?,
     })
+}
+
+/// One piece of text a machine's own facts are written into, checked
+/// here so a misspelled fact is a red gate and not a literal brace in
+/// a receipt.
+fn template(
+    table: &Table,
+    key: &str,
+    facts: &BTreeSet<String>,
+    whose: &str,
+    id: &str,
+) -> Result<String, String> {
+    let text = table
+        .get::<Option<String>>(key)
+        .map(Option::unwrap_or_default)
+        .map_err(|error| luau::broke(id, &format!("{whose}: {key}: {error}")))?;
+    for token in tokens(&text) {
+        if !facts.contains(&token) {
+            return Err(luau::broke(
+                id,
+                &format!("{whose}: {key} names {{{token}}}, and nothing here is called that"),
+            ));
+        }
+    }
+    Ok(text)
+}
+
+/// The facts a piece of text names. A brace pair holding anything but
+/// a plain lower-case word is text and not a name: a receipt's own
+/// JSON carries braces, and no fact is spelled that way.
+fn tokens(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('}') else {
+            break;
+        };
+        let word = &rest[..close];
+        if !word.is_empty()
+            && word
+                .chars()
+                .all(|held| held.is_ascii_lowercase() || held == '_')
+        {
+            found.push(word.to_string());
+        }
+        rest = &rest[close + 1..];
+    }
+    found
 }
 
 #[cfg(test)]
@@ -347,15 +845,16 @@ mod tests {
         format!("return contract {{\n\ttool = \"brew\",\n{body}\n}}\n")
     }
 
-    /// Freeze: every entry the drills ship is named and cited, and
-    /// every cite resolves to a symbol still in the file it names.
-    /// Without this the inventory drifts from niwa in silence.
+    /// Freeze: every entry and every knob the drills ship is named and
+    /// cited, and every cite resolves to a symbol still in the file it
+    /// names. Without this the inventory drifts from niwa in silence.
     #[test]
     fn every_cite_resolves() {
         let root = Path::new(REPO);
         let contracts = Contracts::load(&root.join("drills/contracts"), PathBuf::new()).unwrap();
-        assert!(!contracts.inventory.tools.is_empty());
-        for tool in &contracts.inventory.tools {
+        assert!(!contracts.tools.is_empty());
+        let mut cites: Vec<(&str, &str, &str)> = Vec::new();
+        for tool in &contracts.tools {
             for entry in &tool.entries {
                 assert!(
                     !entry.name.starts_with("TODO"),
@@ -363,16 +862,17 @@ mod tests {
                     tool.name,
                     entry.name
                 );
-                let (path, symbol) = entry.cite.split_once(':').unwrap();
-                let source = std::fs::read_to_string(root.join(path))
-                    .unwrap_or_else(|_| panic!("{}: {} names no file", tool.name, entry.cite));
-                assert!(
-                    source.contains(symbol),
-                    "{}: {} names no symbol in that file",
-                    tool.name,
-                    entry.cite
-                );
+                cites.push((&tool.name, &entry.name, &entry.cite));
             }
+            for knob in &tool.knobs {
+                cites.push((&tool.name, &knob.name, &knob.cite));
+            }
+        }
+        for (tool, named, cite) in cites {
+            let (path, symbol) = cite.split_once(':').unwrap();
+            let source = std::fs::read_to_string(root.join(path))
+                .unwrap_or_else(|_| panic!("{tool}: {named} names no file"));
+            assert!(source.contains(symbol), "{tool}: {named} names no symbol");
         }
     }
 
@@ -392,8 +892,11 @@ mod tests {
         assert_eq!(tool.name, "brew");
         assert_eq!(tool.entries.len(), 1);
         assert_eq!(spelled(&tool.entries[0]), "outdated --quiet");
-        assert_eq!(tool.entries[0].respond.exit, 0);
-        assert_eq!(tool.entries[0].respond.stderr, "");
+        let Answer::Says(clauses) = &tool.entries[0].answer else {
+            panic!("the entry answers with one clause");
+        };
+        assert_eq!(clauses.len(), 1);
+        assert_eq!(clauses[0].respond.exit, 0);
     }
 
     #[test]
@@ -466,11 +969,72 @@ mod tests {
         let source = header(
             "\tentries = { entry {\n\
              \t\tname = \"x\", cite = \"src/brew.rs:install\", argv = {},\n\
-             \t\trespond = { exit = 0 }, effect = {},\n\
+             \t\trespond = { exit = 0 }, flavor = {},\n\
              \t} },",
         );
         assert!(
-            refusal(&source).contains("unknown key in an entry: effect"),
+            refusal(&source).contains("unknown key in an entry: flavor"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn a_template_naming_no_fact_is_refused() {
+        let source = header(
+            "\tentries = { entry {\n\
+             \t\tname = \"x\", cite = \"src/brew.rs:install\", argv = { \"install\" },\n\
+             \t\trespond = { exit = 0, stdout = \"{verison}\" },\n\
+             \t} },",
+        );
+        assert!(
+            refusal(&source).contains("stdout names {verison}"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    /// A receipt is JSON, and JSON is braces. Only a plain lower-case
+    /// word between braces is a fact.
+    #[test]
+    fn a_brace_that_is_not_a_fact_is_text() {
+        assert_eq!(
+            tokens("{\"installed_on_request\":true}"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            tokens("{brew_prefix}/Cellar/{item}/{version}/x"),
+            ["brew_prefix", "item", "version"]
+        );
+    }
+
+    #[test]
+    fn a_list_of_clauses_ends_with_otherwise() {
+        let source = header(
+            "\tfixtures = { held = { \"one\" } },\n\
+             \tentries = { entry {\n\
+             \t\tname = \"x\", cite = \"src/brew.rs:install\", argv = { \"info\", \"{name}\" },\n\
+             \t\trespond = {\n\
+             \t\t\t{ when = fixture_holds(\"held\", \"{name}\"), exit = 0 },\n\
+             \t\t},\n\
+             \t} },",
+        );
+        assert!(
+            refusal(&source).contains("the last condition is `otherwise`"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn an_entry_answers_one_way_or_the_other() {
+        let source = header(
+            "\tentries = { entry {\n\
+             \t\tname = \"x\", cite = \"src/brew.rs:install\", argv = { \"install\" },\n\
+             \t} },",
+        );
+        assert!(
+            refusal(&source).contains("needs respond, or each and item"),
             "{}",
             refusal(&source)
         );

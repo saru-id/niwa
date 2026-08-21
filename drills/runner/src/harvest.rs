@@ -267,7 +267,7 @@ fn held_by(contracts: &Contracts, shape: &Shape) -> Option<String> {
         .iter()
         .filter(|tool| tool.name == shape.tool)
         .flat_map(|tool| &tool.entries)
-        .find(|entry| entry.holds(&shape.argv))
+        .find(|entry| entry.binds(&shape.argv).is_some())
         .map(|entry| entry.name.clone())
 }
 
@@ -279,7 +279,7 @@ fn never_seen(contracts: &Contracts, shapes: &[Shape]) -> Vec<String> {
         for entry in &tool.entries {
             if !shapes
                 .iter()
-                .any(|shape| shape.tool == tool.name && entry.holds(&shape.argv))
+                .any(|shape| shape.tool == tool.name && entry.binds(&shape.argv).is_some())
             {
                 unseen.push(format!(
                     "{}:{} · `{}`",

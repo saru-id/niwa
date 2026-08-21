@@ -42,19 +42,21 @@ pub fn interpreter(noun: &str) -> mlua::Result<Lua> {
 /// The vocabulary behind the two guards, ready to be a chunk's whole
 /// environment.
 pub fn environment(lua: &Lua, words: Table, noun: &str) -> mlua::Result<Table> {
-    let unknown = lua.create_table()?;
-    let kind = noun.to_string();
-    unknown.set(
-        "__index",
-        lua.create_function(
-            move |_, (_, word): (Table, String)| -> mlua::Result<Value> {
-                Err(mlua::Error::RuntimeError(format!(
-                    "unknown {kind} word: {word}"
-                )))
-            },
-        )?,
-    )?;
-    words.set_metatable(Some(unknown))?;
+    // A vocabulary that coins words of its own arrives with a rule for
+    // them already on it. The flat refusal stands in when it does not.
+    if words.metatable().is_none() {
+        let unknown = lua.create_table()?;
+        let kind = noun.to_string();
+        unknown.set(
+            "__index",
+            lua.create_function(
+                move |_, (_, word): (Table, String)| -> mlua::Result<Value> {
+                    Err(unknown_word(&kind, &word))
+                },
+            )?,
+        )?;
+        words.set_metatable(Some(unknown))?;
+    }
 
     // The chunk never holds the vocabulary table itself. An empty
     // environment has nothing to rawset over, so a file that assigns
@@ -76,6 +78,12 @@ pub fn environment(lua: &Lua, words: Table, noun: &str) -> mlua::Result<Table> {
     )?;
     environment.set_metatable(Some(guard))?;
     Ok(environment)
+}
+
+/// The one refusal for a word no vocabulary holds. A file that coins
+/// words says no the same way the flat refusal does.
+pub fn unknown_word(noun: &str, word: &str) -> mlua::Error {
+    mlua::Error::RuntimeError(format!("unknown {noun} word: {word}"))
 }
 
 /// Refuse every key outside the known set, naming the key. A table

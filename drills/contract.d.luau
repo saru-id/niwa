@@ -6,16 +6,48 @@
 -- here and nowhere else, so an unknown word is a type error in the
 -- editor before it is a runtime error.
 
+-- A condition a clause is chosen by. There are two: `otherwise`, and
+-- whether a fixture's list holds a word.
+export type Predicate = { kind: string }
+
+-- What answering an entry does to the machine. `fs.write` lays the
+-- file niwa goes looking for afterwards.
+export type Effect = { kind: string }
+
 -- What a tool says and what it exits with. `exit` defaults to 0 and
 -- both streams default to empty.
 --
--- A stream may name a fact about the machine it runs on: `{uid}` is
+-- A stream may name a fact about the machine it runs on. `{uid}` is
 -- the user id that owns the home, which is the number niwa itself
--- derives launchd targets from.
+-- derives launchd targets from, and `{brew_prefix}` is the package
+-- prefix the machine's environment points at. A fixture that is a
+-- single word is a fact too, as is any placeholder that bound one
+-- word. A brace pair holding anything else is text, so a receipt's
+-- own JSON needs no escaping.
 export type Respond = {
 	exit: number?,
 	stdout: string?,
 	stderr: string?,
+}
+
+-- One conditional answer. The first clause whose condition holds
+-- speaks for the whole invocation, and the last condition is always
+-- `otherwise`.
+export type RespondClause = {
+	when: Predicate,
+	exit: number?,
+	stdout: string?,
+	stderr: string?,
+}
+
+-- One item's outcome inside a batched invocation, where `{item}` is
+-- the word being answered about. A failed item speaks on stderr and
+-- leaves nothing behind; the rest lay their effects.
+export type ItemClause = {
+	when: Predicate,
+	failed: boolean?,
+	stderr: string?,
+	effect: { Effect }?,
 }
 
 -- One invocation shape, and the answer it gets.
@@ -31,20 +63,57 @@ export type Respond = {
 -- no whitespace and no leading dash, so it may still be qualified,
 -- as a tap or a backend qualifies one. A word a kind refuses is a
 -- word the entry does not hold, so another entry may hold it.
+--
+-- An entry answers one of two ways. `respond` answers for the whole
+-- invocation, either outright or as a list of clauses. `each` names
+-- the label whose words are answered about one at a time, `item`
+-- holds the clauses, and `exit` gives the code for all of them.
 export type Entry = {
 	name: string,
 	cite: string,
 	argv: { string },
 	types: { [string]: string }?,
-	respond: Respond,
+	respond: (Respond | { RespondClause })?,
+	each: string?,
+	item: { ItemClause }?,
+	exit: { ok: number, any_failed: number }?,
+}
+
+-- One environment variable a machine runs niwa under, and the niwa
+-- code that reads it. Cited like an entry, and frozen like one.
+export type Knob = {
+	name: string,
+	cite: string,
+	value: string,
 }
 
 -- Every invocation niwa is allowed to make of one tool. `tool` is the
 -- file's own stem, and the name the shim is symlinked as.
+--
+-- `fixtures` are the tool's named facts: a single word an answer is
+-- written from, or a list a condition tests against. `refusals` are
+-- the words a wounded tool says, one per behavior that speaks:
+-- `locked`, `denied` and `garbage`. A file with no entries answers
+-- nothing and nothing links to it.
 export type Contract = {
 	tool: string,
-	entries: { Entry },
+	fixtures: { [string]: string | { string } }?,
+	refusals: { [string]: Respond }?,
+	entries: { Entry }?,
+	knobs: { Knob }?,
 }
 
 declare function contract(held: Contract): Contract
 declare function entry(held: Entry): Entry
+declare function knob(held: Knob): Knob
+
+-- Does that fixture's list hold this word?
+declare function fixture_holds(fixture: string, value: string): Predicate
+
+-- Always. Every list of clauses ends here.
+declare otherwise: Predicate
+
+-- What an answer leaves on the machine.
+declare fs: {
+	write: (path: string, content: string) -> Effect,
+}

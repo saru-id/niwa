@@ -4,14 +4,28 @@
 use std::path::Path;
 use std::time::Duration;
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 
-use crate::luau::{broke, only, text};
+use crate::inventory::Behavior;
+use crate::luau::{broke, only, text, unknown_word};
 
 /// One scenario, read and ready to run.
 pub struct Scenario {
     pub id: String,
+    /// How this scenario's machine misbehaves, and when.
+    pub world: Vec<Binding>,
     pub steps: Vec<Step>,
+}
+
+/// One tool wounded for one step. The runner resolves the verb
+/// against that tool's contract, because only the contracts know
+/// which entries a verb covers.
+pub struct Binding {
+    pub tool: String,
+    /// The verb `on_<verb>` named, or nothing for `on_any`.
+    pub verb: Option<String>,
+    pub behavior: Behavior,
+    pub step: u32,
 }
 
 pub enum Step {
@@ -124,7 +138,74 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
     )?;
 
     words.set("expect", expect_word(lua)?)?;
+
+    // The machine a scenario runs on. `stub` is the only world there
+    // is, and naming it is what pins the scenario to it.
+    words.set(
+        "stub",
+        lua.create_function(|lua, tools: Table| {
+            let world = lua.create_table()?;
+            world.set("kind", "stub")?;
+            world.set("tools", tools)?;
+            Ok(world)
+        })?,
+    )?;
+    words.set(
+        "step",
+        lua.create_function(|lua, number: u32| {
+            let held = lua.create_table()?;
+            held.set("kind", "step")?;
+            held.set("number", number)?;
+            Ok(held)
+        })?,
+    )?;
+    words.set("behavior", behavior_word(lua)?)?;
+
+    // `on_install` and `on_any` carry the verb inside the word, so a
+    // scenario names it once. Every other unknown word is refused
+    // exactly as it is everywhere else.
+    let coining = lua.create_table()?;
+    coining.set(
+        "__index",
+        lua.create_function(|lua, (_, word): (Table, String)| {
+            let Some(verb) = word.strip_prefix("on_") else {
+                return Err(unknown_word("scenario", &word));
+            };
+            let verb = verb.to_string();
+            lua.create_function(move |_, held: Table| {
+                held.set("verb", verb.clone())?;
+                Ok(held)
+            })
+        })?,
+    )?;
+    words.set_metatable(Some(coining))?;
     Ok(words)
+}
+
+/// The six ways a tool can be wrong. `slow` takes the time it wastes;
+/// the rest are told by their names.
+fn behavior_word(lua: &Lua) -> mlua::Result<Table> {
+    let behavior = lua.create_table()?;
+    behavior.set(
+        "slow",
+        lua.create_function(|lua, duration: String| {
+            let held = lua.create_table()?;
+            held.set("how", "slow")?;
+            held.set("duration", duration)?;
+            Ok(held)
+        })?,
+    )?;
+    for how in ["hold_lock", "garbage", "deny", "hang"] {
+        behavior.set(
+            how,
+            lua.create_function(move |lua, ()| {
+                let held = lua.create_table()?;
+                held.set("how", how)?;
+                Ok(held)
+            })?,
+        )?;
+    }
+    Ok(behavior)
 }
 
 /// `expect "text"` is a turn; `expect.file(path)` opens an assertion.
@@ -175,7 +256,7 @@ fn file_step(lua: &Lua, assertion: &Table, present: bool) -> mlua::Result<Table>
 fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     only(
         header,
-        &["name", "cites", "base", "steps"],
+        &["name", "cites", "base", "world", "steps"],
         "the scenario",
         id,
     )?;
@@ -210,8 +291,120 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     }
     Ok(Scenario {
         id: id.to_string(),
+        world: world_of(header, steps.len(), id)?,
         steps,
     })
+}
+
+/// `world = stub { brew = on_install { behavior.hold_lock(), during =
+/// step(3) } }`. One tool, one behavior, one step.
+fn world_of(header: &Table, steps: usize, id: &str) -> Result<Vec<Binding>, String> {
+    let Some(held) = header
+        .get::<Option<Table>>("world")
+        .map_err(|error| broke(id, &format!("world: {error}")))?
+    else {
+        return Ok(Vec::new());
+    };
+    only(&held, &["kind", "tools"], "the world", id)?;
+    // Naming the stub world is what pins the scenario to it. A later
+    // world is a different machine, and says so at the top of the file.
+    if held.get::<Option<String>>("kind").ok().flatten().as_deref() != Some("stub") {
+        return Err(broke(id, "the world is spelled `world = stub { … }`"));
+    }
+    let stub: Table = held
+        .get("tools")
+        .map_err(|error| broke(id, &format!("world: {error}")))?;
+    let mut world = Vec::new();
+    for pair in stub.pairs::<String, Table>() {
+        let (tool, held) = pair.map_err(|error| broke(id, &format!("world: {error}")))?;
+        only_named(&held, &["verb", "during"], "a world binding", id)?;
+        let verb = held
+            .get::<Option<String>>("verb")
+            .map_err(|error| broke(id, &format!("world: {tool}: {error}")))?
+            .ok_or_else(|| {
+                broke(
+                    id,
+                    &format!("world: {tool} is wounded through on_<verb> or on_any"),
+                )
+            })?;
+        if held.raw_len() != 1 {
+            return Err(broke(
+                id,
+                &format!(
+                    "world: {tool} names {} behaviors, and takes one",
+                    held.raw_len()
+                ),
+            ));
+        }
+        let behavior: Table = held
+            .get(1)
+            .map_err(|error| broke(id, &format!("world: {tool}: {error}")))?;
+        world.push(Binding {
+            tool,
+            verb: (verb != "any").then_some(verb),
+            behavior: behavior_of(&behavior, id)?,
+            step: during_of(&held, steps, id)?,
+        });
+    }
+    Ok(world)
+}
+
+fn behavior_of(held: &Table, id: &str) -> Result<Behavior, String> {
+    let how = text(held, "how", "a behavior", id)?;
+    match how.as_str() {
+        "slow" => {
+            let spelled = text(held, "duration", "a slow behavior", id)?;
+            let ms = u64::try_from(duration_of(&spelled, id)?.as_millis())
+                .map_err(|_| broke(id, &format!("the duration \"{spelled}\" is beyond a clock")))?;
+            Ok(Behavior::Slow { ms })
+        }
+        "hold_lock" => Ok(Behavior::HoldLock),
+        "garbage" => Ok(Behavior::Garbage),
+        "deny" => Ok(Behavior::Deny),
+        "hang" => Ok(Behavior::Hang),
+        other => Err(broke(id, &format!("{other} is no behavior"))),
+    }
+}
+
+/// A behavior covers one step. Without a window a wounded world never
+/// heals, and a scenario that never heals proves nothing about
+/// recovery, so `during` is not optional.
+fn during_of(held: &Table, steps: usize, id: &str) -> Result<u32, String> {
+    let during: Table = held
+        .get("during")
+        .map_err(|_| broke(id, "a world binding needs during = step(n)"))?;
+    let kind = text(&during, "kind", "a window", id)?;
+    if kind != "step" {
+        return Err(broke(
+            id,
+            &format!("{kind} is no window; the window is step(n)"),
+        ));
+    }
+    let number: u32 = during
+        .get("number")
+        .map_err(|error| broke(id, &format!("during: {error}")))?;
+    let steps = u32::try_from(steps).unwrap_or(u32::MAX);
+    if number == 0 || number > steps {
+        return Err(broke(
+            id,
+            &format!("during names step {number}, and the scenario has {steps} steps"),
+        ));
+    }
+    Ok(number)
+}
+
+/// The same refusal as `only`, for a table that carries a behavior in
+/// its array part as well as named keys.
+fn only_named(table: &Table, known: &[&str], whose: &str, id: &str) -> Result<(), String> {
+    for pair in table.pairs::<Value, Value>() {
+        let (key, _) = pair.map_err(|error| broke(id, &format!("{whose}: {error}")))?;
+        if let Some(name) = key.as_string().map(mlua::LuaString::to_string_lossy)
+            && !known.contains(&name.as_str())
+        {
+            return Err(broke(id, &format!("unknown key in {whose}: {name}")));
+        }
+    }
+    Ok(())
 }
 
 /// Claims matrix rows read `C07-02`; anything else cites nothing.

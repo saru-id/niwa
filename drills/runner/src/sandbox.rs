@@ -11,16 +11,20 @@ use std::process::Command;
 use tempfile::TempDir;
 
 use crate::contract::Contracts;
+use crate::inventory::Behaving;
 
 pub struct Sandbox {
     root: TempDir,
     home: PathBuf,
+    /// The environment the contracts ask every niwa on this machine to
+    /// run under.
+    knobs: Vec<(String, String)>,
 }
 
 impl Sandbox {
     /// A home, a bin holding the tools the contracts cover, and the
     /// directories niwa's environment variables point at.
-    pub fn new(id: &str, contracts: &Contracts) -> Result<Self, String> {
+    pub fn new(id: &str, contracts: &Contracts, behaviors: Vec<Behaving>) -> Result<Self, String> {
         let root = tempfile::Builder::new()
             .prefix(&format!("drill-{id}-"))
             .tempdir()
@@ -35,8 +39,23 @@ impl Sandbox {
             std::fs::create_dir_all(&directory)
                 .map_err(|error| format!("the sandbox was not built: {error}"))?;
         }
-        contracts.plant(root.path())?;
-        Ok(Self { root, home })
+        contracts.plant(root.path(), behaviors)?;
+        Ok(Self {
+            root,
+            home,
+            knobs: contracts
+                .knobs()
+                .map(|knob| (knob.name.clone(), knob.value.clone()))
+                .collect(),
+        })
+    }
+
+    /// The step the machine is on. The shim reads this file per
+    /// invocation, so a behavior's window is a range of steps and
+    /// healing is the window ending.
+    pub fn at_step(&self, number: usize) -> Result<(), String> {
+        std::fs::write(self.control().join("step"), number.to_string())
+            .map_err(|error| format!("the step was not written: {error}"))
     }
 
     pub fn home(&self) -> &Path {
@@ -86,6 +105,11 @@ impl Sandbox {
             // a snapshot holds what a person sees.
             .env("NO_COLOR", "1")
             .env("LLVM_PROFILE_FILE", self.profile());
+        // The clocks a scenario cannot wait out. drills/contracts/
+        // knobs.luau names them and the niwa code that reads them.
+        for (name, value) in &self.knobs {
+            command.env(name, value);
+        }
         command
     }
 

@@ -28,16 +28,63 @@ export type FileAssertion = {
 	absent: (self: FileAssertion) -> Step,
 }
 
+-- One way a tool can be wrong.
+export type Behavior = { how: string }
+
+-- The steps a behavior covers. `step(n)` is the only window there is,
+-- and it is not optional: a wounded world that never heals proves
+-- nothing about recovery.
+export type Window = { kind: string }
+
+-- One tool wounded. The behavior sits in the array part; `during`
+-- says which step it covers.
+export type Wound = {
+	during: Window,
+	[number]: Behavior,
+}
+
+-- The machine, keyed by tool name. Each key is checked against
+-- drills/contracts, and each verb against that tool's entries.
+export type World = { [string]: Wound }
+
 export type Header = {
 	name: string,
 	cites: { string },
 	base: string,
+	world: World?,
 	steps: { Step },
 }
 
 -- The header. `name` is the file's stem, `cites` names claims matrix
--- rows, `base` is the machine the scenario starts from.
+-- rows, `base` is the machine the scenario starts from, `world` is
+-- how that machine misbehaves.
 declare function scenario(header: Header): Header
+
+-- The machine the scenarios run against. Naming it is what pins the
+-- scenario to the stub world.
+declare function stub(world: World): World
+
+-- The steps a behavior covers.
+declare function step(number: number): Window
+
+-- The ways a tool can be wrong. `slow` takes the time it wastes, for
+-- example "1600ms"; the rest are told by their names.
+declare behavior: {
+	slow: (duration: string) -> Behavior,
+	hold_lock: () -> Behavior,
+	garbage: () -> Behavior,
+	deny: () -> Behavior,
+	hang: () -> Behavior,
+}
+
+-- `on_<verb>` binds every entry of a tool whose shape starts with
+-- that verb, with a dash in the contract written as an underscore
+-- here. The runner makes the word from the verb inside it, so one is
+-- declared below for each verb a scenario uses. `on_any` binds the
+-- whole tool.
+declare function on_any(wound: Wound): Wound
+declare function on_install(wound: Wound): Wound
+declare function on_find_generic_password(wound: Wound): Wound
 
 -- Run a niwa verb. Bare it asserts exit 0; called with options it
 -- asserts what they say.

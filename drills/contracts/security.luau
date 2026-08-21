@@ -2,18 +2,41 @@
 -- Every invocation niwa makes of security. An argv shape that is not
 -- here fails the scenario that produced it.
 --
--- The real keychain never hears from a drill. Both entries answer 44,
--- which is the code security gives for an item it did not find, so a
--- secret is read from the config or not at all.
+-- The real keychain never hears from a drill. This one holds the
+-- accounts the fixture names and nothing else, and it answers 44 for
+-- the rest, which is the code security gives for an item it did not
+-- find.
 return contract {
 	tool = "security",
+
+	fixtures = {
+		-- The secrets this machine's keychain holds.
+		held = { "deploy-token" },
+	},
+
+	refusals = {
+		-- What security says when the machine will not let this run
+		-- ask the keychain at all. niwa reads only the exit code, so
+		-- a denial and an absence are one answer to it.
+		denied = {
+			exit = 51,
+			stderr = "security: SecKeychainSearchCopyNext: User interaction is not allowed.\n",
+		},
+	},
 
 	entries = {
 		entry {
 			name = "keychain-has",
 			cite = "src/secrets.rs:keychain_has",
 			argv = { "find-generic-password", "-s", "niwa", "-a", "{account}" },
-			respond = { exit = 44, stderr = "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n" },
+			respond = {
+				{ when = fixture_holds("held", "{account}"), exit = 0 },
+				{
+					when = otherwise,
+					exit = 44,
+					stderr = "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n",
+				},
+			},
 		},
 
 		entry {

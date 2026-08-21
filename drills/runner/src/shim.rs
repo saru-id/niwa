@@ -12,15 +12,20 @@
 
 mod inventory;
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
 use serde::Serialize;
 
-use inventory::{Entry, Inventory, Record, Respond, Violation};
+use inventory::{
+    Answer, Behavior, Bindings, Call, Effect, Entry, Fixture, Inventory, Predicate, Record,
+    Respond, Tool, Violation,
+};
 
 /// No tool niwa calls answers with this code: brew uses 1, security
 /// 44 and 51, curl 22, git 128, xcode-select 2. So a 121 anywhere in
@@ -31,6 +36,11 @@ const REFUSED: u8 = 121;
 /// prefetches in parallel, so several shims can be appending at once,
 /// and a write this size lands whole.
 const LINE_LIMIT: usize = 4096;
+
+/// How long a hanging tool waits. It is longer than any deadline a
+/// drill machine allows, so a hang ends at niwa's own clock and never
+/// at the shim running out of patience.
+const HANG: Duration = Duration::from_mins(1);
 
 fn main() -> ExitCode {
     let mut given = std::env::args();
@@ -52,58 +62,75 @@ fn main() -> ExitCode {
     if let Some(record) = recorded(&control) {
         return recording(&control, &tool, &args, &record);
     }
-    let inventory = match read(&control.join("inventory.json")) {
-        Ok(inventory) => inventory,
-        Err(happened) => return refuse(&tool, &args, &happened, Some(&control)),
-    };
-    let matched: Vec<&Entry> = inventory
-        .tools
-        .iter()
-        .filter(|held| held.name == tool)
+    match served(&control, &tool, &args) {
+        Ok(code) => code,
+        Err(happened) => refuse(&tool, &args, &happened, Some(&control)),
+    }
+}
+
+/// Answer one invocation from the machine's contracts.
+fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, String> {
+    let inventory = read(&control.join("inventory.json"))?;
+    let held = inventory.tools.iter().find(|held| held.name == tool);
+    let matched: Vec<(&Entry, Bindings)> = held
+        .into_iter()
         .flat_map(|held| &held.entries)
-        .filter(|entry| entry.holds(&args))
+        .filter_map(|entry| entry.binds(args).map(|bound| (entry, bound)))
         .collect();
-    let Some(uid) = uid(&control) else {
-        return refuse(
-            &tool,
-            &args,
-            "the machine's own user id could not be read",
-            Some(&control),
-        );
-    };
-    match matched.as_slice() {
-        [entry] => {
-            // The ledger is written for a reader other than the
-            // runner, so a line carries the whole call rather than
-            // the part the runner happens to read back. It is the one
-            // record in this directory nothing here reads.
-            append(
-                &control.join("calls.log"),
-                &call(&tool, &args, Some(&entry.name)),
-            );
-            reply(&entry.respond, uid)
+    let (entry, bound) = match matched.as_slice() {
+        [held] => held,
+        [] => {
+            return Err(format!(
+                "drills/contracts/{tool}.luau holds no entry for it"
+            ));
         }
-        [] => refuse(
-            &tool,
-            &args,
-            &format!("drills/contracts/{tool}.luau holds no entry for it"),
-            Some(&control),
-        ),
-        ambiguous => refuse(
-            &tool,
-            &args,
-            &format!(
+        ambiguous => {
+            return Err(format!(
                 "drills/contracts/{tool}.luau holds {} entries for it: {}",
                 ambiguous.len(),
                 ambiguous
                     .iter()
-                    .map(|entry| entry.name.as_str())
+                    .map(|(entry, _)| entry.name.as_str())
                     .collect::<Vec<&str>>()
                     .join(", ")
-            ),
-            Some(&control),
+            ));
+        }
+    };
+    let Some(held) = held else {
+        return Err(format!(
+            "drills/contracts/{tool}.luau holds no entry for it"
+        ));
+    };
+    let uid = uid(control).ok_or("the machine's own user id could not be read")?;
+    let facts = facts(held, bound, uid);
+    let step = step(control);
+    let behavior = inventory
+        .behaviors
+        .iter()
+        .find(|held| held.tool == tool && held.step == step && held.entries.contains(&entry.name))
+        .map(|held| held.behavior);
+
+    // The ledger line is written before the behavior acts, because a
+    // behavior that never answers would otherwise leave no trace of
+    // having fired.
+    append(
+        &control.join("calls.log"),
+        &call(
+            tool,
+            args,
+            Some(&entry.name),
+            behavior.map(Behavior::spelled),
+            step,
         ),
+    );
+
+    match behavior {
+        Some(Behavior::Slow { ms }) => std::thread::sleep(Duration::from_millis(ms)),
+        Some(Behavior::Hang) => std::thread::sleep(HANG),
+        Some(wounded) => return speak(held, wounded, &facts),
+        None => {}
     }
+    answer(held, entry, bound, &facts)
 }
 
 /// The machine's control directory: named outright, or the `drill`
@@ -121,6 +148,16 @@ fn read(path: &Path) -> Result<Inventory, String> {
         .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
     serde_json::from_str(&held)
         .map_err(|error| format!("{} is not an inventory: {error}", path.display()))
+}
+
+/// The step the machine is on. The runner writes it before each step,
+/// so a behavior's window is a range of steps and healing is nothing
+/// more than the window ending.
+fn step(control: &Path) -> u32 {
+    std::fs::read_to_string(control.join("step"))
+        .ok()
+        .and_then(|held| held.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 fn recorded(control: &Path) -> Option<Record> {
@@ -143,7 +180,7 @@ fn recording(control: &Path, tool: &str, args: &[String], record: &Record) -> Ex
     if tool == "niwa" {
         return wrap(&bin, record, args);
     }
-    append(&control.join("trace.log"), &call(tool, args, None));
+    append(&control.join("trace.log"), &call(tool, args, None, None, 0));
     pass(&bin, tool, args)
 }
 
@@ -299,25 +336,143 @@ fn uid(control: &Path) -> Option<u32> {
         .map(|owned| owned.uid())
 }
 
+/// Everything an answer may be written from: this machine's own
+/// facts, the tool's single-word fixtures, and the words the
+/// invocation bound. A canned number or path would be true on one
+/// computer; these read the same for everybody who runs the drills.
+fn facts(tool: &Tool, bound: &Bindings, uid: u32) -> BTreeMap<String, String> {
+    let mut facts = BTreeMap::new();
+    facts.insert("uid".to_string(), uid.to_string());
+    if let Some(prefix) = std::env::var_os("HOMEBREW_PREFIX") {
+        facts.insert(
+            "brew_prefix".to_string(),
+            prefix.to_string_lossy().into_owned(),
+        );
+    }
+    for (name, fixture) in &tool.fixtures {
+        if let Fixture::Word(word) = fixture {
+            facts.insert(name.clone(), word.clone());
+        }
+    }
+    for (label, words) in bound {
+        if let [one] = words.as_slice() {
+            facts.insert(label.clone(), one.clone());
+        }
+    }
+    facts
+}
+
+/// What the entry says, with the machine's facts written in.
+fn answer(
+    tool: &Tool,
+    entry: &Entry,
+    bound: &Bindings,
+    facts: &BTreeMap<String, String>,
+) -> Result<ExitCode, String> {
+    match &entry.answer {
+        Answer::Says(clauses) => {
+            let clause = clauses
+                .iter()
+                .find(|clause| holds(&clause.when, tool, facts))
+                .ok_or_else(|| format!("entry {} answered nothing", entry.name))?;
+            Ok(reply(&clause.respond, facts))
+        }
+        Answer::Each {
+            label,
+            clauses,
+            ok,
+            any_failed,
+        } => {
+            let words = bound
+                .get(label)
+                .ok_or_else(|| format!("entry {} binds no {label}", entry.name))?;
+            let mut failed = false;
+            let mut said = String::new();
+            for word in words {
+                let mut facts = facts.clone();
+                facts.insert("item".to_string(), word.clone());
+                let Some(clause) = clauses
+                    .iter()
+                    .find(|clause| holds(&clause.when, tool, &facts))
+                else {
+                    continue;
+                };
+                said.push_str(&filled(&clause.stderr, &facts));
+                if clause.failed {
+                    failed = true;
+                    continue;
+                }
+                for effect in &clause.effect {
+                    lay(effect, &facts)
+                        .map_err(|error| format!("entry {} left no {word}: {error}", entry.name))?;
+                }
+            }
+            eprint!("{said}");
+            Ok(ExitCode::from(if failed { *any_failed } else { *ok }))
+        }
+    }
+}
+
+/// What the tool says when this scenario has wounded it. The words
+/// are the tool's own, so no scenario spells out one tool's phrasing.
+fn speak(
+    tool: &Tool,
+    behavior: Behavior,
+    facts: &BTreeMap<String, String>,
+) -> Result<ExitCode, String> {
+    let named = behavior
+        .refusal()
+        .ok_or_else(|| format!("{} answers nothing", behavior.spelled()))?;
+    let respond = tool
+        .refusals
+        .get(named)
+        .ok_or_else(|| format!("drills/contracts/{}.luau holds no {named}", tool.name))?;
+    Ok(reply(respond, facts))
+}
+
+fn holds(when: &Predicate, tool: &Tool, facts: &BTreeMap<String, String>) -> bool {
+    match when {
+        Predicate::Otherwise => true,
+        Predicate::FixtureHolds { fixture, value } => {
+            let wanted = filled(value, facts);
+            matches!(tool.fixtures.get(fixture), Some(Fixture::List(held)) if held.contains(&wanted))
+        }
+    }
+}
+
+/// A real install leaves a receipt, and niwa reads the receipt rather
+/// than the installer's exit code. An effect is how a contract leaves
+/// one.
+fn lay(effect: &Effect, facts: &BTreeMap<String, String>) -> std::io::Result<()> {
+    match effect {
+        Effect::Write { path, content } => {
+            let path = PathBuf::from(filled(path, facts));
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, filled(content, facts))
+        }
+    }
+}
+
 /// What the entry says, on the streams the caller reads, with this
 /// machine's own facts in place of the words that name them.
-fn reply(respond: &Respond, uid: u32) -> ExitCode {
-    print!("{}", filled(&respond.stdout, uid));
-    eprint!("{}", filled(&respond.stderr, uid));
+fn reply(respond: &Respond, facts: &BTreeMap<String, String>) -> ExitCode {
+    print!("{}", filled(&respond.stdout, facts));
+    eprint!("{}", filled(&respond.stderr, facts));
     let _ = std::io::stdout().flush();
     ExitCode::from(respond.exit)
 }
 
-/// One line of a response with the machine's facts in it. `{uid}` is
-/// the only fact so far, and it is here because a canned number would
-/// be true on one computer: an entry that names it reads the same for
-/// everybody who runs the drills.
-#[expect(
-    clippy::literal_string_with_formatting_args,
-    reason = "the braces are a contract's own spelling of a fact"
-)]
-fn filled(text: &str, uid: u32) -> String {
-    text.replace("{uid}", &uid.to_string())
+/// One piece of text with the machine's facts written into it. The
+/// contract loader has already refused every `{name}` no fact
+/// answers, so what is left here is a substitution and nothing else.
+fn filled(text: &str, facts: &BTreeMap<String, String>) -> String {
+    let mut held = text.to_string();
+    for (name, value) in facts {
+        held = held.replace(&format!("{{{name}}}"), value);
+    }
+    held
 }
 
 /// The four questions, in order, and a durable copy of them.
@@ -354,31 +509,25 @@ fn asked(tool: &str, args: &[String]) -> String {
     asked
 }
 
-/// One call, for the ordered ledger and for a harvest's trace.
-#[derive(Serialize)]
-struct Call<'a> {
-    tool: &'a str,
-    argv: &'a [String],
-    /// The entry that answered. A harvest has no inventory to answer
-    /// from, and leaves this out.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    entry: Option<&'a str>,
-    ms: u128,
-    /// Set when the argv lost words to the line cap.
-    truncated: bool,
-}
-
 /// A call's line, cut to the cap from the end of the argv. A cut line
 /// still names the tool and the entry, which is what makes the ledger
 /// worth reading.
-fn call(tool: &str, args: &[String], entry: Option<&str>) -> String {
+fn call(
+    tool: &str,
+    args: &[String],
+    entry: Option<&str>,
+    behavior: Option<&str>,
+    step: u32,
+) -> String {
     let ms = now();
     let mut kept = args.len();
     loop {
         let line = render(&Call {
-            tool,
-            argv: &args[..kept],
-            entry,
+            tool: tool.to_string(),
+            argv: args[..kept].to_vec(),
+            entry: entry.map(ToString::to_string),
+            behavior: behavior.map(ToString::to_string),
+            step,
             ms,
             truncated: kept < args.len(),
         });
@@ -426,33 +575,69 @@ mod tests {
         spelled.iter().map(ToString::to_string).collect()
     }
 
+    fn machine(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect()
+    }
+
     #[test]
     fn a_call_line_is_one_line_holding_the_argv() {
         let line = call(
             "brew",
             &words(&["install", "hello"]),
             Some("install-formulae"),
+            None,
+            3,
         );
         assert!(line.ends_with('\n'));
         assert_eq!(line.matches('\n').count(), 1);
         assert!(line.contains("\"install\",\"hello\""), "{line}");
+        assert!(line.contains("\"step\":3"), "{line}");
         assert!(line.contains("\"truncated\":false"), "{line}");
+    }
+
+    /// A behavior that never answers still leaves this line, which is
+    /// what the runner holds it to having fired by.
+    #[test]
+    fn a_wounded_call_names_the_behavior_that_took_it() {
+        let line = call(
+            "brew",
+            &words(&["install", "hello"]),
+            Some("install-formulae"),
+            Some("hold_lock"),
+            3,
+        );
+        assert!(line.contains("\"behavior\":\"hold_lock\""), "{line}");
     }
 
     #[test]
     fn a_long_argv_is_cut_to_the_cap_and_says_so() {
         let long = vec!["formula-with-a-long-name".to_string(); 500];
-        let line = call("brew", &long, Some("install-formulae"));
+        let line = call("brew", &long, Some("install-formulae"), None, 1);
         assert!(line.len() <= LINE_LIMIT, "{} bytes", line.len());
         assert!(line.contains("\"truncated\":true"), "{line}");
     }
 
     #[test]
-    fn a_response_carries_the_machines_own_user_id() {
-        assert_eq!(filled("{uid}\n", 502), "502\n");
+    fn a_response_carries_the_machines_own_facts() {
+        let facts = machine(&[("uid", "502"), ("item", "hello"), ("version", "1.0.0")]);
+        assert_eq!(filled("{uid}\n", &facts), "502\n");
         assert_eq!(
-            filled("gui/{uid}/rs.niwa.watcher", 0),
-            "gui/0/rs.niwa.watcher"
+            filled("Cellar/{item}/{version}", &facts),
+            "Cellar/hello/1.0.0"
+        );
+    }
+
+    /// A receipt is JSON, and JSON is braces. Nothing is named that
+    /// way, so nothing replaces it.
+    #[test]
+    fn a_brace_that_names_no_fact_is_left_alone() {
+        let facts = machine(&[("uid", "502")]);
+        assert_eq!(
+            filled("{\"installed_on_request\":true}", &facts),
+            "{\"installed_on_request\":true}"
         );
     }
 
