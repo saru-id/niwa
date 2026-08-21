@@ -36,6 +36,9 @@ pub enum Step {
         command: Vec<String>,
         options: RunOptions,
     },
+    /// One command the scenario runs on the machine by its own hand,
+    /// to make a declaration true or to drift one.
+    Sh(String),
     /// A path that must be there, or must not be.
     File { path: String, present: bool },
     /// A question about the call ledger as it stands at this step.
@@ -130,6 +133,19 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
                 })?,
             )?;
             step.set_metatable(Some(meta))?;
+            Ok(step)
+        })?,
+    )?;
+
+    // The scenario's own hand on the machine. It is a whole step, and
+    // it is not niwa: what it spawns is marked in the ledger so no
+    // `expect.calls` counts it as a call niwa made.
+    words.set(
+        "sh",
+        lua.create_function(|lua, command: String| {
+            let step = lua.create_table()?;
+            step.set("kind", "sh")?;
+            step.set("command", command)?;
             Ok(step)
         })?,
     )?;
@@ -494,6 +510,7 @@ fn step_of(step: &Table, id: &str) -> Result<Step, String> {
     let kind = text(step, "kind", "a step", id)?;
     match kind.as_str() {
         "config" => Ok(Step::Config(text(step, "source", "a config step", id)?)),
+        "sh" => Ok(Step::Sh(text(step, "command", "an sh step", id)?)),
         "file" => Ok(Step::File {
             path: text(step, "path", "a file assertion", id)?,
             present: step
@@ -724,6 +741,18 @@ mod tests {
         };
         assert_eq!(path, "~/.hushlogin");
         assert!(!present);
+    }
+
+    /// The scenario's own hand on the machine, in the file and in the
+    /// steps.
+    #[test]
+    fn an_sh_step_reads_into_its_command() {
+        let source = header("\tsteps = { sh \"printf x >$HOME/.zshrc\" },");
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Sh(command) = &scenario.steps[0] else {
+            panic!("the step is the hand");
+        };
+        assert_eq!(command, "printf x >$HOME/.zshrc");
     }
 
     #[test]

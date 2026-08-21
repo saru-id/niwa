@@ -1,0 +1,248 @@
+//! The `/bin/sh -c` interior, and the guard that keeps its exemption
+//! sound.
+//!
+//! A command a config hands to `exec` reaches its tools the way a
+//! shell does: `src/exec.rs` spawns `/bin/sh` by absolute path, so the
+//! shell itself never reaches a shim, and every bare name inside it
+//! resolves on PATH. A machine's PATH leads with the directory of
+//! shims, and a machine plants one shim per inventoried tool, so an
+//! interior tool nothing inventories resolves past that directory to
+//! the real `/usr/bin` or `/bin`. That is the exemption: it is the
+//! shape of the machine, not a rule anything enforces.
+//!
+//! What keeps it sound is this guard. A user command naming an
+//! inventoried tool would reach a shim, and the ledger would hold that
+//! call beside the ones niwa made with nothing to tell them apart. So
+//! a scenario whose config names one is refused before its machine is
+//! built.
+
+use crate::report::Trouble;
+use crate::scenario::Step;
+
+/// The two escape hatches L1 has no carve-out for. A `changed`-gated
+/// run may move the machine on a second apply (C01-03) and a `once`
+/// keeps a marker (C05-30); L1 reads neither, so a scenario declaring
+/// one would be judged by a law stricter than its rows.
+const UNCARVED: [&str; 2] = ["niwa.run", "niwa.once"];
+
+/// What opens a command a config hands to the shell.
+const EXEC: &str = "exec(";
+
+/// The first refusal this scenario's configs earn, if any.
+///
+/// `tools` names every tool the machine plants a shim for. A contract
+/// file that holds only knobs plants nothing, so nothing a user
+/// command names can be mistaken for a call niwa made through it.
+pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Option<Trouble> {
+    let tools: Vec<&str> = tools.collect();
+    steps.iter().find_map(|step| match step {
+        Step::Config(source) => refused(source, &tools),
+        Step::Run { .. } | Step::Sh(_) | Step::File { .. } | Step::Calls { .. } => None,
+    })
+}
+
+fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
+    if let Some(declared) = UNCARVED.iter().find(|held| source.contains(**held)) {
+        return Some(Trouble {
+            happened: format!("the config declares {declared}"),
+            expected: "L1 carves out neither a run nor a once, so no scenario declares one"
+                .to_string(),
+            seen: None,
+            next: Some(
+                "read the carve-out from the call ledger, then take this refusal out".to_string(),
+            ),
+        });
+    }
+    for command in commands(source) {
+        let Some(command) = command else {
+            return Some(Trouble::plain(
+                "a command reaches exec through something this file does not spell out".to_string(),
+                "every command a config hands to exec is written out where the guard reads it"
+                    .to_string(),
+            ));
+        };
+        if let Some(named) = leading(command).find(|word| tools.contains(word)) {
+            return Some(Trouble {
+                happened: format!("the command `{command}` names {named}"),
+                expected: "a user command may not name an inventoried tool; the ledger cannot tell that call from niwa's".to_string(),
+                seen: None,
+                next: Some(format!(
+                    "give {named} a PATH segment of its own on the machine, or write the command with a tool nothing inventories"
+                )),
+            });
+        }
+    }
+    None
+}
+
+/// Every command a config hands to the shell: the text inside each
+/// `exec(...)`.
+///
+/// A command the file does not spell out comes back as nothing. A
+/// guard that cannot read a command cannot vouch for it, and the
+/// caller refuses rather than passing over it.
+fn commands(source: &str) -> Vec<Option<&str>> {
+    let mut found = Vec::new();
+    let mut rest = source;
+    // Every turn drops at least the five characters of `exec(`, so
+    // the scan always ends.
+    while let Some(at) = rest.find(EXEC) {
+        rest = &rest[at + EXEC.len()..];
+        let opened = rest.trim_start();
+        let Some(quote) = opened.chars().next().filter(|held| "\"'`".contains(*held)) else {
+            found.push(None);
+            continue;
+        };
+        let inside = &opened[quote.len_utf8()..];
+        if let Some(close) = closing(inside, quote) {
+            found.push(Some(&inside[..close]));
+            rest = &inside[close..];
+        } else {
+            found.push(None);
+            rest = inside;
+        }
+    }
+    found
+}
+
+/// Where the quote that opened this string closes it. A backslash
+/// takes the character after it out of the reckoning, which is what
+/// all three of Luau's string forms do with one.
+fn closing(inside: &str, quote: char) -> Option<usize> {
+    let mut held = inside.char_indices();
+    while let Some((at, character)) = held.next() {
+        if character == '\\' {
+            held.next();
+        } else if character == quote {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// The word in command position of each command this text holds.
+///
+/// A shell starts another command at every `;`, `&&`, `||`, `|` and
+/// newline, and the guard reads each one. A command substitution is
+/// not read: `$(…)` and a backquote hold a command the shell runs in a
+/// child of its own, and no config the drills carry uses one.
+fn leading(command: &str) -> impl Iterator<Item = &str> {
+    command
+        .split([';', '&', '|', '\n'])
+        .filter_map(|piece| piece.split_ascii_whitespace().next())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+
+    use super::*;
+
+    const TOOLS: [&str; 2] = ["brew", "git"];
+
+    fn refusal(source: &str) -> Trouble {
+        unsound(&[Step::Config(source.to_string())], TOOLS.iter().copied()).unwrap()
+    }
+
+    fn sound(source: &str) -> bool {
+        unsound(&[Step::Config(source.to_string())], TOOLS.iter().copied()).is_none()
+    }
+
+    /// The interior tools drill 13's kinds reach. None is inventoried,
+    /// so each resolves past the shims to the real one.
+    #[test]
+    fn a_command_naming_no_inventoried_tool_is_sound() {
+        assert!(sound(r#"read.exec("test -f $HOME/markers/alpha")"#));
+        assert!(sound(
+            "act.exec(`mkdir -p $HOME/markers && touch $HOME/markers/{spec.name}`)"
+        ));
+        assert!(sound(r#"read.exec("cat $HOME/register 2>/dev/null")"#));
+        assert!(sound(r#"act.exec("echo omega >>$HOME/register")"#));
+    }
+
+    /// The whole point of the guard: a call niwa's own ledger would
+    /// hold with nothing to tell it from a call niwa made.
+    #[test]
+    fn a_command_naming_an_inventoried_tool_is_refused() {
+        let trouble = refusal(r#"act.exec("brew install jq")"#);
+        assert_eq!(trouble.happened, "the command `brew install jq` names brew");
+        assert!(
+            trouble
+                .expected
+                .contains("cannot tell that call from niwa's"),
+            "{}",
+            trouble.expected
+        );
+    }
+
+    /// A shell runs one command per separator, and the guard reads
+    /// every command position, not only the first.
+    #[test]
+    fn a_tool_named_past_the_first_command_is_refused_too() {
+        assert_eq!(
+            refusal(r#"act.exec("mkdir -p $HOME/x && brew install jq")"#).happened,
+            "the command `mkdir -p $HOME/x && brew install jq` names brew"
+        );
+        assert_eq!(
+            refusal(r#"read.exec("echo one | git rev-parse HEAD")"#).happened,
+            "the command `echo one | git rev-parse HEAD` names git"
+        );
+    }
+
+    /// A package called `brew-something` is not brew, and a redirect
+    /// is not a command.
+    #[test]
+    fn a_word_that_is_not_the_tool_is_left_alone() {
+        assert!(sound(r#"act.exec("touch $HOME/brewery")"#));
+        assert!(sound(r#"read.exec("cat $HOME/git 2>/dev/null")"#));
+    }
+
+    /// L1 reads neither row, so the absence of a run and a once is a
+    /// gate rather than a hope.
+    #[test]
+    fn a_config_declaring_run_or_once_is_refused() {
+        assert_eq!(
+            refusal("niwa.run(\"date\", {})").happened,
+            "the config declares niwa.run"
+        );
+        assert_eq!(
+            refusal("niwa.once(\"date\", {})").happened,
+            "the config declares niwa.once"
+        );
+    }
+
+    /// A command built at runtime is a command the guard cannot read,
+    /// and an unread command is refused rather than passed over.
+    #[test]
+    fn a_command_the_file_does_not_spell_out_is_refused() {
+        let trouble = refusal("local held = \"brew install jq\"\nact.exec(held)");
+        assert!(
+            trouble.happened.contains("does not spell out"),
+            "{}",
+            trouble.happened
+        );
+    }
+
+    /// A quote the string escapes does not end it, so the guard reads
+    /// the whole command and not the head of it.
+    #[test]
+    fn an_escaped_quote_does_not_end_the_command() {
+        assert_eq!(
+            refusal(r#"act.exec("echo \"one\"; brew install jq")"#).happened,
+            r#"the command `echo \"one\"; brew install jq` names brew"#
+        );
+    }
+
+    /// Only a config is scanned. Everything else a scenario does is
+    /// the runner's own hand, and the hand has its own mark.
+    #[test]
+    fn a_step_that_is_not_a_config_is_not_scanned() {
+        assert!(
+            unsound(
+                &[Step::Sh("brew install jq".to_string())],
+                TOOLS.iter().copied()
+            )
+            .is_none()
+        );
+    }
+}

@@ -1,4 +1,5 @@
-//! The ordered call ledger, under the concurrency niwa really has.
+//! The ordered call ledger: whose call each line is, and what the
+//! file survives.
 //!
 //! niwa prefetches in parallel, so several shims can be appending to
 //! one machine's ledger in the same moment. Every `expect.calls`
@@ -113,6 +114,46 @@ fn a_ledger_many_shims_wrote_at_once_holds_every_line() {
         assert_eq!(call["argv"][1], "--quiet");
         assert_eq!(call["step"], 1);
         assert_eq!(call["truncated"], false);
+    }
+}
+
+/// A scenario's own `sh` step runs under `NIWA_DRILL_HAND`, and every
+/// tool it reaches marks its line. Without the mark the ledger would
+/// answer for two hands and `expect.calls` could not tell them apart.
+#[test]
+fn a_call_the_scenarios_own_hand_made_says_so() {
+    let machine = tempfile::tempdir().expect("a machine to write on");
+    let root = machine.path();
+    let control = root.join("drill");
+    std::fs::create_dir_all(&control).expect("a control directory");
+    std::fs::create_dir_all(root.join("home")).expect("a home");
+    std::fs::create_dir_all(root.join("bin")).expect("a bin");
+    std::fs::write(control.join("inventory.json"), INVENTORY).expect("an inventory");
+    std::fs::write(control.join("step"), "1").expect("a step");
+    let brew = root.join("bin/brew");
+    std::os::unix::fs::symlink(Path::new(env!("CARGO_BIN_EXE_niwa-drill-shim")), &brew)
+        .expect("brew linked to the shim");
+
+    for hand in [false, true] {
+        let mut asked = Command::new(&brew);
+        asked
+            .args(["outdated", "--quiet"])
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("NIWA_DRILL_DIR", &control)
+            .env("LLVM_PROFILE_FILE", root.join("%p-%m.profraw"));
+        if hand {
+            asked.env("NIWA_DRILL_HAND", "1");
+        }
+        assert!(asked.status().expect("a shim to run").success());
+    }
+
+    let ledger = read(&control.join("calls.log"));
+    assert_eq!(ledger.len(), 2);
+    for (line, hand) in ledger.iter().zip([false, true]) {
+        let call: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|error| panic!("{line}: {error}"));
+        assert_eq!(call["hand"], hand, "{line}");
     }
 }
 

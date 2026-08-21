@@ -97,10 +97,28 @@ impl Sandbox {
 
     /// One niwa command, wired to this machine and nothing else.
     pub fn command(&self) -> Command {
+        self.wired(Command::new(&self.niwa))
+    }
+
+    /// One command the scenario runs by its own hand.
+    ///
+    /// `NIWA_DRILL_HAND` is what tells the two apart afterwards. A
+    /// shim this command reaches marks its ledger line, so
+    /// `expect.calls` counts what niwa asked for and not what the
+    /// scenario did to the machine around it.
+    pub fn shell(&self, command: &str) -> Command {
+        let mut spawned = Command::new("/bin/sh");
+        spawned.arg("-c").arg(command);
+        let mut spawned = self.wired(spawned);
+        spawned.env("NIWA_DRILL_HAND", "1");
+        spawned
+    }
+
+    /// The environment every command on this machine runs under.
+    fn wired(&self, mut command: Command) -> Command {
         let root = self.root.path();
         let mut path = OsString::from(root.join("bin"));
         path.push(":/usr/bin:/bin");
-        let mut command = Command::new(&self.niwa);
         command
             .env_clear()
             .env("HOME", &self.home)

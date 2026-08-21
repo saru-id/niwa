@@ -196,6 +196,45 @@ shims against a planted machine, holds them at a gate it opens once
 all of them are running, and holds the ledger to sixteen whole lines,
 so a query never answers from a file a race tore.
 
+## The scenario's own hand
+
+`sh "command"` is a step like any other. The scenario runs one command
+on its machine to make a declaration true, or to drift one that was.
+The command runs under the machine's own environment, with no
+terminal, and it reads no input.
+
+The runner sets `NIWA_DRILL_HAND` on that command and on nothing else.
+A shim it reaches marks its ledger line, and `expect.calls` drops
+every marked line, so the ledger answers for what niwa asked the
+machine and never for what the scenario did to the machine around it.
+
+## The shell interior
+
+A command a config hands to `exec`, `niwa.run` or `niwa.once` reaches
+its tools the way a shell does. `src/exec.rs` spawns `/bin/sh` by
+absolute path, so the shell itself never reaches a shim, and every
+bare name inside it resolves on `PATH`. A machine's `PATH` leads with
+its own `bin`, which holds one shim per inventoried tool, so an
+interior tool nothing inventories resolves past that directory to the
+real `/usr/bin` or `/bin`. Nothing enforces that. It is the shape of
+the machine.
+
+The exemption holds only while no user command names an inventoried
+tool. Such a call would reach a shim, and the ledger would hold it
+beside the calls niwa made with nothing to tell them apart. So the
+runner reads every command a scenario's config spells out, and refuses
+the scenario before its machine is built when one names an inventoried
+tool. The day a config wants the real tool in a user command, that
+tool earns a `PATH` segment of its own on the machine.
+
+The same guard refuses a config that declares `niwa.run` or
+`niwa.once`. L1 carves out neither, so a scenario declaring one would
+be judged against rows the law does not read. The absence is a gate
+rather than a hope.
+
+A command the file does not spell out is refused too. A guard that
+cannot read a command cannot vouch for it.
+
 ## Harvesting the contracts
 
 `drills harvest <dir>` writes the contracts' raw material. It runs
@@ -216,12 +255,11 @@ real binary in `/usr/bin` or `/bin` when there is one. Re-running the
 harvest after a change to what niwa spawns is what keeps that hole
 shut.
 
-A command a config runs is no exception. `src/exec.rs` spawns
-`/bin/sh` by absolute path, so the shell itself never reaches a shim,
-but every tool the command names inside resolves on `PATH` and does.
+A command a config runs is no exception under a harvest. Harvest
+shims every executable on the drill's own `PATH`, so an interior tool
+that a scenario machine would resolve past its shims is caught here.
 The drills reach `cat`, `touch` and `mkdir` that way in drill 13, and
-`nvim`, `ssh-keygen` and `rustup` twice in drill 10. No mechanism
-excuses a tool reached that way from having a contract, so a harvest
+`nvim`, `ssh-keygen` and `rustup` twice in drill 10, and a harvest
 reports each of those shapes as new.
 
 ## Time knobs

@@ -116,3 +116,10 @@ declare expect: ((text: string) -> Turn) & {
 declare given: {
 	config: (source: string) -> Step,
 }
+
+-- One command the scenario runs on the machine by its own hand: make
+-- a declaration true, or drift one. It runs under the machine's own
+-- environment, with no terminal, and it reads no input. A tool it
+-- reaches is marked in the call ledger as the scenario's own, so no
+-- `expect.calls` counts it as a call niwa made.
+declare function sh(command: string): Step

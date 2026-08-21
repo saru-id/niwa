@@ -1,7 +1,11 @@
-//! One command on a pseudo-terminal: spawn it, take its turns, and
+//! One command a scenario runs: spawn it, read what it showed, and
 //! read the exit status, all inside one deadline.
+//!
+//! A verb a person watches runs on a pseudo-terminal and takes its
+//! turns there. A command the scenario runs by its own hand answers
+//! no prompts, so it runs on plain pipes.
 
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rexpect::error::Error;
@@ -113,6 +117,75 @@ pub fn converse(
             next: None,
         }),
     }
+}
+
+/// Run the command with no terminal at all, and hand back everything
+/// it wrote.
+///
+/// A command the scenario runs by its own hand takes this path. It
+/// answers no prompts, so it needs no terminal, and it reads nothing
+/// on the one it would be given.
+///
+/// A thread of its own reads each of the two pipes, so a command that
+/// fills one while the runner waits on the other cannot stall. What
+/// comes back is stdout and then stderr, because two pipes read at
+/// once carry no order between them.
+pub fn piped(mut command: Command, deadline: Duration) -> Result<Transcript, Trouble> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            Trouble::plain(
+                format!("the command did not start: {error}"),
+                "the step runs a command on the machine".to_string(),
+            )
+        })?;
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+    let budget = Instant::now() + deadline;
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status.code().unwrap_or(-1)),
+            Err(error) => break Err(format!("the exit status did not come back: {error}")),
+            Ok(None) if Instant::now() > budget => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!(
+                    "the command ran past its {} second deadline and was killed",
+                    deadline.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(STATUS_POLL_MS)),
+        }
+    };
+    let mut text = out.map_or_else(String::new, |held| held.join().unwrap_or_default());
+    if let Some(held) = err {
+        text.push_str(&held.join().unwrap_or_default());
+    }
+    match ended {
+        Ok(code) => Ok(Transcript { text, code }),
+        Err(happened) => Err(Trouble {
+            happened,
+            expected: "the command ends on its own inside the deadline".to_string(),
+            seen: Some(text),
+            next: None,
+        }),
+    }
+}
+
+/// One pipe, read to its end on a thread of its own. Bytes that are
+/// not UTF-8 are shown lossily: a transcript is read, never re-run.
+fn drain(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+) -> Option<std::thread::JoinHandle<String>> {
+    let mut pipe = pipe?;
+    Some(std::thread::spawn(move || {
+        let mut held = Vec::new();
+        let _ = pipe.read_to_end(&mut held);
+        String::from_utf8_lossy(&held).into_owned()
+    }))
 }
 
 /// The budget, checked either side of a wait. A command still running
@@ -266,6 +339,42 @@ mod tests {
             started.elapsed() < Duration::from_secs(3),
             "the command outlived its budget by {:?}",
             started.elapsed()
+        );
+    }
+
+    /// A piped run carries both streams and the exit code, and no
+    /// terminal is opened for it.
+    #[test]
+    fn a_piped_command_hands_back_both_streams_and_its_code() {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg("echo out; echo err >&2; exit 3");
+        let transcript = piped(command, Duration::from_secs(5)).ok().unwrap();
+        assert_eq!(transcript.code, 3);
+        assert_eq!(transcript.text, "out\nerr\n");
+    }
+
+    /// More than a pipe holds, written while the runner is waiting on
+    /// the other pipe. Without a reader of its own this deadlocks.
+    #[test]
+    fn a_command_that_fills_a_pipe_does_not_wedge() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg("i=0; while [ $i -lt 4000 ]; do echo 0123456789; i=$((i+1)); done");
+        let transcript = piped(command, Duration::from_secs(20)).ok().unwrap();
+        assert_eq!(transcript.code, 0);
+        assert_eq!(transcript.text.lines().count(), 4000);
+    }
+
+    #[test]
+    fn a_piped_command_past_its_deadline_is_killed() {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg("sleep 30");
+        let trouble = piped(command, Duration::from_millis(300)).err().unwrap();
+        assert!(
+            trouble.happened.contains("was killed"),
+            "{}",
+            trouble.happened
         );
     }
 }

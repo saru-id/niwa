@@ -16,10 +16,10 @@ pub mod snapshot;
 
 use std::time::Duration;
 
-use crate::pty;
 use crate::report::Trouble;
 use crate::sandbox::Sandbox;
 use crate::scenario::Step;
+use crate::spawn;
 use snapshot::Mark;
 
 /// One law, and the rows that bound it.
@@ -636,7 +636,7 @@ fn applied(step: &Step) -> bool {
                     .iter()
                     .any(|word| word == "--interactive" || word == "--only")
         }
-        Step::Config(_) | Step::File { .. } | Step::Calls { .. } => false,
+        Step::Config(_) | Step::Sh(_) | Step::File { .. } | Step::Calls { .. } => false,
     }
 }
 
@@ -672,7 +672,9 @@ fn inert(step: &Step) -> bool {
         Step::Run { command, .. } => {
             matches!(command.get(1).map(String::as_str), Some("plan" | "check"))
         }
-        Step::Config(_) => false,
+        // An `sh` step exists to move the machine, so two verbs it
+        // stands between are two verbs with a change in between.
+        Step::Config(_) | Step::Sh(_) => false,
     }
 }
 
@@ -708,7 +710,7 @@ fn pairs(
 fn exit_of(steps: &[Step], step: usize) -> Option<i32> {
     match steps.get(step - 1)? {
         Step::Run { options, .. } => Some(options.exit),
-        Step::Config(_) | Step::File { .. } | Step::Calls { .. } => None,
+        Step::Config(_) | Step::Sh(_) | Step::File { .. } | Step::Calls { .. } => None,
     }
 }
 
@@ -766,7 +768,7 @@ fn spoken(changes: &[snapshot::Change]) -> String {
 fn inject(sandbox: &Sandbox, argv: &[&str]) -> Result<Injected, Trouble> {
     let mut command = sandbox.command();
     command.args(argv);
-    let transcript = pty::converse(command, &[], INJECTED)?;
+    let transcript = spawn::converse(command, &[], INJECTED)?;
     let after = snapshot::take(sandbox.root()).map_err(|happened| {
         Trouble::plain(
             happened,

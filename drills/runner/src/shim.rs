@@ -120,6 +120,7 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
             Some(&entry.name),
             behavior.map(Behavior::spelled),
             step,
+            by_hand(),
         ),
     );
 
@@ -179,8 +180,21 @@ fn recording(control: &Path, tool: &str, args: &[String], record: &Record) -> Ex
     if tool == "niwa" {
         return wrap(&bin, record, args);
     }
-    append(&control.join("trace.log"), &call(tool, args, None, None, 0));
+    append(
+        &control.join("trace.log"),
+        &call(tool, args, None, None, 0, by_hand()),
+    );
     pass(&bin, tool, args)
+}
+
+/// Was this call the scenario's own hand rather than niwa's?
+///
+/// The runner sets the variable on the commands a scenario runs
+/// itself, and on nothing else. niwa never sets it and never clears
+/// it, so a tool niwa reaches from inside such a command is marked
+/// too: it is still work the scenario asked for.
+fn by_hand() -> bool {
+    std::env::var_os("NIWA_DRILL_HAND").is_some()
 }
 
 /// The wrapper. The drill's own scrub has already run by the time
@@ -553,6 +567,7 @@ fn call(
     entry: Option<&str>,
     behavior: Option<&str>,
     step: u32,
+    hand: bool,
 ) -> String {
     let ms = now();
     let mut kept = args.len();
@@ -565,6 +580,7 @@ fn call(
             step,
             ms,
             truncated: kept < args.len(),
+            hand,
         });
         if line.len() <= LINE_LIMIT || kept == 0 {
             return line;
@@ -627,6 +643,7 @@ mod tests {
             Some("install-formulae"),
             None,
             3,
+            false,
         );
         assert!(line.ends_with('\n'));
         assert_eq!(line.matches('\n').count(), 1);
@@ -645,6 +662,7 @@ mod tests {
             Some("install-formulae"),
             Some("hold_lock"),
             3,
+            false,
         );
         assert!(line.contains("\"behavior\":\"hold_lock\""), "{line}");
     }
@@ -652,7 +670,7 @@ mod tests {
     #[test]
     fn a_long_argv_is_cut_to_the_cap_and_says_so() {
         let long = vec!["formula-with-a-long-name".to_string(); 500];
-        let line = call("brew", &long, Some("install-formulae"), None, 1);
+        let line = call("brew", &long, Some("install-formulae"), None, 1, false);
         assert!(line.len() <= LINE_LIMIT, "{} bytes", line.len());
         assert!(line.contains("\"truncated\":true"), "{line}");
     }

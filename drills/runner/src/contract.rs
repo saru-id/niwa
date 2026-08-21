@@ -67,6 +67,16 @@ impl Contracts {
         self.tools.iter().map(|tool| tool.name.as_str())
     }
 
+    /// Every tool a machine plants a shim for. A file that names only
+    /// knobs answers nothing and nothing links to it, so no command
+    /// naming that word could ever be mistaken for a call niwa made.
+    pub fn inventoried(&self) -> impl Iterator<Item = &str> {
+        self.tools
+            .iter()
+            .filter(|tool| !tool.entries.is_empty())
+            .map(|tool| tool.name.as_str())
+    }
+
     /// Every environment variable a machine runs under, from the one
     /// contract file that names knobs instead of invocations.
     pub fn knobs(&self) -> impl Iterator<Item = &Knob> {

@@ -17,14 +17,15 @@ use laws::Cited;
 mod calls;
 mod contract;
 mod execute;
+mod exempt;
 mod harvest;
 mod inventory;
 mod laws;
 mod luau;
-mod pty;
 mod report;
 mod sandbox;
 mod scenario;
+mod spawn;
 
 /// The repository root, fixed at compile time so the runner finds the
 /// scenarios from any working directory.

@@ -70,21 +70,28 @@ pub fn unknown(pattern: Option<&str>, check: &Check, tools: &[&str]) -> Option<S
         .next()
 }
 
-/// The ledger, whole. A line that will not read back is a red gate:
-/// an answer drawn from a ledger the runner only partly understood
-/// would be worse than no answer.
+/// What niwa asked the machine for.
+///
+/// A line that will not read back is a red gate: an answer drawn from
+/// a ledger the runner only partly understood would be worse than no
+/// answer. A line the scenario's own hand wrote is dropped: an `sh`
+/// step is the scenario moving the machine, not niwa, and counting it
+/// would make one ledger answer for two hands.
 fn read(control: &Path) -> Result<Vec<Call>, Trouble> {
     let held = std::fs::read_to_string(control.join("calls.log")).unwrap_or_default();
-    held.lines()
-        .map(|line| {
-            serde_json::from_str::<Call>(line).map_err(|error| {
-                Trouble::plain(
-                    format!("the ledger holds a line that is not a call: {error}"),
-                    "every shim writes one whole line per call".to_string(),
-                )
-            })
-        })
-        .collect()
+    let mut ledger = Vec::new();
+    for line in held.lines() {
+        let call = serde_json::from_str::<Call>(line).map_err(|error| {
+            Trouble::plain(
+                format!("the ledger holds a line that is not a call: {error}"),
+                "every shim writes one whole line per call".to_string(),
+            )
+        })?;
+        if !call.hand {
+            ledger.push(call);
+        }
+    }
+    Ok(ledger)
 }
 
 fn count(ledger: &[Call], pattern: Option<&str>, wanted: usize) -> Result<(), Trouble> {
@@ -231,6 +238,7 @@ mod tests {
             step,
             ms: 0,
             truncated: false,
+            hand: false,
         }
     }
 
@@ -365,6 +373,23 @@ mod tests {
     #[test]
     fn a_quiet_ledger_after_the_step_is_no_trouble() {
         assert!(none(&ledger(), 6).is_ok());
+    }
+
+    /// What the scenario's own hand asked for is not what niwa asked
+    /// for, and the ledger a query reads holds only the second.
+    #[test]
+    fn the_hands_own_calls_are_not_in_the_ledger_a_query_reads() {
+        let machine = tempfile::tempdir().unwrap();
+        let mut byhand = call("brew", &["install", "hello"], 1);
+        byhand.hand = true;
+        let lines = [byhand, call("brew", &["install", "hello"], 2)]
+            .iter()
+            .map(|call| serde_json::to_string(call).unwrap() + "\n")
+            .collect::<String>();
+        std::fs::write(machine.path().join("calls.log"), lines).unwrap();
+        let ledger = read(machine.path()).ok().unwrap();
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger[0].step, 2);
     }
 
     #[test]

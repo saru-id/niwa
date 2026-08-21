@@ -55,6 +55,12 @@ pub struct Call {
     pub ms: u128,
     /// Set when the argv lost words to the line cap.
     pub truncated: bool,
+    /// Set when the scenario's own hand made the call rather than
+    /// niwa. `expect.calls` never counts one: a step that drifts a
+    /// machine is the scenario's, and reading it as niwa's would make
+    /// the ledger answer for two hands at once.
+    #[serde(default)]
+    pub hand: bool,
 }
 
 /// Every tool a machine answers for, and the ways this scenario has

@@ -1,15 +1,16 @@
 //! Walk one scenario's steps against one throwaway machine.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::contract::Contracts;
 use crate::inventory::{Behaving, Call, Violation};
 use crate::laws::snapshot::{self, Mark};
 use crate::laws::{Cited, Judgment, Law};
-use crate::pty;
 use crate::report::{Failure, Trouble};
 use crate::sandbox::Sandbox;
 use crate::scenario::{RunOptions, Scenario, Step};
+use crate::spawn;
 
 /// Run every step in order, on a machine of this scenario's own. A
 /// scenario that fails keeps its machine, so the state that produced
@@ -46,6 +47,18 @@ pub fn scenario(
                 refusal,
                 "every pattern starts with a tool named in drills/contracts".to_string(),
             ),
+            source: source.to_path_buf(),
+            machine: None,
+        }
+        .render());
+    }
+    // What a config hands to the shell decides whether the ledger can
+    // be read at all, so it is judged before the machine exists.
+    if let Some(trouble) = crate::exempt::unsound(&scenario.steps, contracts.inventoried()) {
+        return Err(Failure {
+            id: scenario.id.clone(),
+            doing: "reading the commands this scenario's config runs".to_string(),
+            trouble,
             source: source.to_path_buf(),
             machine: None,
         }
@@ -121,7 +134,7 @@ fn unmatchable(steps: &[Step], contracts: &Contracts) -> Option<String> {
     let tools: Vec<&str> = contracts.names().collect();
     steps.iter().find_map(|step| match step {
         Step::Calls { pattern, check } => crate::calls::unknown(pattern.as_deref(), check, &tools),
-        Step::Config(_) | Step::Run { .. } | Step::File { .. } => None,
+        Step::Config(_) | Step::Run { .. } | Step::Sh(_) | Step::File { .. } => None,
     })
 }
 
@@ -320,6 +333,7 @@ fn violated(control: &Path) -> Option<Trouble> {
 fn spoken(step: &Step) -> String {
     match step {
         Step::Config(_) => "given.config".to_string(),
+        Step::Sh(command) => format!("sh \"{command}\""),
         Step::Run { command, .. } => format!("run \"{}\"", command.join(" ")),
         Step::File { path, present } => format!(
             "expect.file(\"{path}\"):{}()",
@@ -333,12 +347,35 @@ fn spoken(step: &Step) -> String {
 fn perform(step: &Step, sandbox: &Sandbox, id: &str) -> Result<Option<String>, Trouble> {
     match step {
         Step::Config(source) => write_config(sandbox, source).map(|()| None),
+        Step::Sh(command) => hand(sandbox, command).map(|()| None),
         Step::Run { command, options } => run(sandbox, command, options, id).map(Some),
         Step::File { path, present } => assert_file(sandbox, path, *present).map(|()| None),
         Step::Calls { pattern, check } => {
             crate::calls::assert(&sandbox.control(), pattern.as_deref(), check).map(|()| None)
         }
     }
+}
+
+/// A hand command lays down a few files or takes one away. Ten
+/// seconds is far past that and far inside a scenario's own budget.
+const HAND: Duration = Duration::from_secs(10);
+
+/// The scenario's own hand on the machine.
+///
+/// It runs on pipes and reads nothing: a command that waited for input
+/// would hold the whole scenario until its deadline, and no step of a
+/// scenario is there to be answered.
+fn hand(sandbox: &Sandbox, command: &str) -> Result<(), Trouble> {
+    let transcript = spawn::piped(sandbox.shell(command), HAND)?;
+    if transcript.code == 0 {
+        return Ok(());
+    }
+    Err(Trouble {
+        happened: format!("it exited {}", transcript.code),
+        expected: "a command the scenario runs by hand succeeds".to_string(),
+        seen: Some(transcript.text),
+        next: None,
+    })
 }
 
 fn write_config(sandbox: &Sandbox, source: &str) -> Result<(), Trouble> {
@@ -358,7 +395,7 @@ fn run(
 ) -> Result<String, Trouble> {
     let mut spawned = sandbox.command();
     spawned.args(&command[1..]);
-    let transcript = pty::converse(spawned, &options.tty, options.deadline)?;
+    let transcript = spawn::converse(spawned, &options.tty, options.deadline)?;
     if let Some(name) = &options.snapshot {
         compare(id, name, sandbox, &transcript.text)?;
     }
