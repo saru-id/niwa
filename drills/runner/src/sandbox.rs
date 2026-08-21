@@ -55,7 +55,7 @@ impl Sandbox {
             niwa,
             knobs: contracts
                 .knobs()
-                .map(|knob| (knob.name.clone(), knob.value.clone()))
+                .filter_map(|knob| Some((knob.name.clone(), knob.value.clone()?)))
                 .collect(),
         })
     }

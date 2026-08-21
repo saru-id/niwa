@@ -94,14 +94,16 @@ pub enum Fixture {
     List(Vec<String>),
 }
 
-/// One environment variable a machine sets, and the niwa code that
+/// One environment variable a machine may set, and the niwa code that
 /// reads it. The cite is held to the same freeze test the entries
 /// are, so a knob nothing reads any more is a red gate.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Knob {
     pub name: String,
     pub cite: String,
-    pub value: String,
+    /// What every machine sets it to. A knob with none is set only by
+    /// the scenarios that name it in their own header.
+    pub value: Option<String>,
 }
 
 /// One invocation shape, and the answer it gets.

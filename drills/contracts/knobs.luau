@@ -7,8 +7,12 @@
 -- held to the same freeze test. A knob whose cite stops resolving is
 -- a red gate.
 --
--- Both knobs are for the testing tiers. niwa's own documentation
--- names neither, and nothing outside these tiers sets one.
+-- A knob with a `value` is set on every machine. A knob without one
+-- is set only by the scenarios that name it in their own header,
+-- because no one number suits every machine.
+--
+-- Every knob here is for the testing tiers. niwa's own documentation
+-- names none of them, and nothing outside these tiers sets one.
 return contract {
 	tool = "knobs",
 
@@ -31,6 +35,17 @@ return contract {
 			name = "NIWA_PROGRESS_EVERY",
 			cite = "src/verbs/apply.rs:NIWA_PROGRESS_EVERY",
 			value = "0",
+		},
+
+		-- The clock a config's own code runs on. It has no value here
+		-- because it cannot have one: a scenario that proves an
+		-- installer outlives this clock needs it under a second, and a
+		-- scenario that plans two hundred resources needs all ten of
+		-- its default seconds. Each scenario that shortens it says so
+		-- in its own header.
+		knob {
+			name = "NIWA_SCRIPT_CAP",
+			cite = "src/luau/mod.rs:NIWA_SCRIPT_CAP",
 		},
 	},
 }

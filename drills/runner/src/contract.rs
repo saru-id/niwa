@@ -363,7 +363,9 @@ fn knobs_of(header: &Table, id: &str) -> Result<Vec<Knob>, String> {
         knobs.push(Knob {
             name,
             cite,
-            value: luau::text(&knob, "value", "a knob", id)?,
+            value: knob
+                .get::<Option<String>>("value")
+                .map_err(|error| luau::broke(id, &format!("a knob: value: {error}")))?,
         });
     }
     Ok(knobs)

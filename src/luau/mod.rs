@@ -32,10 +32,32 @@ impl Default for Limits {
         // `while true` dies in seconds pointing at the config line,
         // and a runaway table cannot exhaust the machine.
         Self {
-            time: Duration::from_secs(10),
+            time: capped(Duration::from_secs(10)),
             memory: 256 * 1024 * 1024,
         }
     }
+}
+
+/// The one script clock a test may shorten. Ten seconds is longer
+/// than a test can wait out and shorter than the effects an execute
+/// pass drives, so a drill proving the two clocks are separate needs
+/// this one shorter still. The variable belongs to the testing tiers;
+/// `docs/testing.md` names it.
+///
+/// `Limits::execute` is out of its reach on purpose: the execute
+/// pass's own clock is what lets a slow installer land inside a
+/// script that still has lines to run.
+fn capped(time: Duration) -> Duration {
+    cap(time, std::env::var_os("NIWA_SCRIPT_CAP").as_deref())
+}
+
+/// A cap only ever shortens. A value that names no duration is a
+/// value nobody can act on, and leaves the clock as it was.
+fn cap(time: Duration, spelled: Option<&std::ffi::OsStr>) -> Duration {
+    spelled
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(crate::util::parse_duration)
+        .map_or(time, |held| time.min(held))
 }
 
 impl Limits {
@@ -151,6 +173,23 @@ mod tests {
             panic!("expected a script error");
         };
         assert!(detail.contains("time limit"), "{detail}");
+    }
+
+    /// The cap shortens the script clock and never lengthens it, and
+    /// the execute pass keeps the two hours it needs for an installer
+    /// whatever the variable says.
+    #[test]
+    fn the_script_cap_only_ever_shortens() {
+        use std::ffi::OsStr;
+        let ten = Duration::from_secs(10);
+        assert_eq!(
+            cap(ten, Some(OsStr::new("800ms"))),
+            Duration::from_millis(800)
+        );
+        assert_eq!(cap(ten, Some(OsStr::new("30s"))), ten);
+        assert_eq!(cap(ten, Some(OsStr::new("soon"))), ten);
+        assert_eq!(cap(ten, None), ten);
+        assert_eq!(Limits::execute().time, Duration::from_hours(2));
     }
 
     #[test]

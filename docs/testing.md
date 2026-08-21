@@ -264,7 +264,7 @@ reports each of those shapes as new.
 
 ## Time knobs
 
-Two environment variables shorten niwa's clock for a test. Neither is
+Three environment variables shorten niwa's clock for a test. None is
 part of the tool's interface, and nothing outside the testing tiers
 sets one.
 
@@ -279,15 +279,24 @@ sets one.
   reads the variable.
 - `NIWA_PROGRESS_EVERY` sets the seconds between progress lines on a
   run whose output is not a terminal. `src/verbs/apply.rs` reads it.
+- `NIWA_SCRIPT_CAP` shortens the clock a config's own code runs on,
+  which is ten seconds by default. The execute pass is out of its
+  reach: that pass has a clock of its own, two hours wide, because
+  the installers it drives take minutes. A drill proving those two
+  clocks are separate shortens this one below the time an installer
+  takes and watches the installer land anyway. `src/luau/mod.rs`
+  reads the variable, and the cap only ever shortens.
 
-A release binary reads both variables too. Nothing keeps them out of
-a shipped build. They are named nowhere but here, and nothing outside
-the testing tiers sets one.
+A release binary reads all three variables too. Nothing keeps them
+out of a shipped build. They are named nowhere but here, and nothing
+outside the testing tiers sets one.
 
-`drills/contracts/knobs.luau` names both, with the code that reads
-each and the value a scenario machine sets. The runner reads that
-file for the environment it builds, so the list and the machines
-cannot disagree, and a cite that stops resolving is a red gate.
+`drills/contracts/knobs.luau` names all three, with the code that
+reads each and the value a scenario machine sets. The runner reads
+that file for the environment it builds, so the list and the machines
+cannot disagree, and a cite that stops resolving is a red gate. A
+knob with no value there is set by no machine on its own: a scenario
+that wants it names it and its value in its own header.
 
 ## Subprocess coverage
 
