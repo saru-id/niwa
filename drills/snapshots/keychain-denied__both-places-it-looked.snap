@@ -1,0 +1,9 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 214
+expression: text
+---
+✗ the secret `deploy-token` was not found
+  looked in the keychain (service "niwa")
+  looked in secrets/deploy-token.age in the config
+  seal it with `niwa add secret <name>`, or store it with `security add-generic-password -s niwa -a <name> -w`

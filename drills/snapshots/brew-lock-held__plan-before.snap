@@ -1,0 +1,10 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 214
+expression: text
+---
+ init ──────────────────────────────
++ ~/.before-the-lock
++ brew.formula:hello
++ ~/.after-the-lock
+~ 3 checked · 3 would change

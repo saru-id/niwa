@@ -1,0 +1,13 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 214
+expression: text
+---
+ init ──────────────────────────────
++ ~/.before-the-hang
++ brew.formula:hello
++ ~/.after-the-hang
+ 1 of 3 · 0s✗ brew.formula:hello failed · init.luau:3
+  brew install hello (no exit: killed at the deadline, or not found)
+  brew did not finish inside the deadline, or is not installed
+✗ 1 change applied · 2 not reached · re-run to continue (done work is skipped)

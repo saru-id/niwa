@@ -1,0 +1,15 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 214
+expression: text
+---
+ init ──────────────────────────────
++ ~/.before-one
++ ~/.before-two
++ brew.formula:hello
++ brew.formula:broken
++ ~/.after-the-batch
+ 3 of 5 · 0s✗ brew.formula:broken failed · init.luau:4
+  brew install hello broken (exit 1)
+  Error: broken: no bottle available for this platform
+✗ 3 changes applied · 2 not reached · re-run to continue (done work is skipped)

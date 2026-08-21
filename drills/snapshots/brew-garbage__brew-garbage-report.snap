@@ -1,0 +1,15 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 214
+expression: text
+---
+ init ──────────────────────────────
++ ~/.before-the-noise
++ brew.formula:hello
++ ~/.after-the-noise
+ 1 of 3 · 0s✗ brew.formula:hello failed · init.luau:3
+  brew install hello (exit 0)
+  ==> Downloading https://ghcr.io/v2/homebrew/core/hello/manifests/1.0.0
+  ==> Pouring hello--1.0.0.bottle.tar.gz
+  Warning: the post-install step did not finish
+✗ 1 change applied · 2 not reached · re-run to continue (done work is skipped)

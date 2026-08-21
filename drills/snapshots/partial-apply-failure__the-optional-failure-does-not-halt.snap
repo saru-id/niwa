@@ -1,0 +1,9 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 214
+expression: text
+---
+ init ──────────────────────────────
++ brew.formula:broken
++ ~/.after-the-batch
+✓ 5 checked · 1 changed · 1 failed · [t]
