@@ -15,16 +15,16 @@
 -- read a hundred and eighty-five paths, all of them macOS's own, and
 -- the window after it read none.
 --
--- Eight paths were read later, and they are six entries here. Six of
+-- Nine paths were read later, and they are seven entries here. Six of
 -- them came from a window taken while the launchd scenarios were
--- being written. The other two, the Focus daemon's and the knowledge
--- agent's, moved under a scenario's own step, which is the other way
--- a path arrives here: macOS wakes its background activities on their
--- own timers, so a window sees some of them and not others, and a
--- daemon that writes a minute after login can miss every window and
--- still meet a run. The factory-new list is this one minus those six
--- entries: the daemons are the same, and no window has been taken on
--- that image since.
+-- being written. The other three, the Focus daemon's, the knowledge
+-- agent's and Find My's, moved under a scenario's own step, which is
+-- the other way a path arrives here: macOS wakes its background
+-- activities on their own timers, so a window sees some of them and
+-- not others, and a daemon that writes a minute after login can miss
+-- every window and still meet a run. The factory-new list is this one
+-- minus those seven entries: the daemons are the same, and no window
+-- has been taken on that image since.
 --
 -- The rest of what drills/churn/factory-new.luau says applies here
 -- word for word: this is not the carve list, a path that moved and is
@@ -85,6 +85,7 @@ return churn {
 	moves { path = "~/Library/Application Support/locationaccessstored/", why = "the location access daemon builds its store of which app asked for a location" },
 	moves { path = "~/Library/Assistant/", why = "the Siri vocabulary donor writes its log per wake" },
 	moves { path = "~/Library/Biome/", why = "biomesyncd streams the system's own events to disk" },
+	moves { path = "~/Library/com.apple.icloud.searchpartyd/", why = "the Find My agent keeps its cloud storage record, SQLite in write-ahead mode" },
 	moves { path = "~/Library/DoNotDisturb/", why = "the Focus daemon writes a heartbeat of its own about a minute after each login" },
 	moves { path = "~/Library/DuetExpertCenter/", why = "CoreDuet scores what a person is likely to do next" },
 	moves { path = "~/Library/homeenergyd/", why = "the home energy daemon's local cache" },
