@@ -476,21 +476,25 @@ fn run(
 /// person reads. These are for a screen no snapshot can hold: two
 /// hundred progress lines, each carrying a clock.
 fn showed(text: &str, contains: &[String], lacks: &[String]) -> Result<(), Trouble> {
-    for needle in contains {
-        if !text.contains(needle.as_str()) {
+    for (needles, wanted) in [(contains, true), (lacks, false)] {
+        for needle in needles {
+            if text.contains(needle.as_str()) == wanted {
+                continue;
+            }
+            let (happened, expected) = if wanted {
+                (
+                    format!("the screen never showed \"{needle}\""),
+                    "the scenario expects the run to print it",
+                )
+            } else {
+                (
+                    format!("the screen showed \"{needle}\""),
+                    "the scenario expects the run to print nothing of the kind",
+                )
+            };
             return Err(Trouble {
-                happened: format!("the screen never showed \"{needle}\""),
-                expected: "the scenario expects the run to print it".to_string(),
-                seen: Some(text.to_string()),
-                next: None,
-            });
-        }
-    }
-    for needle in lacks {
-        if text.contains(needle.as_str()) {
-            return Err(Trouble {
-                happened: format!("the screen showed \"{needle}\""),
-                expected: "the scenario expects the run to print nothing of the kind".to_string(),
+                happened,
+                expected: expected.to_string(),
                 seen: Some(text.to_string()),
                 next: None,
             });

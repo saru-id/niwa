@@ -27,28 +27,12 @@ pub struct Limits {
 }
 
 impl Default for Limits {
+    /// The one place that reads `NIWA_SCRIPT_CAP`. What the value does
+    /// is all in `within`, where a test hands one in without touching
+    /// the environment every other test runs under.
     fn default() -> Self {
-        // Generous for a config, hostile to a hang: an accidental
-        // `while true` dies in seconds pointing at the config line,
-        // and a runaway table cannot exhaust the machine.
-        Self {
-            time: capped(Duration::from_secs(10)),
-            memory: 256 * 1024 * 1024,
-        }
+        Self::within(std::env::var_os("NIWA_SCRIPT_CAP").as_deref())
     }
-}
-
-/// The one script clock a test may shorten. Ten seconds is longer
-/// than a test can wait out and shorter than the effects an execute
-/// pass drives, so a drill proving the two clocks are separate needs
-/// this one shorter still. The variable belongs to the testing tiers;
-/// `docs/testing.md` names it.
-///
-/// `Limits::execute` is out of its reach on purpose: the execute
-/// pass's own clock is what lets a slow installer land inside a
-/// script that still has lines to run.
-fn capped(time: Duration) -> Duration {
-    cap(time, std::env::var_os("NIWA_SCRIPT_CAP").as_deref())
 }
 
 /// A cap only ever shortens. A value that names no duration is a
@@ -61,6 +45,27 @@ fn cap(time: Duration, spelled: Option<&std::ffi::OsStr>) -> Duration {
 }
 
 impl Limits {
+    /// The limits one config run is built with, under the cap it was
+    /// given. Ten seconds is generous for a config and hostile to a
+    /// hang: an accidental `while true` dies in seconds pointing at
+    /// the config line, and a runaway table cannot exhaust the
+    /// machine.
+    ///
+    /// Ten seconds is also longer than a test can wait out and shorter
+    /// than the effects an execute pass drives, so a drill proving the
+    /// two clocks are separate shortens this one. The variable belongs
+    /// to the testing tiers; `docs/testing.md` names it.
+    ///
+    /// `execute` is out of the cap's reach on purpose: the execute
+    /// pass's own clock is what lets a slow installer land inside a
+    /// script that still has lines to run.
+    fn within(spelled: Option<&std::ffi::OsStr>) -> Self {
+        Self {
+            time: cap(Duration::from_secs(10), spelled),
+            memory: 256 * 1024 * 1024,
+        }
+    }
+
     /// The execute pass runs real effects inside the script's clock:
     /// installers and downloads take minutes and carry their own
     /// deadlines. Two hours bounds a worst-case first provisioning
@@ -190,6 +195,19 @@ mod tests {
         assert_eq!(cap(ten, Some(OsStr::new("soon"))), ten);
         assert_eq!(cap(ten, None), ten);
         assert_eq!(Limits::execute().time, Duration::from_hours(2));
+    }
+
+    /// The cap reaches the clock a run is built with. The test hands
+    /// the value in rather than exporting it. `set_var` is unsafe, and
+    /// one test's environment is every parallel test's.
+    #[test]
+    fn the_script_cap_shortens_the_clock_a_run_is_built_with() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            Limits::within(Some(OsStr::new("800ms"))).time,
+            Duration::from_millis(800)
+        );
+        assert_eq!(Limits::within(None).time, Duration::from_secs(10));
     }
 
     #[test]

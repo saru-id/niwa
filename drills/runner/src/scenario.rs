@@ -594,22 +594,37 @@ pub fn names_a_check(id: &str) -> bool {
             .all(|held| held.is_ascii_digit() || held.is_ascii_lowercase())
 }
 
+/// Every string in one list a header carries, each held to the shape
+/// its key takes.
+///
+/// `whose` names the key in a refusal, and `unshaped` answers a word
+/// with the refusal it earns, or with nothing when the key takes it. A
+/// key that takes any text refuses nothing.
+fn words(
+    listed: &Table,
+    whose: &str,
+    id: &str,
+    unshaped: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<String>, String> {
+    let mut held = Vec::new();
+    for word in listed.sequence_values::<String>() {
+        let word = word.map_err(|error| broke(id, &format!("{whose}: {error}")))?;
+        if let Some(refusal) = unshaped(&word) {
+            return Err(broke(id, &refusal));
+        }
+        held.push(word);
+    }
+    Ok(held)
+}
+
 fn cites(header: &Table, id: &str) -> Result<Vec<String>, String> {
     let listed: Table = header
         .get("cites")
         .map_err(|error| broke(id, &format!("the scenario cites nothing: {error}")))?;
-    let mut cited = Vec::new();
-    for cite in listed.sequence_values::<String>() {
-        let cite = cite.map_err(|error| broke(id, &format!("a cite is not text: {error}")))?;
-        if !names_a_row(&cite) {
-            return Err(broke(
-                id,
-                &format!("the cite \"{cite}\" is not shaped like C07-02 or X-05"),
-            ));
-        }
-        cited.push(cite);
-    }
-    Ok(cited)
+    words(&listed, "cites", id, |cite| {
+        (!names_a_row(cite))
+            .then(|| format!("the cite \"{cite}\" is not shaped like C07-02 or X-05"))
+    })
 }
 
 /// `retires = { "13.5", "13.6" }`: one check each, never a range. A
@@ -621,18 +636,11 @@ fn retires_of(header: &Table, id: &str) -> Result<Vec<String>, String> {
     else {
         return Ok(Vec::new());
     };
-    let mut retired = Vec::new();
-    for check in listed.sequence_values::<String>() {
-        let check = check.map_err(|error| broke(id, &format!("retires: {error}")))?;
-        if !names_a_check(&check) {
-            return Err(broke(
-                id,
-                &format!("retires \"{check}\", and a check is one drill's one check, like 14.1"),
-            ));
-        }
-        retired.push(check);
-    }
-    Ok(retired)
+    words(&listed, "retires", id, |check| {
+        (!names_a_check(check)).then(|| {
+            format!("retires \"{check}\", and a check is one drill's one check, like 14.1")
+        })
+    })
 }
 
 /// `residue = { { check = "14.3", rows = { "C07-06" }, why = "…" } }`.
@@ -657,17 +665,10 @@ fn residue_of(header: &Table, id: &str) -> Result<Vec<Residue>, String> {
         let listed: Table = held
             .get("rows")
             .map_err(|error| broke(id, &format!("residue {check}: rows: {error}")))?;
-        let mut rows = Vec::new();
-        for row in listed.sequence_values::<String>() {
-            let row = row.map_err(|error| broke(id, &format!("residue {check}: {error}")))?;
-            if !names_a_row(&row) {
-                return Err(broke(
-                    id,
-                    &format!("residue {check} names row \"{row}\", which is no matrix row"),
-                ));
-            }
-            rows.push(row);
-        }
+        let rows = words(&listed, &format!("residue {check}"), id, |row| {
+            (!names_a_row(row))
+                .then(|| format!("residue {check} names row \"{row}\", which is no matrix row"))
+        })?;
         // A residue with no row is a check nothing cites, and a check
         // nothing cites is a check to retire or delete, not excuse.
         if rows.is_empty() {
@@ -876,11 +877,7 @@ fn needles(options: &Table, key: &str, id: &str) -> Result<Vec<String>, String> 
     else {
         return Ok(Vec::new());
     };
-    let mut wanted = Vec::new();
-    for needle in listed.sequence_values::<String>() {
-        wanted.push(needle.map_err(|error| broke(id, &format!("{key}: {error}")))?);
-    }
-    Ok(wanted)
+    words(&listed, key, id, |_| None)
 }
 
 fn turn_of(turn: &Table, id: &str) -> Result<Turn, String> {
