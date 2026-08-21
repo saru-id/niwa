@@ -14,6 +14,13 @@
 -- having run, and the key inside it is the watcher having seen that
 -- key. The file is removed first so that nothing older can answer.
 --
+-- The baseline is read after the uninstall, and the order is the
+-- point. A loaded watcher wakes whenever macOS rewrites one of its
+-- own preference domains, which is often, and each waking rewrites
+-- that file. A step that only asks the machine questions must find
+-- the machine standing still, so the asking waits until the agent is
+-- gone and the file is the last thing it wrote.
+--
 -- The preference stays where the hand put it, which is the other half
 -- of the row: the watcher notifies and never applies.
 return scenario {
@@ -60,18 +67,20 @@ return scenario {
 			done
 			exit 1]],
 
-		-- 8 · the run named the key that moved
-		expect.file("~/.local/state/niwa/baseline.json"):contains("autohide"),
-
-		-- 9 · and left it where the hand put it: the watcher notifies,
+		-- 8 · the key is where the hand put it: the watcher notifies,
 		--     and applying is somebody's decision
 		sh [[test "$(/usr/bin/defaults read com.apple.dock autohide)" = "0"]],
 
-		-- 10
+		-- 9
 		run "niwa uninstall",
 
-		-- 11, 12 · the agent is gone and launchd holds nothing of niwa
+		-- 10, 11 · the agent is gone and launchd holds nothing of niwa
 		expect.file("~/Library/LaunchAgents/rs.niwa.watcher.plist"):absent(),
 		sh [[! launchctl list | grep -q rs.niwa]],
+
+		-- 12 · and the record the woken run left names the key that
+		--      moved. It outlives the uninstall, which keeps what a
+		--      person may still want to read.
+		expect.file("~/.local/state/niwa/baseline.json"):contains("autohide"),
 	},
 }
