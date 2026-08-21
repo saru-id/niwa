@@ -1,13 +1,12 @@
 ---
 source: drills/runner/src/execute.rs
-assertion_line: 214
 expression: text
 ---
  init ──────────────────────────────
 + ~/.before-the-lock
 + brew.formula:hello
 + ~/.after-the-lock
- 1 of 3 · 0s✗ brew.formula:hello failed · init.luau:3
+✗ brew.formula:hello failed · init.luau:3
   brew install hello (exit 1)
   Error: Another active Homebrew process is already in progress.
   Please wait for it to finish or terminate it to continue.

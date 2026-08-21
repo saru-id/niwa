@@ -662,6 +662,11 @@ impl Engine {
     /// Close a failed execute pass: keep what landed for undo, but
     /// never keep an empty entry.
     pub fn abort(&self) {
+        // The failure report is the next thing a person reads, and
+        // the progress line is still on that row. Taking it off here
+        // is what keeps the count from running into the first word
+        // of the report.
+        self.screen.progress_clear();
         self.settle_restarts();
         if let Some(id) = self.apply_id {
             self.journal.borrow_mut().discard_empty_apply(id);

@@ -6,7 +6,7 @@ expression: text
 + ~/.before-the-noise
 + brew.formula:hello
 + ~/.after-the-noise
- 1 of 3 · 0s✗ brew.formula:hello failed · init.luau:3
+✗ brew.formula:hello failed · init.luau:3
   brew install hello (exit 0)
   ==> Downloading the bottle
   ==> Pouring the bottle
