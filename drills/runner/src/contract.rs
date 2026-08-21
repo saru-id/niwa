@@ -833,6 +833,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
 
     use super::*;
+    use crate::inventory::Behavior;
 
     /// The repository root, as `main.rs` fixes it.
     const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -874,6 +875,67 @@ mod tests {
                 .unwrap_or_else(|_| panic!("{tool}: {named} names no file"));
             assert!(source.contains(symbol), "{tool}: {named} names no symbol");
         }
+    }
+
+    fn shipped() -> Contracts {
+        Contracts::load(&Path::new(REPO).join("drills/contracts"), PathBuf::new()).unwrap()
+    }
+
+    fn wound(tool: &str, verb: Option<&str>, behavior: Behavior) -> String {
+        shipped()
+            .behaviors(&[Binding {
+                tool: tool.to_string(),
+                verb: verb.map(ToString::to_string),
+                behavior,
+                step: 1,
+            }])
+            .err()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_world_may_only_wound_a_tool_the_contracts_hold() {
+        let refused = wound("brue", Some("install"), Behavior::HoldLock);
+        assert!(
+            refused.contains("drills/contracts holds no such tool"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_verb_no_entry_starts_with_is_refused() {
+        let refused = wound("brew", Some("tap"), Behavior::HoldLock);
+        assert!(
+            refused.contains("no entry of that tool starts with it"),
+            "{refused}"
+        );
+    }
+
+    /// A behavior speaks in the tool's own words, so a tool with no
+    /// words for it cannot be asked to do it.
+    #[test]
+    fn a_behavior_a_tool_has_no_words_for_is_refused() {
+        let refused = wound(
+            "security",
+            Some("find-generic-password"),
+            Behavior::HoldLock,
+        );
+        assert!(refused.contains("holds no locked refusal"), "{refused}");
+    }
+
+    /// The verb is a Luau name in a scenario and a dashed word in a
+    /// contract, and the two spellings are one verb.
+    #[test]
+    fn a_verb_reads_the_same_with_dashes_and_underscores() {
+        let bound = shipped()
+            .behaviors(&[Binding {
+                tool: "security".to_string(),
+                verb: Some("find_generic_password".to_string()),
+                behavior: Behavior::Deny,
+                step: 2,
+            }])
+            .unwrap();
+        assert_eq!(bound[0].entries, ["keychain-has", "keychain-read"]);
     }
 
     #[test]

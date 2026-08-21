@@ -305,12 +305,14 @@ fn world_of(header: &Table, steps: usize, id: &str) -> Result<Vec<Binding>, Stri
     else {
         return Ok(Vec::new());
     };
-    only(&held, &["kind", "tools"], "the world", id)?;
     // Naming the stub world is what pins the scenario to it. A later
-    // world is a different machine, and says so at the top of the file.
+    // world is a different machine, and says so at the top of the
+    // file. The name is read before the keys, so a file that forgot
+    // it hears that rather than a complaint about a tool.
     if held.get::<Option<String>>("kind").ok().flatten().as_deref() != Some("stub") {
         return Err(broke(id, "the world is spelled `world = stub { … }`"));
     }
+    only(&held, &["kind", "tools"], "the world", id)?;
     let stub: Table = held
         .get("tools")
         .map_err(|error| broke(id, &format!("world: {error}")))?;
@@ -387,7 +389,7 @@ fn during_of(held: &Table, steps: usize, id: &str) -> Result<u32, String> {
     if number == 0 || number > steps {
         return Err(broke(
             id,
-            &format!("during names step {number}, and the scenario has {steps} steps"),
+            &format!("during names step {number}, and the scenario stops at step {steps}"),
         ));
     }
     Ok(number)
@@ -730,6 +732,79 @@ mod tests {
         assert!(
             refused.contains("named \"walk\" but the file is the-walk.luau"),
             "{refused}"
+        );
+    }
+
+    /// A world is a table of tools, so the word that names which
+    /// world it is has to be there to tell it from one.
+    #[test]
+    fn a_world_says_which_world_it_is() {
+        let source = header(
+            "\tworld = { brew = on_install { behavior.hold_lock(), during = step(1) } },\n\
+             \tsteps = { run \"niwa check\" },",
+        );
+        assert!(
+            refusal(&source).contains("the world is spelled `world = stub { \u{2026} }`"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn a_wound_reads_into_a_tool_a_verb_and_a_step() {
+        let source = header(
+            "\tworld = stub { brew = on_install { behavior.slow(\"250ms\"), during = step(1) } },\n\
+             \tsteps = { run \"niwa check\" },",
+        );
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        assert_eq!(scenario.world.len(), 1);
+        assert_eq!(scenario.world[0].tool, "brew");
+        assert_eq!(scenario.world[0].verb.as_deref(), Some("install"));
+        assert_eq!(scenario.world[0].step, 1);
+        assert!(matches!(
+            scenario.world[0].behavior,
+            Behavior::Slow { ms: 250 }
+        ));
+    }
+
+    /// A world with no window never heals, and a scenario that never
+    /// heals proves nothing about recovery.
+    #[test]
+    fn a_wound_needs_a_window() {
+        let source = header(
+            "\tworld = stub { brew = on_install { behavior.hold_lock() } },\n\
+             \tsteps = { run \"niwa check\" },",
+        );
+        assert!(
+            refusal(&source).contains("needs during = step(n)"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn a_window_names_a_step_the_scenario_reaches() {
+        let source = header(
+            "\tworld = stub { brew = on_install { behavior.hold_lock(), during = step(9) } },\n\
+             \tsteps = { run \"niwa check\" },",
+        );
+        assert!(
+            refusal(&source).contains("during names step 9, and the scenario stops at step 1"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn a_tool_is_wounded_through_a_verb() {
+        let source = header(
+            "\tworld = stub { brew = { behavior.hold_lock(), during = step(1) } },\n\
+             \tsteps = { run \"niwa check\" },",
+        );
+        assert!(
+            refusal(&source).contains("brew is wounded through on_<verb> or on_any"),
+            "{}",
+            refusal(&source)
         );
     }
 
