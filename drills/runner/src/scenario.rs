@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use mlua::{Lua, Table, Value};
 
+use crate::calls::Check;
 use crate::inventory::Behavior;
 use crate::luau::{broke, only, text, unknown_word};
 
@@ -37,6 +38,12 @@ pub enum Step {
     },
     /// A path that must be there, or must not be.
     File { path: String, present: bool },
+    /// A question about the call ledger as it stands at this step.
+    Calls {
+        /// Nothing means every call.
+        pattern: Option<String>,
+        check: Check,
+    },
 }
 
 pub struct RunOptions {
@@ -208,9 +215,11 @@ fn behavior_word(lua: &Lua) -> mlua::Result<Table> {
     Ok(behavior)
 }
 
-/// `expect "text"` is a turn; `expect.file(path)` opens an assertion.
+/// `expect "text"` is a turn; `expect.file(path)` and
+/// `expect.calls(pattern)` open assertions.
 fn expect_word(lua: &Lua) -> mlua::Result<Table> {
     let expect = lua.create_table()?;
+    expect.set("calls", calls_word(lua)?)?;
     expect.set(
         "file",
         lua.create_function(|lua, path: String| {
@@ -243,6 +252,55 @@ fn expect_word(lua: &Lua) -> mlua::Result<Table> {
     )?;
     expect.set_metatable(Some(meta))?;
     Ok(expect)
+}
+
+/// `expect.calls(pattern)` opens a query, and its four methods close
+/// it into a step. The pattern is optional because one of the four is
+/// about every call there is.
+fn calls_word(lua: &Lua) -> mlua::Result<mlua::Function> {
+    let methods = lua.create_table()?;
+    methods.set(
+        "count",
+        lua.create_function(|lua, (this, times): (Table, u32)| {
+            let step = calls_step(lua, &this, "count")?;
+            step.set("times", times)?;
+            Ok(step)
+        })?,
+    )?;
+    methods.set(
+        "before",
+        lua.create_function(|lua, (this, other): (Table, String)| {
+            let step = calls_step(lua, &this, "before")?;
+            step.set("other", other)?;
+            Ok(step)
+        })?,
+    )?;
+    for word in ["unchanged_since", "none_since"] {
+        methods.set(
+            word,
+            lua.create_function(move |lua, (this, window): (Table, Value)| {
+                let step = calls_step(lua, &this, word)?;
+                step.set("window", window)?;
+                Ok(step)
+            })?,
+        )?;
+    }
+    let meta = lua.create_table()?;
+    meta.set("__index", methods)?;
+    lua.create_function(move |lua, pattern: Option<String>| {
+        let query = lua.create_table()?;
+        query.set("pattern", pattern)?;
+        query.set_metatable(Some(meta.clone()))?;
+        Ok(query)
+    })
+}
+
+fn calls_step(lua: &Lua, query: &Table, check: &str) -> mlua::Result<Table> {
+    let step = lua.create_table()?;
+    step.set("kind", "calls")?;
+    step.set("pattern", query.get::<Option<String>>("pattern")?)?;
+    step.set("check", check)?;
+    Ok(step)
 }
 
 fn file_step(lua: &Lua, assertion: &Table, present: bool) -> mlua::Result<Table> {
@@ -443,8 +501,64 @@ fn step_of(step: &Table, id: &str) -> Result<Step, String> {
                 .map_err(|error| broke(id, &format!("a file assertion: {error}")))?,
         }),
         "run" => run_of(step, id),
+        "calls" => calls_of(step, id),
         other => Err(broke(id, &format!("unknown step: {other}"))),
     }
+}
+
+/// One ledger query. Two of the four words carry the whole meaning of
+/// the predicate, so each is bound to its one legitimate reading:
+/// `unchanged_since` counts a pattern and needs one, `none_since` is
+/// about every call and refuses one.
+fn calls_of(step: &Table, id: &str) -> Result<Step, String> {
+    let pattern = step
+        .get::<Option<String>>("pattern")
+        .map_err(|error| broke(id, &format!("a calls query: {error}")))?;
+    let check = text(step, "check", "a calls query", id)?;
+    let check = match check.as_str() {
+        "count" => Check::Count(
+            step.get::<usize>("times")
+                .map_err(|error| broke(id, &format!("count: {error}")))?,
+        ),
+        "before" => Check::Before(text(step, "other", "before", id)?),
+        "unchanged_since" => {
+            if pattern.is_none() {
+                return Err(broke(
+                    id,
+                    "unchanged_since counts one pattern; expect.calls needs one",
+                ));
+            }
+            Check::UnchangedSince(window_of(step, id)?)
+        }
+        "none_since" => {
+            if pattern.is_some() {
+                return Err(broke(
+                    id,
+                    "none_since is about every call; expect.calls takes no pattern",
+                ));
+            }
+            Check::NoneSince(window_of(step, id)?)
+        }
+        other => return Err(broke(id, &format!("{other} is no calls query"))),
+    };
+    Ok(Step::Calls { pattern, check })
+}
+
+/// `step(n)`, the same word a world binding's window is spelled with.
+fn window_of(step: &Table, id: &str) -> Result<u32, String> {
+    let window: Table = step
+        .get("window")
+        .map_err(|_| broke(id, "the query names the step it counts from: step(n)"))?;
+    let kind = text(&window, "kind", "a window", id)?;
+    if kind != "step" {
+        return Err(broke(
+            id,
+            &format!("{kind} is no window; the window is step(n)"),
+        ));
+    }
+    window
+        .get("number")
+        .map_err(|error| broke(id, &format!("the window: {error}")))
 }
 
 fn run_of(step: &Table, id: &str) -> Result<Step, String> {
@@ -803,6 +917,59 @@ mod tests {
         );
         assert!(
             refusal(&source).contains("brew is wounded through on_<verb> or on_any"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn a_ledger_query_reads_into_a_pattern_and_a_check() {
+        let source = header(
+            "\tsteps = {\n\
+             \t\texpect.calls(\"brew install broken\"):count(1),\n\
+             \t\texpect.calls():none_since(step(1)),\n\
+             \t},",
+        );
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Calls { pattern, check } = &scenario.steps[0] else {
+            panic!("the first step is a query");
+        };
+        assert_eq!(pattern.as_deref(), Some("brew install broken"));
+        assert!(matches!(check, Check::Count(1)));
+        let Step::Calls { pattern, check } = &scenario.steps[1] else {
+            panic!("the second step is a query");
+        };
+        assert!(pattern.is_none());
+        assert!(matches!(check, Check::NoneSince(1)));
+    }
+
+    /// One predicate, two words, each bound to its one legitimate
+    /// reading.
+    #[test]
+    fn unchanged_since_needs_the_pattern_it_counts() {
+        let source = header("\tsteps = { expect.calls():unchanged_since(step(1)) },");
+        assert!(
+            refusal(&source).contains("unchanged_since counts one pattern"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn none_since_takes_no_pattern() {
+        let source = header("\tsteps = { expect.calls(\"brew\"):none_since(step(1)) },");
+        assert!(
+            refusal(&source).contains("none_since is about every call"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn a_query_counts_from_a_window() {
+        let source = header("\tsteps = { expect.calls():none_since(\"step 1\") },");
+        assert!(
+            refusal(&source).contains("the query names the step it counts from"),
             "{}",
             refusal(&source)
         );

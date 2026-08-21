@@ -54,5 +54,9 @@ return scenario {
 		--     it reads the machine either side of this step rather
 		--     than the screen the step prints.
 		run "niwa apply --yes",
+
+		-- 10 · and it asked brew nothing to find that out: what is
+		--      installed is read from the receipts on disk
+		expect.calls("brew"):unchanged_since(step(8)),
 	},
 }

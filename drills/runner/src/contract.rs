@@ -61,6 +61,12 @@ impl Contracts {
         &self.shim
     }
 
+    /// Every tool the machines answer for, whether or not it has
+    /// entries: a file that names only knobs is still a tool name.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.tools.iter().map(|tool| tool.name.as_str())
+    }
+
     /// Every environment variable a machine runs under, from the one
     /// contract file that names knobs instead of invocations.
     pub fn knobs(&self) -> impl Iterator<Item = &Knob> {

@@ -33,6 +33,21 @@ pub fn scenario(
         }
         .render()
     };
+    // A query that can never match asserts nothing, and nothing about
+    // the run would show it. It is refused before a machine is built.
+    if let Some(refusal) = unmatchable(&scenario.steps, contracts) {
+        return Err(Failure {
+            id: scenario.id.clone(),
+            doing: "reading the calls this scenario queries".to_string(),
+            trouble: Trouble::plain(
+                refusal,
+                "every pattern starts with a tool named in drills/contracts".to_string(),
+            ),
+            source: source.to_path_buf(),
+            machine: None,
+        }
+        .render());
+    }
     let behaviors = contracts.behaviors(&scenario.world).map_err(unbuilt)?;
     let declared = behaviors.clone();
     let sandbox = Sandbox::new(&scenario.id, contracts, behaviors).map_err(unbuilt)?;
@@ -88,6 +103,16 @@ pub fn scenario(
         .render());
     }
     lawful(scenario, source, niwa, sandbox, &marks)
+}
+
+/// The first query whose pattern names no tool the machines answer
+/// for.
+fn unmatchable(steps: &[Step], contracts: &Contracts) -> Option<String> {
+    let tools: Vec<&str> = contracts.names().collect();
+    steps.iter().find_map(|step| match step {
+        Step::Calls { pattern, check } => crate::calls::unknown(pattern.as_deref(), check, &tools),
+        Step::Config(_) | Step::Run { .. } | Step::File { .. } => None,
+    })
 }
 
 /// The law pass: every scenario that got through its steps is held to
@@ -274,6 +299,7 @@ fn spoken(step: &Step) -> String {
             "expect.file(\"{path}\"):{}()",
             if *present { "exists" } else { "absent" }
         ),
+        Step::Calls { pattern, check } => check.spoken(pattern.as_deref()),
     }
 }
 
@@ -282,6 +308,9 @@ fn perform(step: &Step, sandbox: &Sandbox, niwa: &Path, id: &str) -> Result<(), 
         Step::Config(source) => write_config(sandbox, source),
         Step::Run { command, options } => run(sandbox, niwa, command, options, id),
         Step::File { path, present } => assert_file(sandbox, path, *present),
+        Step::Calls { pattern, check } => {
+            crate::calls::assert(&sandbox.control(), pattern.as_deref(), check)
+        }
     }
 }
 

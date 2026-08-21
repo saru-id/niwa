@@ -1,0 +1,352 @@
+//! `expect.calls`: what a scenario asks of the ordered call ledger.
+//!
+//! Every shim appends one line before it acts, so the ledger is the
+//! record of what niwa asked the machine for, in the order it asked.
+//! A query is a step like any other, and it reads the ledger as it
+//! stands when its turn comes: a query placed after step six sees
+//! step six's calls and nothing later.
+
+use std::path::Path;
+
+use crate::inventory::Call;
+use crate::report::Trouble;
+
+/// One question about the ledger.
+pub enum Check {
+    /// This many calls match the pattern.
+    Count(usize),
+    /// The first call matching the pattern comes before the first
+    /// call matching this one.
+    Before(String),
+    /// No call matching the pattern came after this step.
+    UnchangedSince(u32),
+    /// No call at all came after this step.
+    NoneSince(u32),
+}
+
+impl Check {
+    /// The query as the scenario file writes it, for a report.
+    pub fn spoken(&self, pattern: Option<&str>) -> String {
+        let named = pattern.map_or_else(String::new, |pattern| format!("\"{pattern}\""));
+        let call = match self {
+            Self::Count(times) => format!("count({times})"),
+            Self::Before(other) => format!("before(\"{other}\")"),
+            Self::UnchangedSince(step) => format!("unchanged_since(step({step}))"),
+            Self::NoneSince(step) => format!("none_since(step({step}))"),
+        };
+        format!("expect.calls({named}):{call}")
+    }
+}
+
+/// Answer one query against the machine's ledger.
+pub fn assert(control: &Path, pattern: Option<&str>, check: &Check) -> Result<(), Trouble> {
+    let ledger = read(control)?;
+    match check {
+        Check::Count(times) => count(&ledger, pattern, *times),
+        Check::Before(other) => before(&ledger, pattern, other),
+        Check::UnchangedSince(step) => unchanged(&ledger, pattern, *step),
+        Check::NoneSince(step) => none(&ledger, *step),
+    }
+}
+
+/// Every pattern names a tool the machines answer for.
+///
+/// A pattern whose first word is no tool matches nothing, and a query
+/// that can never match asserts nothing. It is refused before the
+/// machine is built, because nothing about the run would show it.
+pub fn unknown(pattern: Option<&str>, check: &Check, tools: &[&str]) -> Option<String> {
+    let named = pattern.into_iter().chain(match check {
+        Check::Before(other) => Some(other.as_str()),
+        Check::Count(_) | Check::UnchangedSince(_) | Check::NoneSince(_) => None,
+    });
+    named
+        .filter(|pattern| {
+            !pattern
+                .split_ascii_whitespace()
+                .next()
+                .is_some_and(|first| tools.contains(&first))
+        })
+        .map(|pattern| format!("\"{pattern}\" starts with no tool this machine holds"))
+        .next()
+}
+
+/// The ledger, whole. A line that will not read back is a red gate:
+/// an answer drawn from a ledger the runner only partly understood
+/// would be worse than no answer.
+fn read(control: &Path) -> Result<Vec<Call>, Trouble> {
+    let held = std::fs::read_to_string(control.join("calls.log")).unwrap_or_default();
+    held.lines()
+        .map(|line| {
+            serde_json::from_str::<Call>(line).map_err(|error| {
+                Trouble::plain(
+                    format!("the ledger holds a line that is not a call: {error}"),
+                    "every shim writes one whole line per call".to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
+fn count(ledger: &[Call], pattern: Option<&str>, wanted: usize) -> Result<(), Trouble> {
+    let matched = tally(ledger, pattern)?;
+    if matched.len() == wanted {
+        return Ok(());
+    }
+    Err(Trouble::plain(
+        format!(
+            "the ledger holds {} of them{}",
+            matched.len(),
+            listed(ledger, &matched)
+        ),
+        format!("the scenario expects {wanted}"),
+    ))
+}
+
+fn before(ledger: &[Call], pattern: Option<&str>, other: &str) -> Result<(), Trouble> {
+    let first = tally(ledger, pattern)?;
+    let second = tally(ledger, Some(other))?;
+    let (Some(first), Some(second)) = (first.first(), second.first()) else {
+        return Err(Trouble::plain(
+            "one of them was never asked for".to_string(),
+            "an order holds between two calls the ledger has both of".to_string(),
+        ));
+    };
+    if first < second {
+        return Ok(());
+    }
+    Err(Trouble::plain(
+        format!("`{}` came first", asked(&ledger[*second])),
+        format!(
+            "the scenario expects `{}` before it",
+            asked(&ledger[*first])
+        ),
+    ))
+}
+
+fn unchanged(ledger: &[Call], pattern: Option<&str>, step: u32) -> Result<(), Trouble> {
+    let matched = tally(ledger, pattern)?;
+    let Some(place) = matched.into_iter().find(|place| ledger[*place].step > step) else {
+        return Ok(());
+    };
+    Err(Trouble::plain(
+        format!("`{}` was asked for again", asked(&ledger[place])),
+        format!("the scenario expects nothing matching it after step {step}"),
+    ))
+}
+
+fn none(ledger: &[Call], step: u32) -> Result<(), Trouble> {
+    let Some(call) = ledger.iter().find(|call| call.step > step) else {
+        return Ok(());
+    };
+    Err(Trouble::plain(
+        format!("`{}` was asked for at step {}", asked(call), call.step),
+        format!("the scenario expects no call at all after step {step}"),
+    ))
+}
+
+/// Which lines the pattern holds, by their place in the ledger.
+///
+/// A line the cap cut is answered by neither yes nor no: the words it
+/// lost may be the words the pattern wanted. It is named instead.
+fn tally(ledger: &[Call], pattern: Option<&str>) -> Result<Vec<usize>, Trouble> {
+    let mut matched = Vec::new();
+    for (place, call) in ledger.iter().enumerate() {
+        let asked = asked(call);
+        let Some(pattern) = pattern else {
+            matched.push(place);
+            continue;
+        };
+        if whole_words(&asked, pattern) {
+            matched.push(place);
+        } else if call.truncated && whole_words(pattern, &asked) {
+            return Err(Trouble::plain(
+                format!("the ledger's line for `{asked}` lost words to the line cap"),
+                format!("a query for \"{pattern}\" reads argv the ledger kept whole"),
+            ));
+        }
+    }
+    Ok(matched)
+}
+
+/// Does the text begin with the prefix, on a word boundary? A pattern
+/// covers a longer invocation of the same shape, and never matches
+/// inside a word: `brew install` holds `brew install hello`, and
+/// `hello` holds neither.
+fn whole_words(text: &str, prefix: &str) -> bool {
+    text == prefix
+        || text
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with(' '))
+}
+
+/// The invocation as a person would retype it, the same string the
+/// shim's own refusal prints.
+fn asked(call: &Call) -> String {
+    let mut asked = call.tool.clone();
+    for arg in &call.argv {
+        asked.push(' ');
+        asked.push_str(arg);
+    }
+    asked
+}
+
+/// The calls that matched, when there are few enough to read.
+const LISTED: usize = 4;
+
+fn listed(ledger: &[Call], matched: &[usize]) -> String {
+    if matched.is_empty() || matched.len() > LISTED {
+        return String::new();
+    }
+    let spelled: Vec<String> = matched
+        .iter()
+        .map(|place| format!("`{}`", asked(&ledger[*place])))
+        .collect();
+    format!(": {}", spelled.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+
+    use super::*;
+
+    fn call(tool: &str, argv: &[&str], step: u32) -> Call {
+        Call {
+            tool: tool.to_string(),
+            argv: argv.iter().map(ToString::to_string).collect(),
+            entry: Some("an-entry".to_string()),
+            behavior: None,
+            step,
+            ms: 0,
+            truncated: false,
+        }
+    }
+
+    /// Where a pattern matched, for a ledger that can answer.
+    fn held(ledger: &[Call], pattern: Option<&str>) -> Vec<usize> {
+        tally(ledger, pattern).ok().unwrap()
+    }
+
+    fn ledger() -> Vec<Call> {
+        vec![
+            call("brew", &["install", "hello", "broken"], 2),
+            call("killall", &["cfprefsd"], 3),
+            call("killall", &["Dock"], 3),
+            call("brew", &["install", "broken"], 6),
+        ]
+    }
+
+    #[test]
+    fn a_pattern_covers_a_longer_invocation_of_its_own_shape() {
+        assert_eq!(held(&ledger(), Some("brew install")), [0, 3]);
+    }
+
+    /// A pattern never matches inside a word, so a package name on
+    /// its own answers for nothing.
+    #[test]
+    fn a_pattern_never_matches_mid_string() {
+        assert!(held(&ledger(), Some("broken")).is_empty());
+        assert!(held(&ledger(), Some("brew inst")).is_empty());
+    }
+
+    #[test]
+    fn a_query_with_no_pattern_holds_every_call() {
+        assert_eq!(held(&ledger(), None).len(), 4);
+    }
+
+    #[test]
+    fn the_batched_call_is_not_the_single_one() {
+        assert!(count(&ledger(), Some("brew install broken"), 1).is_ok());
+    }
+
+    #[test]
+    fn a_count_that_is_wrong_names_what_it_found() {
+        let trouble = count(&ledger(), Some("brew install"), 1).unwrap_err();
+        assert_eq!(
+            trouble.happened,
+            "the ledger holds 2 of them: `brew install hello broken`, `brew install broken`"
+        );
+        assert_eq!(trouble.expected, "the scenario expects 1");
+    }
+
+    /// A line the cap cut may have held the words the pattern wanted.
+    /// The query says so rather than answering no.
+    #[test]
+    fn a_truncated_line_is_named_and_never_answered() {
+        let mut cut = call("brew", &["install"], 2);
+        cut.truncated = true;
+        let trouble = tally(&[cut], Some("brew install broken")).unwrap_err();
+        assert!(
+            trouble.happened.contains("lost words to the line cap"),
+            "{}",
+            trouble.happened
+        );
+    }
+
+    #[test]
+    fn an_order_the_ledger_holds_is_no_trouble() {
+        assert!(before(&ledger(), Some("killall cfprefsd"), "killall Dock").is_ok());
+    }
+
+    #[test]
+    fn the_wrong_order_names_which_came_first() {
+        let trouble = before(&ledger(), Some("killall Dock"), "killall cfprefsd").unwrap_err();
+        assert_eq!(trouble.happened, "`killall cfprefsd` came first");
+    }
+
+    /// An order between two calls the ledger does not hold both of is
+    /// an order about nothing.
+    #[test]
+    fn an_order_needs_both_sides() {
+        let trouble = before(&ledger(), Some("killall Finder"), "killall Dock").unwrap_err();
+        assert_eq!(trouble.happened, "one of them was never asked for");
+    }
+
+    #[test]
+    fn a_pattern_asked_for_again_fails_unchanged_since() {
+        let trouble = unchanged(&ledger(), Some("brew install"), 3).unwrap_err();
+        assert_eq!(
+            trouble.happened,
+            "`brew install broken` was asked for again"
+        );
+    }
+
+    #[test]
+    fn a_pattern_last_asked_for_before_the_step_is_unchanged() {
+        assert!(unchanged(&ledger(), Some("killall"), 3).is_ok());
+    }
+
+    #[test]
+    fn a_call_after_the_step_fails_none_since() {
+        let trouble = none(&ledger(), 3).unwrap_err();
+        assert_eq!(
+            trouble.happened,
+            "`brew install broken` was asked for at step 6"
+        );
+    }
+
+    #[test]
+    fn a_quiet_ledger_after_the_step_is_no_trouble() {
+        assert!(none(&ledger(), 6).is_ok());
+    }
+
+    #[test]
+    fn a_pattern_naming_no_tool_is_refused() {
+        let refused = unknown(Some("brew install"), &Check::Count(1), &["git"]).unwrap();
+        assert_eq!(
+            refused,
+            "\"brew install\" starts with no tool this machine holds"
+        );
+        assert!(unknown(Some("brew install"), &Check::Count(1), &["brew"]).is_none());
+    }
+
+    /// Both sides of an order are patterns, and both are held to
+    /// naming a tool.
+    #[test]
+    fn the_far_side_of_an_order_is_checked_too() {
+        let check = Check::Before("killall Dock".to_string());
+        assert!(unknown(Some("killall cfprefsd"), &check, &["killall"]).is_none());
+        let refused = unknown(Some("killall cfprefsd"), &check, &["brew"]).unwrap();
+        assert!(refused.contains("killall cfprefsd"), "{refused}");
+    }
+}

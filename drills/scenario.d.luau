@@ -28,6 +28,19 @@ export type FileAssertion = {
 	absent: (self: FileAssertion) -> Step,
 }
 
+-- One question about the ordered call ledger, answered from the
+-- ledger as it stands at this step. A pattern matches whole words
+-- from the start of `tool ++ argv`, so `brew install` covers `brew
+-- install hello` and `hello` covers nothing. `unchanged_since` counts
+-- one pattern and needs one; `none_since` is about every call and
+-- takes none.
+export type CallAssertion = {
+	count: (self: CallAssertion, times: number) -> Step,
+	before: (self: CallAssertion, other: string) -> Step,
+	unchanged_since: (self: CallAssertion, window: Window) -> Step,
+	none_since: (self: CallAssertion, window: Window) -> Step,
+}
+
 -- One way a tool can be wrong.
 export type Behavior = { how: string }
 
@@ -93,9 +106,10 @@ declare function run(command: string): Step & ((RunOptions) -> Step)
 -- Answer a prompt. The keys reach the pty followed by a newline.
 declare function send(keys: string): Turn
 
--- Wait for text on the pty, and assert about paths.
+-- Wait for text on the pty, and assert about paths and calls.
 declare expect: ((text: string) -> Turn) & {
 	file: (path: string) -> FileAssertion,
+	calls: (pattern: string?) -> CallAssertion,
 }
 
 -- Write the config on the machine before the steps that need it.

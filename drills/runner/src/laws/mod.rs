@@ -311,7 +311,7 @@ fn applied(step: &Step) -> bool {
                     .iter()
                     .any(|word| word == "--interactive" || word == "--only")
         }
-        Step::Config(_) | Step::File { .. } => false,
+        Step::Config(_) | Step::File { .. } | Step::Calls { .. } => false,
     }
 }
 
@@ -325,7 +325,7 @@ fn planned(step: &Step) -> bool {
 /// machine.
 fn inert(step: &Step) -> bool {
     match step {
-        Step::File { .. } => true,
+        Step::File { .. } | Step::Calls { .. } => true,
         Step::Run { command, .. } => {
             matches!(command.get(1).map(String::as_str), Some("plan" | "check"))
         }
@@ -365,7 +365,7 @@ fn pairs(
 fn exit_of(steps: &[Step], step: usize) -> Option<i32> {
     match steps.get(step - 1)? {
         Step::Run { options, .. } => Some(options.exit),
-        Step::Config(_) | Step::File { .. } => None,
+        Step::Config(_) | Step::File { .. } | Step::Calls { .. } => None,
     }
 }
 

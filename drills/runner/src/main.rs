@@ -13,6 +13,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use contract::Contracts;
 
+mod calls;
 mod contract;
 mod execute;
 mod harvest;

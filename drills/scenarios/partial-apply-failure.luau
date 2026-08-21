@@ -38,7 +38,12 @@ return scenario {
 		--     asked only about broken
 		run "niwa apply --yes" { exit = 1, snapshot = "the-re-run-asks-only-for-broken" },
 
-		-- 7 · the package the machine cannot build is marked a
+		-- 7 · the ledger says the same thing the screen does: one
+		--     invocation for the one package still missing, and the
+		--     batch of step 2 is not it
+		expect.calls("brew install broken"):count(1),
+
+		-- 8 · the package the machine cannot build is marked a
 		--     nice-to-have
 		given.config [[
 			local niwa = require("@niwa")
@@ -49,8 +54,8 @@ return scenario {
 			niwa.file("~/.after-the-batch", { content = "made it" })
 		]],
 
-		-- 8, 9 · so the same failure no longer halts the run, and the
-		--        work it had left finishes
+		-- 9, 10 · so the same failure no longer halts the run, and the
+		--         work it had left finishes
 		run "niwa apply --yes" { snapshot = "the-optional-failure-does-not-halt" },
 		expect.file("~/.after-the-batch"):exists(),
 	},
