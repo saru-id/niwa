@@ -62,7 +62,7 @@ pub fn scenario(
     let inventoried: Vec<&str> = contracts.inventoried().collect();
     for (index, step) in scenario.steps.iter().enumerate() {
         let outcome = sandbox
-            .at_step(index + 1)
+            .at_step(index + 1, killed_after(step))
             .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
             .and_then(|()| perform(step, &sandbox, &scenario.id, &inventoried));
         let taken = snapshot::take(sandbox.root());
@@ -383,6 +383,17 @@ fn spoken(step: &Step) -> String {
     }
 }
 
+/// The call this step is killed after, when it is a run that carries
+/// a wound. The runner arms the machine before the step rather than
+/// inside the spawn, so the numbers a run's calls take start at one
+/// for that run and no other.
+const fn killed_after(step: &Step) -> Option<u32> {
+    match step {
+        Step::Run { options, .. } => options.kill,
+        _ => None,
+    }
+}
+
 /// One step, and what it printed. Only a run prints.
 fn perform(
     step: &Step,
@@ -460,6 +471,12 @@ fn run(
 ) -> Result<String, Trouble> {
     let mut spawned = sandbox.command();
     spawned.args(&command[1..]);
+    // A killed run never ends on its own, so there is no exit code to
+    // hold it to and no whole screen to hold against a snapshot. What
+    // it leaves on the machine is the only thing it says.
+    if options.kill.is_some() {
+        return spawn::wounded(spawned, options.deadline, &sandbox.control());
+    }
     let transcript = match &options.screen {
         Screen::Terminal(turns) => spawn::converse(spawned, turns, options.deadline)?,
         Screen::Piped => spawn::piped(spawned, options.stdin.as_deref(), options.deadline)?,

@@ -23,13 +23,15 @@ use std::time::Duration;
 use serde::Serialize;
 
 use inventory::{
-    Answer, Behavior, Bindings, Call, Effect, Entry, Fixture, Inventory, Item, Predicate, Record,
-    Respond, Tool, Violation,
+    Answer, Behavior, Bindings, Call, Effect, Entry, Fixture, Inventory, Item, KILL, Predicate,
+    Record, Respond, TAKEN, Tool, Violation, WOUND_READY, WOUND_RELEASED,
 };
 
 /// No tool niwa calls answers with this code: brew uses 1, security
 /// 44 and 51, curl 22, git 128, xcode-select 2. So a 121 anywhere in
-/// a transcript is this shim refusing and nothing else.
+/// a transcript is this shim answering nothing: refusing an
+/// invocation, or standing frozen at a wound until the run it belongs
+/// to has been killed.
 const REFUSED: u8 = 121;
 
 /// A log line is one write on a handle opened for append. niwa
@@ -100,6 +102,17 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
             ));
         }
     };
+    // The wound comes before everything the call would otherwise do:
+    // before the ledger line, before any effect, before the answer.
+    // A frozen call leaves no trace of itself at all, so the machine
+    // and the ledger both hold exactly the calls the wound allowed.
+    let hand = by_hand();
+    if !hand
+        && let Some(allowed) = wound(control)?
+        && claim(control)? > allowed
+    {
+        return freeze(control);
+    }
     let uid = uid(control).ok_or("the machine's own user id could not be read")?;
     let facts = facts(held, bound, uid);
     let step = step(control);
@@ -120,7 +133,7 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
             Some(&entry.name),
             behavior.map(Behavior::spelled),
             step,
-            by_hand(),
+            hand,
         ),
     );
 
@@ -131,6 +144,71 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
         None => {}
     }
     answer(held, entry, bound, &facts)
+}
+
+/// How many calls this run may complete, when the runner armed a
+/// wound for it.
+fn wound(control: &Path) -> Result<Option<u32>, String> {
+    let Ok(held) = std::fs::read_to_string(control.join(KILL)) else {
+        return Ok(None);
+    };
+    held.trim()
+        .parse()
+        .map(Some)
+        .map_err(|_| format!("the wound at {KILL} names no number of calls"))
+}
+
+/// Far past the calls any wounded run makes, and short of a run
+/// looping through the machine forever.
+const CALL_CAP: u32 = 1024;
+
+/// The number this call takes in its run's own sequence.
+///
+/// One file per call, created exclusively, so two shims running at
+/// once never take one number and the lowest free number is always
+/// the next one.
+fn claim(control: &Path) -> Result<u32, String> {
+    let taken = control.join(TAKEN);
+    std::fs::create_dir_all(&taken)
+        .map_err(|error| format!("{} could not be made: {error}", taken.display()))?;
+    for number in 1..=CALL_CAP {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(taken.join(number.to_string()))
+        {
+            Ok(_) => return Ok(number),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("the call took no number: {error}")),
+        }
+    }
+    Err(format!("this run has made more than {CALL_CAP} calls"))
+}
+
+/// How often a frozen call asks whether it has been let go. Five
+/// milliseconds is far under what a person notices, and the wait
+/// itself is what makes the wound exact: nothing niwa does can pass
+/// this call while it stands here.
+const RENDEZVOUS: Duration = Duration::from_millis(5);
+
+/// Stand still until the runner has killed the run this call belongs
+/// to, then answer nothing.
+///
+/// The waiting is bounded for the same reason a hang is: a shim the
+/// runner forgot must not outlive the drills. `HANG` is longer than
+/// any deadline a drill machine allows.
+fn freeze(control: &Path) -> Result<ExitCode, String> {
+    std::fs::write(control.join(WOUND_READY), "")
+        .map_err(|error| format!("the wound was not reported: {error}"))?;
+    let released = control.join(WOUND_RELEASED);
+    let until = std::time::Instant::now() + HANG;
+    while std::time::Instant::now() < until {
+        if released.exists() {
+            return Ok(ExitCode::from(REFUSED));
+        }
+        std::thread::sleep(RENDEZVOUS);
+    }
+    Err("the runner never let this frozen call go".to_string())
 }
 
 /// The machine's control directory: named outright, or the `drill`
@@ -842,6 +920,27 @@ mod tests {
         let facts = facts(&tool, &Bindings::new(), 501);
         assert_eq!(facts["outdated"], "neovim\nripgrep\n");
         assert_eq!(facts["nothing"], "");
+    }
+
+    /// Every call takes a number of its own, and the next call takes
+    /// the next number. niwa prefetches in parallel, so two shims can
+    /// be claiming at the same moment and neither may take the
+    /// other's place in the run.
+    #[test]
+    fn each_call_takes_a_number_of_its_own() {
+        let control = tempfile::tempdir().unwrap();
+        assert_eq!(claim(control.path()).unwrap(), 1);
+        assert_eq!(claim(control.path()).unwrap(), 2);
+        assert_eq!(claim(control.path()).unwrap(), 3);
+    }
+
+    /// A machine with no wound armed counts nothing.
+    #[test]
+    fn a_machine_with_no_wound_allows_every_call() {
+        let control = tempfile::tempdir().unwrap();
+        assert_eq!(wound(control.path()).unwrap(), None);
+        std::fs::write(control.path().join(KILL), "8\n").unwrap();
+        assert_eq!(wound(control.path()).unwrap(), Some(8));
     }
 
     #[test]

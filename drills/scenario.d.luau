@@ -12,6 +12,10 @@ export type Step = { kind: string }
 -- One turn of a pty conversation: wait for text, or answer it.
 export type Turn = { kind: string }
 
+-- Where a run is killed: after the nth call it makes to a tool the
+-- machine inventories.
+export type Call = { kind: string }
+
 -- `exit` defaults to 0. `deadline` is a duration, for example "30s".
 -- `snapshot` names a file under drills/snapshots. `tty` drives the
 -- conversation on a real pseudo-terminal, and `tty = false` runs on
@@ -22,7 +26,9 @@ export type Turn = { kind: string }
 -- fresh temporary directory no scenario can spell. `stdin` is what the
 -- run reads on its own input, for a verb that takes a secret there
 -- rather than in an argument; a run reads that or a terminal, never
--- both.
+-- both. `kill` freezes the run's next call and kills the run there;
+-- it stands alone, because a run that never ended has no exit code,
+-- no whole screen and no turns to take.
 export type RunOptions = {
 	exit: number?,
 	deadline: string?,
@@ -31,6 +37,7 @@ export type RunOptions = {
 	stdin: string?,
 	contains: { string }?,
 	lacks: { string }?,
+	kill: Call?,
 }
 
 -- Assertions about one path. `~` resolves inside the scenario's home,
@@ -128,6 +135,15 @@ declare function stub(world: World): World
 
 -- The steps a behavior covers.
 declare function step(number: number): Window
+
+-- Where in a run's own progress something happens. `at.step(n)` is
+-- after the nth call the run made to a tool the machine inventories,
+-- which is the one place a scenario can name that the machine itself
+-- can see. niwa reads the terminal's width and gathers the machine's
+-- facts before it reaches any resource, and those are calls too.
+declare at: {
+	step: (number: number) -> Call,
+}
 
 -- The ways a tool can be wrong. `slow` takes the time it wastes, for
 -- example "1600ms"; the rest are told by their names.

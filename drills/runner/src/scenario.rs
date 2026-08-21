@@ -115,6 +115,9 @@ pub struct RunOptions {
     pub exit: i32,
     pub deadline: Duration,
     pub snapshot: Option<String>,
+    /// The call this run is killed after. Nothing here is measured
+    /// against a run that carries one: it never exits on its own.
+    pub kill: Option<u32>,
     pub screen: Screen,
     /// What the run reads on its own input. A verb that seals a secret
     /// takes the value there, because an argument would put it in the
@@ -263,6 +266,22 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
     words.set("behavior", behavior_word(lua)?)?;
+
+    // `at.step(n)` counts the run's own progress, not the scenario's.
+    // A wound lands after the nth call the run makes, which is why it
+    // is a word of its own and not the `step(n)` a world binding
+    // takes.
+    let at = lua.create_table()?;
+    at.set(
+        "step",
+        lua.create_function(|lua, number: u32| {
+            let held = lua.create_table()?;
+            held.set("kind", "call")?;
+            held.set("number", number)?;
+            Ok(held)
+        })?,
+    )?;
+    words.set("at", at)?;
 
     // `on_install` and `on_any` carry the verb inside the word, so a
     // scenario names it once. Every other unknown word is refused
@@ -862,6 +881,7 @@ fn run_of(step: &Table, id: &str) -> Result<Step, String> {
             exit: 0,
             deadline: DEFAULT_DEADLINE,
             snapshot: None,
+            kill: None,
             screen: Screen::Terminal(Vec::new()),
             stdin: None,
             contains: Vec::new(),
@@ -896,6 +916,22 @@ fn command_of(command: &str, id: &str) -> Result<Vec<String>, String> {
 }
 
 fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
+    // A killed run never exits on its own, so nothing that measures
+    // an ending measures it: not the exit code, not the screen, not
+    // the turns it would have taken. `kill` stands alone.
+    if let Some(kill) = kill_of(options, id)? {
+        only(options, &["kill"], "a run the scenario kills", id)?;
+        return Ok(RunOptions {
+            exit: 0,
+            deadline: DEFAULT_DEADLINE,
+            snapshot: None,
+            kill: Some(kill),
+            screen: Screen::Terminal(Vec::new()),
+            stdin: None,
+            contains: Vec::new(),
+            lacks: Vec::new(),
+        });
+    }
     only(
         options,
         &[
@@ -943,11 +979,44 @@ fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
         exit,
         deadline,
         snapshot,
+        kill: None,
         screen,
         stdin,
         contains: needles(options, "contains", id)?,
         lacks: needles(options, "lacks", id)?,
     })
+}
+
+/// `kill = at.step(n)`: the run is killed after the nth call it makes
+/// to a tool the machine inventories.
+///
+/// Zero is refused. A run killed before it asked the machine for
+/// anything is a run that did nothing, and every verb has a way to do
+/// nothing already.
+fn kill_of(options: &Table, id: &str) -> Result<Option<u32>, String> {
+    let Some(held) = options
+        .get::<Option<Table>>("kill")
+        .map_err(|error| broke(id, &format!("kill: {error}")))?
+    else {
+        return Ok(None);
+    };
+    let kind = text(&held, "kind", "a wound", id)?;
+    if kind != "call" {
+        return Err(broke(
+            id,
+            &format!("{kind} is no wound; a run is killed at at.step(n)"),
+        ));
+    }
+    let number: u32 = held
+        .get("number")
+        .map_err(|error| broke(id, &format!("kill: {error}")))?;
+    if number == 0 {
+        return Err(broke(
+            id,
+            "kill = at.step(0) is a run that asked the machine for nothing",
+        ));
+    }
+    Ok(Some(number))
 }
 
 /// `tty = { … }` names the turns; `tty = false` says the run has no
@@ -1473,6 +1542,53 @@ mod tests {
         let source = header("\tsteps = { expect.calls():none_since(\"step 1\") },");
         assert!(
             refusal(&source).contains("the query names the step it counts from"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    /// The wound counts the run's own calls, which is why it is
+    /// spelled with a word of its own.
+    #[test]
+    fn a_wound_reads_into_the_call_it_freezes() {
+        let source = header("\tsteps = { run \"niwa apply --yes\" { kill = at.step(8) } },");
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Run { options, .. } = &scenario.steps[0] else {
+            panic!("the step is the run");
+        };
+        assert_eq!(options.kill, Some(8));
+    }
+
+    /// A killed run never ends on its own, so nothing that measures
+    /// an ending stands beside the wound.
+    #[test]
+    fn a_killed_run_is_measured_by_nothing_else() {
+        let source =
+            header("\tsteps = { run \"niwa apply --yes\" { kill = at.step(8), exit = 1 } },");
+        assert!(
+            refusal(&source).contains("unknown key in a run the scenario kills: exit"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn a_run_killed_before_its_first_call_is_refused() {
+        let source = header("\tsteps = { run \"niwa apply --yes\" { kill = at.step(0) } },");
+        assert!(
+            refusal(&source).contains("asked the machine for nothing"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    /// `step(n)` counts the scenario's steps and `at.step(n)` the
+    /// run's calls, so the two windows are not interchangeable.
+    #[test]
+    fn a_wound_takes_the_window_that_counts_calls() {
+        let source = header("\tsteps = { run \"niwa apply --yes\" { kill = step(8) } },");
+        assert!(
+            refusal(&source).contains("step is no wound; a run is killed at at.step(n)"),
             "{}",
             refusal(&source)
         );

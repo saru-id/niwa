@@ -11,7 +11,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 use crate::contract::Contracts;
-use crate::inventory::Behaving;
+use crate::inventory::{Behaving, KILL, TAKEN, WOUND_READY, WOUND_RELEASED};
 
 pub struct Sandbox {
     root: TempDir,
@@ -64,11 +64,33 @@ impl Sandbox {
         })
     }
 
-    /// The step the machine is on. The shim reads this file per
-    /// invocation, so a behavior covers one step and healing is that
-    /// step passing.
-    pub fn at_step(&self, number: usize) -> Result<(), String> {
-        std::fs::write(self.control().join("step"), number.to_string())
+    /// The step the machine is on, and the call the step is killed
+    /// after. The shim reads both per invocation, so a behavior
+    /// covers one step and healing is that step passing.
+    ///
+    /// The wound is cleared before every step, including the one that
+    /// arms it: the numbers a run's calls take are that run's own, so
+    /// a step never counts from where the step before it stopped.
+    pub fn at_step(&self, number: usize, kill: Option<u32>) -> Result<(), String> {
+        let control = self.control();
+        let unwound = |error: std::io::Error| format!("the wound was not cleared: {error}");
+        for path in [WOUND_READY, WOUND_RELEASED, KILL] {
+            match std::fs::remove_file(control.join(path)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(unwound(error)),
+            }
+        }
+        match std::fs::remove_dir_all(control.join(TAKEN)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(unwound(error)),
+        }
+        if let Some(kill) = kill {
+            std::fs::write(control.join(KILL), kill.to_string())
+                .map_err(|error| format!("the wound was not armed: {error}"))?;
+        }
+        std::fs::write(control.join("step"), number.to_string())
             .map_err(|error| format!("the step was not written: {error}"))
     }
 

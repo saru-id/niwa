@@ -9,6 +9,25 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+/// The wound, as four names in a machine's control directory.
+///
+/// `KILL` holds the number of calls the run is allowed to complete.
+/// `TAKEN` holds one file per call the run has made, named by the
+/// number that call took, so two shims running at once never take one
+/// number. `WOUND_READY` is the shim saying it is standing at the
+/// call past the last allowed one with none of its own work done;
+/// `WOUND_RELEASED` is the runner letting it go, once the run it
+/// froze is dead.
+///
+/// The freeze is what makes the wound exact. niwa cannot reach a
+/// further call while a shim of its own is standing still, however
+/// long the runner takes to notice, so the machine a killed run
+/// leaves is the same machine every time.
+pub const KILL: &str = "kill";
+pub const TAKEN: &str = "kill.d";
+pub const WOUND_READY: &str = "wound-ready";
+pub const WOUND_RELEASED: &str = "wound-released";
+
 /// A harvest machine's control file. Its presence is what puts the
 /// shim in record mode: there is no inventory to answer from yet, so
 /// every call is written down and passed on to the real tool.

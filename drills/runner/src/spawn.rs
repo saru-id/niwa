@@ -6,6 +6,7 @@
 //! no prompts, so it runs on plain pipes.
 
 use std::io::Write as _;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -118,6 +119,80 @@ pub fn converse(
             next: None,
         }),
     }
+}
+
+/// Run the command until the machine says one of its calls is frozen,
+/// then kill it, and hand back what the terminal showed.
+///
+/// The order is the whole point. The frozen call has done none of its
+/// own work and cannot do any while it stands there, so the run is
+/// killed at a place the machine defines rather than a moment a clock
+/// does. Nothing is let go until the run is reaped, so the run cannot
+/// see the call it was frozen on end.
+///
+/// Two endings are failures of the scenario rather than of the run: a
+/// command that finished never reached the call the wound names, and
+/// one still going at its deadline never reached it either.
+pub fn wounded(command: Command, deadline: Duration, control: &Path) -> Result<String, Trouble> {
+    let budget = Instant::now() + deadline;
+    let milliseconds = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
+    let mut session = spawn_with_options(
+        command,
+        Options::new()
+            .timeout_ms(Some(milliseconds))
+            .strip_ansi_escape_codes(true),
+    )
+    .map_err(|error| {
+        Trouble::plain(
+            format!("the terminal did not open: {error}"),
+            "the step runs niwa on a pseudo-terminal".to_string(),
+        )
+    })?;
+    session.process_mut().set_kill_timeout(Some(KILL_GRACE_MS));
+
+    let ready = control.join(crate::inventory::WOUND_READY);
+    while !ready.exists() {
+        if !matches!(session.process().status(), Some(WaitStatus::StillAlive)) {
+            let text = session.exp_eof().unwrap_or_default();
+            return Err(Trouble {
+                happened: "the run finished before the wound".to_string(),
+                expected: "the run makes more calls than the wound allows it".to_string(),
+                seen: Some(as_the_screen_showed(&from_byte_per_char(&text))),
+                next: Some("move the wound to an earlier call".to_string()),
+            });
+        }
+        if Instant::now() > budget {
+            let _ = session.process_mut().kill(Signal::SIGKILL);
+            return Err(Trouble {
+                happened: format!(
+                    "the wound never fired, and the run was killed at its {} second deadline",
+                    deadline.as_secs()
+                ),
+                expected: "a wound a scenario declares freezes one call".to_string(),
+                seen: None,
+                next: Some("move the wound to an earlier call".to_string()),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(STATUS_POLL_MS));
+    }
+
+    let killed = |happened: String| Trouble {
+        happened,
+        expected: "the run is killed while one of its calls stands frozen".to_string(),
+        seen: None,
+        next: None,
+    };
+    // The kill reaps the run before it comes back, which is the order
+    // the wound needs: a run that could still see the call it was
+    // frozen on end is the race this whole mechanism is against.
+    session
+        .process_mut()
+        .kill(Signal::SIGKILL)
+        .map_err(|error| killed(format!("the run did not take the signal: {error}")))?;
+    std::fs::write(control.join(crate::inventory::WOUND_RELEASED), "")
+        .map_err(|error| killed(format!("the frozen call was not let go: {error}")))?;
+    let tail = session.exp_eof().unwrap_or_default();
+    Ok(as_the_screen_showed(&from_byte_per_char(&tail)))
 }
 
 /// Run the command with no terminal at all, and hand back everything
@@ -399,6 +474,88 @@ mod tests {
             .unwrap();
         assert_eq!(transcript.code, 0);
         assert_eq!(transcript.text, "hunter2\n");
+    }
+
+    /// A stand-in for the shim: a child of the run that says it is
+    /// standing at the wound, waits to be let go, and leaves a mark
+    /// once it has been. It ignores the hangup that follows the run's
+    /// death, so what ends it is the release and nothing else.
+    fn frozen(control: &Path) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(format!(
+            "( trap '' HUP; : >{0}/wound-ready; \
+               while [ ! -f {0}/wound-released ]; do sleep 0.02; done; \
+               : >{0}/let-go ) & wait",
+            control.display()
+        ));
+        command
+    }
+
+    /// A path that turns up inside the wait, or does not.
+    fn arrives(path: &Path) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if path.exists() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// The whole mechanism: the run is killed at the place the
+    /// machine named, and the call it was frozen on is let go
+    /// afterwards rather than left standing.
+    ///
+    /// macOS revokes the terminal when the run that owned it dies, so
+    /// the run's own end of the machine closes before the frozen
+    /// child does. The mark is waited for rather than assumed.
+    #[test]
+    fn a_frozen_call_is_let_go_and_the_run_is_killed() {
+        let control = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        wounded(
+            frozen(control.path()),
+            Duration::from_secs(10),
+            control.path(),
+        )
+        .ok()
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the run outlived its wound by {:?}",
+            started.elapsed()
+        );
+        assert!(control.path().join("wound-released").exists());
+        assert!(arrives(&control.path().join("let-go")));
+    }
+
+    /// A run that ended on its own never reached the call the wound
+    /// names, so the scenario proved nothing it meant to.
+    #[test]
+    fn a_run_that_finished_before_the_wound_is_a_failure() {
+        let control = tempfile::tempdir().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg("echo done");
+        let trouble = wounded(command, Duration::from_secs(10), control.path())
+            .err()
+            .unwrap();
+        assert_eq!(trouble.happened, "the run finished before the wound");
+    }
+
+    #[test]
+    fn a_wound_that_never_fired_is_a_failure() {
+        let control = tempfile::tempdir().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg("sleep 30");
+        let trouble = wounded(command, Duration::from_millis(300), control.path())
+            .err()
+            .unwrap();
+        assert!(
+            trouble.happened.contains("the wound never fired"),
+            "{}",
+            trouble.happened
+        );
     }
 
     #[test]

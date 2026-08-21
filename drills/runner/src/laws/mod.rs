@@ -257,8 +257,9 @@ struct Injected {
 ///
 /// The step counter is wound back to zero first, so no `during =
 /// step(n)` binding can match: an injected verb meets a healed world,
-/// never a wounded one. The calls it makes land in the ledger at step
-/// zero, where no scenario's own query can see them.
+/// never a wounded one, and no wound of a killed run is armed against
+/// it. The calls it makes land in the ledger at step zero, where no
+/// scenario's own query can see them.
 ///
 /// `screens` is what each step printed, one entry per step, holding
 /// nothing where the step printed nothing. L4 reads the screens the
@@ -276,7 +277,7 @@ pub fn judge(
         )
     })?;
     sandbox
-        .at_step(0)
+        .at_step(0, None)
         .map_err(|happened| Trouble::plain(happened, "the laws meet a healed world".to_string()))?;
     // A scenario that uninstalled niwa left no binary to ask. The
     // laws that read an injected verb say so, rather than reporting a
@@ -639,13 +640,16 @@ fn between(marks: &[Mark], step: usize) -> Option<Vec<snapshot::Change>> {
 /// `--interactive` and `--only` apply part of the config on purpose,
 /// so what they leave undone is a decision and not a disagreement.
 /// An apply the scenario expected to fail applied whatever it reached
-/// before it stopped.
+/// before it stopped. An apply the scenario killed is the same case
+/// with no exit code to say so: it applied what it reached, and the
+/// run after it has work left to do.
 fn applied(step: &Step) -> bool {
     let Step::Run { command, options } = step else {
         return false;
     };
     command.get(1).is_some_and(|verb| verb == "apply")
         && options.exit == 0
+        && options.kill.is_none()
         && !command
             .iter()
             .any(|word| word == "--interactive" || word == "--only")
@@ -872,6 +876,7 @@ mod tests {
             exit,
             deadline: Duration::from_secs(1),
             snapshot: None,
+            kill: None,
             screen: crate::scenario::Screen::Terminal(Vec::new()),
             stdin: None,
             contains: Vec::new(),
@@ -1039,6 +1044,29 @@ mod tests {
             run(&["niwa", "apply", "--interactive"], 0),
         ];
         assert!(absent(&idempotent(&steps, std::slice::from_ref(&mark))));
+    }
+
+    /// A killed apply applied only what it reached, and it carries no
+    /// exit code to say so. Reading it as a converged machine would
+    /// hold the apply after it to changing nothing, which is the
+    /// opposite of what a re-run after an interruption does.
+    #[test]
+    fn a_killed_apply_is_no_second_apply() {
+        let (_root, mark) = machine(&[]);
+        let killed = Step::Run {
+            command: ["niwa", "apply", "--yes"]
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            options: crate::scenario::RunOptions {
+                kill: Some(8),
+                ..options(0)
+            },
+        };
+        assert!(absent(&idempotent(
+            &[killed, apply(0)],
+            std::slice::from_ref(&mark)
+        )));
     }
 
     /// An apply the scenario expected to fail applied only what it

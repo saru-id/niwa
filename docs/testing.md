@@ -88,6 +88,43 @@ declared to having taken at least one call. A world nothing reached
 is a scenario proving whatever it would have proved anyway, and
 saying so on a green line.
 
+## Killing a run
+
+A scenario can also stop a run in the middle of its work:
+
+```lua
+run "niwa apply --yes" { kill = at.step(8) },
+```
+
+`at.step(n)` is after the nth call the run makes to a tool the machine
+inventories. That is the one place in a run's progress a scenario can
+name and the machine itself can see. It is not the nth resource: the
+resources are niwa's own bookkeeping, and reading them would mean
+watching a clock. niwa reads the terminal's width and gathers the
+machine's facts once per pass before it reaches any resource, and
+those are calls like the rest.
+
+The kill is a rendezvous. The runner arms the machine before the step,
+every call the run makes takes the next number, and the call that
+takes a number past the wound does none of its own work: it says it is
+standing there and waits. niwa cannot reach a further call while one of
+its own children stands still, so the runner takes as long as it likes
+to notice. It kills the run, waits for it to die, and only then lets
+the frozen call go. The ledger holds exactly n calls and the machine
+exactly n calls' worth of effects, on every machine and every time.
+
+A killed run stands alone in its step: no exit code, no snapshot, no
+turns and no needles. A run that never ended has none of those to be
+held to, and what it left on the machine is the whole of what it says.
+Two endings are failures of the scenario: a run that finished never
+reached the call the wound names, and a run still going at its
+deadline never reached it either. That is the same rule a behavior a
+world declares is held to.
+
+The laws read a killed apply as an apply that stopped part-way, which
+is what it is. It is no second apply for L1 and no first apply for a
+pair, because the run after it has work left to do.
+
 The scenarios that wound their machines are `brew-lock-held`,
 `brew-hangs`, `brew-garbage`, `keychain-denied`, `slow-run-progress`
 and `a-slow-install-does-not-kill-the-run`. `partial-apply-failure`
