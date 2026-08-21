@@ -22,9 +22,8 @@
 -- the other way a path arrives here: macOS wakes its background
 -- activities on their own timers, so a window sees some of them and
 -- not others, and a daemon that writes a minute after login can miss
--- every window and still meet a run. The factory-new list is this one
--- minus those seven entries: the daemons are the same, and no window
--- has been taken on that image since.
+-- every window and still meet a run. All seven are in the
+-- factory-new list too, and the reason is at the top of that file.
 --
 -- The rest of what drills/churn/factory-new.luau says applies here
 -- word for word: this is not the carve list, a path that moved and is

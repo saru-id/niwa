@@ -17,6 +17,15 @@
 -- unseeded one read five hundred and fifty-nine paths, the next read
 -- six, and the third read none.
 --
+-- Seven entries were added afterwards, all of them daemons that woke
+-- during a scenario rather than during a window: the Tips cache, the
+-- location access store and its domain, Find My's cloud record, the
+-- Focus daemon's heartbeat, the knowledge agent's domain and the
+-- notification daemon's. Six of them were read on the lived-in image,
+-- which is this image with software added, so the operating system
+-- underneath is the same one and the daemons are the same daemons.
+-- The seventh, the knowledge agent's, was read here.
+--
 -- This is not the carve list. `drills/runner/src/laws/carve.rs` names
 -- what niwa is allowed to leave behind and cites a claims matrix row
 -- for each; this names what the operating system writes on its own
@@ -65,6 +74,7 @@ return churn {
 	moves { path = "~/Library/Caches/com.apple.parsecd/", why = "the Siri search daemon keeps the cohorts it was assigned" },
 	moves { path = "~/Library/Caches/com.apple.passd/", why = "the Wallet daemon keeps what it fetched" },
 	moves { path = "~/Library/Caches/com.apple.proactive.eventtracker/", why = "the proactive event tracker rolls its own log stores" },
+	moves { path = "~/Library/Caches/com.apple.tipsd/", why = "the Tips daemon keeps a URL cache, SQLite in write-ahead mode" },
 	moves { path = "~/Library/HTTPStorages/", why = "the cookie and cache store an agent's URL session keeps" },
 
 	-- The logs, one daemon at a time, for the reason the caches are:
@@ -84,8 +94,11 @@ return churn {
 	moves { path = "~/Library/Application Support/com.apple.ProtectedCloudStorage/", why = "the protected cloud storage daemon keeps the key records it syncs" },
 	moves { path = "~/Library/Application Support/com.apple.TCC/", why = "the privacy database records what each app was asked for" },
 	moves { path = "~/Library/Application Support/com.apple.spotlight/", why = "Spotlight's list of the applications it indexes" },
+	moves { path = "~/Library/Application Support/locationaccessstored/", why = "the location access daemon builds its store of which app asked for a location" },
 	moves { path = "~/Library/Assistant/", why = "the Siri vocabulary donor writes its log per wake" },
 	moves { path = "~/Library/Biome/", why = "biomesyncd streams the system's own events to disk" },
+	moves { path = "~/Library/com.apple.icloud.searchpartyd/", why = "the Find My agent keeps its cloud storage record, SQLite in write-ahead mode" },
+	moves { path = "~/Library/DoNotDisturb/", why = "the Focus daemon writes a heartbeat of its own about a minute after each login" },
 	moves { path = "~/Library/DuetExpertCenter/", why = "CoreDuet scores what a person is likely to do next" },
 	moves { path = "~/Library/homeenergyd/", why = "the home energy daemon's local cache" },
 	moves { path = "~/Library/HomeKit/", why = "the HomeKit vendor metadata the daemon refreshes" },
@@ -144,9 +157,12 @@ return churn {
 	moves { path = "~/Library/Preferences/com.apple.icloud.searchpartyuseragent.plist", why = "the Find My agent records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.iCloudNotificationAgent.plist", why = "the iCloud notification agent records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.imagent.plist", why = "the Messages agent records its own state" },
+	moves { path = "~/Library/Preferences/com.apple.knowledge-agent.plist", why = "the CoreDuet knowledge agent records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.Maps.mapssyncd.plist", why = "the Maps sync daemon records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.mediaanalysisd.plist", why = "the media analysis daemon records what it analysed" },
 	moves { path = "~/Library/Preferences/com.apple.networkserviceproxy.plist", why = "the network service proxy records its own state" },
+	moves { path = "~/Library/Preferences/com.apple.locationaccessstored.plist", why = "the location access daemon records its own last run" },
+	moves { path = "~/Library/Preferences/com.apple.ncprefs.plist", why = "the notification daemon rewrites the per-application notification settings it holds" },
 	moves { path = "~/Library/Preferences/com.apple.passd.plist", why = "the Wallet daemon records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.protectedcloudstorage.protectedcloudkeysyncing.plist", why = "the cloud key syncing daemon records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.Safari.PasswordBreachAgent.plist", why = "the breach agent records when it last checked" },
