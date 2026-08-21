@@ -23,6 +23,31 @@ pub struct Declaration {
     /// a declaration is a doctor failure until `niwa update` has
     /// pinned it, so a case that draws one updates first.
     pub pins: bool,
+    /// Does making this true reach a tool the machine inventories
+    /// while the resources are being applied?
+    ///
+    /// A preference write does not: niwa writes the plist itself and
+    /// reaches `killall` only on the way out, after every resource has
+    /// landed. A case is killed mid-apply only if one of the things it
+    /// declares makes a call there is still work behind.
+    pub tooled: bool,
+    /// How many calls niwa makes reading for this declaration before
+    /// any resource is applied.
+    ///
+    /// niwa asks npm once where the global tree is and then reads that
+    /// tree, and the answer is memoised for the whole run, so the
+    /// question falls in the planning pass and moves every call after
+    /// it along by one. Every other kind here is read from the
+    /// filesystem: a receipt, a plist, an install directory.
+    pub reads: u32,
+    /// One command that breaks this declaration on a machine where it
+    /// had converged, or nothing when the kinds this world answers for
+    /// give no honest way to.
+    ///
+    /// It is the scenario's own hand, so a tool it reaches is marked
+    /// in the ledger as the scenario's and never counted as a call
+    /// niwa made.
+    pub drift: Option<&'static str>,
 }
 
 /// Where Homebrew keeps its formulae and its casks on this machine.
@@ -41,6 +66,9 @@ pub const POOL: [Declaration; 11] = [
         body: "niwa.file(\"~/.drill-file\", { content = \"a line the case wrote\\n\" })",
         rooms: &[],
         pins: false,
+        tooled: false,
+        reads: 0,
+        drift: Some("printf 'drifted by hand\\n' >$HOME/.drill-file"),
     },
     Declaration {
         shape: "file.rendered",
@@ -50,6 +78,9 @@ pub const POOL: [Declaration; 11] = [
                })",
         rooms: &[],
         pins: false,
+        tooled: false,
+        reads: 0,
+        drift: Some("rm -f $HOME/.drill-rendered"),
     },
     // A link points into the config repo, so the machine has the
     // directory it points at before the link is made.
@@ -58,30 +89,45 @@ pub const POOL: [Declaration; 11] = [
         body: "niwa.link(\"~/.drill-link\", { to = \"@self/drill-linked\" })",
         rooms: &["$HOME/.config/niwa/drill-linked"],
         pins: false,
+        tooled: false,
+        reads: 0,
+        drift: Some("rm -f $HOME/.drill-link"),
     },
     Declaration {
         shape: "defaults",
         body: "niwa.defaults(\"dev.drill.settings\", { keep = true, size = 12 })",
         rooms: &["$HOME/Library/Preferences"],
         pins: false,
+        tooled: false,
+        reads: 0,
+        drift: Some("rm -f $HOME/Library/Preferences/dev.drill.settings.plist"),
     },
     Declaration {
         shape: "brew.formula.hello",
         body: "niwa.brew.formula \"hello\"",
         rooms: &[CELLAR],
         pins: false,
+        tooled: true,
+        reads: 0,
+        drift: Some("brew uninstall hello"),
     },
     Declaration {
         shape: "brew.formula.tree",
         body: "niwa.brew.formula \"tree\"",
         rooms: &[CELLAR],
         pins: false,
+        tooled: true,
+        reads: 0,
+        drift: Some("brew uninstall tree"),
     },
     Declaration {
         shape: "brew.cask",
         body: "niwa.brew.cask \"font-jetbrains-mono\"",
         rooms: &[CASKROOM],
         pins: false,
+        tooled: true,
+        reads: 0,
+        drift: Some("rm -rf \"$HOMEBREW_PREFIX/Caskroom/font-jetbrains-mono\""),
     },
     // Declaring the service declares the formula behind it, so the
     // machine needs both of Homebrew's rooms and launchd's own.
@@ -90,18 +136,27 @@ pub const POOL: [Declaration; 11] = [
         body: "niwa.brew.service \"redis\"",
         rooms: &[CELLAR, AGENTS],
         pins: false,
+        tooled: true,
+        reads: 0,
+        drift: Some("rm -f $HOME/Library/LaunchAgents/homebrew.mxcl.redis.plist"),
     },
     Declaration {
         shape: "npm.global",
         body: "niwa.npm.global \"json\"",
         rooms: &["$HOME/.npm-global/lib/node_modules"],
         pins: false,
+        tooled: true,
+        reads: 1,
+        drift: Some("rm -rf $HOME/.npm-global/lib/node_modules/json"),
     },
     Declaration {
         shape: "mise.tool",
         body: "niwa.mise.tool { jq = \"latest\" }",
         rooms: &["$HOME/.local/share/mise/installs"],
         pins: true,
+        tooled: true,
+        reads: 0,
+        drift: Some("rm -rf $HOME/.local/share/mise/installs/jq"),
     },
     Declaration {
         shape: "service",
@@ -112,6 +167,9 @@ pub const POOL: [Declaration; 11] = [
                }",
         rooms: &[AGENTS],
         pins: false,
+        tooled: true,
+        reads: 0,
+        drift: Some("rm -f $HOME/Library/LaunchAgents/dev.drill.agent.plist"),
     },
 ];
 

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::pool::{Declaration, POOL};
 use super::rng::Rng;
 
-/// One verb a case runs, in the order it runs them.
+/// One step a case takes, in the order it takes them.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
     /// What a toolchain spec resolves to today is the lockfile's, and
@@ -13,8 +13,33 @@ pub enum Verb {
     /// draws one pins it before it applies anything.
     Update,
     Apply,
+    /// An apply killed after this many of its own calls.
+    Killed(u32),
     Undo,
+    /// A plan, and the exit it is held to: 0 on a machine that
+    /// matches the config, 2 where work is pending.
+    Plan(i32),
+    /// A check. It reads the config rather than the machine, so it
+    /// exits 0 whether or not anything has drifted underneath it.
+    Check,
+    /// The scenario's own hand, breaking one declaration that had
+    /// converged.
+    Drift(&'static str),
 }
+
+/// What an apply asks its machine before it applies anything.
+///
+/// One read of the terminal's width, then the machine's own facts
+/// once per pass: three in the pass that plans and three in the pass
+/// that executes. A declaration niwa reads a tool for adds its own
+/// question to the planning pass, which is what `reads` counts. The
+/// call after all of them is the first one a declaration makes, so a
+/// wound placed here freezes the apply inside its work rather than
+/// beside it.
+///
+/// A niwa that asked its machine something else on the way in would
+/// move the wound, and a batch is what would say so.
+const PREAMBLE: u32 = 7;
 
 impl Verb {
     /// The word the file name and the shape line use.
@@ -22,31 +47,59 @@ impl Verb {
         match self {
             Self::Update => "update",
             Self::Apply => "apply",
+            Self::Killed(_) => "killed",
             Self::Undo => "undo",
-        }
-    }
-
-    /// The command the scenario runs.
-    pub const fn command(self) -> &'static str {
-        match self {
-            Self::Update => "niwa update",
-            Self::Apply => "niwa apply --yes",
-            Self::Undo => "niwa undo --yes",
+            Self::Plan(_) => "plan",
+            Self::Check => "check",
+            Self::Drift(_) => "drift",
         }
     }
 }
 
-/// The verb sequences a case may run.
+/// The verb sequences this case may run, given what it declares.
 ///
 /// Every one of them ends on a machine the laws can read, and every
-/// one is a shape a person runs: converge, converge again, take it
-/// back, put it back.
-const SEQUENCES: [&[Verb]; 4] = [
-    &[Verb::Apply],
-    &[Verb::Apply, Verb::Apply],
-    &[Verb::Apply, Verb::Undo],
-    &[Verb::Apply, Verb::Undo, Verb::Apply],
-];
+/// one is a shape a person runs: converge, converge again, look
+/// before converging, break something and converge again, take it
+/// back, put it back, be interrupted and carry on.
+///
+/// A plan or a check stands only where its own exit is known: right
+/// after an apply that converged, or right after a hand that drifted
+/// the machine. Anywhere else the exit would be a guess, and a
+/// generated case has nobody to correct it.
+fn sequences(drawn: &[&'static Declaration], drift: Option<&'static str>) -> Vec<Vec<Verb>> {
+    let mut held = vec![
+        vec![Verb::Apply],
+        vec![Verb::Apply, Verb::Apply],
+        vec![Verb::Plan(2), Verb::Apply],
+        vec![Verb::Apply, Verb::Plan(0), Verb::Apply],
+        vec![Verb::Apply, Verb::Check, Verb::Apply],
+        vec![Verb::Apply, Verb::Undo],
+        vec![Verb::Apply, Verb::Undo, Verb::Apply],
+    ];
+    if let Some(drift) = drift {
+        held.push(vec![
+            Verb::Apply,
+            Verb::Drift(drift),
+            Verb::Plan(2),
+            Verb::Apply,
+        ]);
+        held.push(vec![
+            Verb::Apply,
+            Verb::Drift(drift),
+            Verb::Check,
+            Verb::Apply,
+        ]);
+    }
+    // A case killed mid-apply needs work behind the call it is frozen
+    // at, and only a declaration that reaches a tool while the
+    // resources land puts work there.
+    if drawn.iter().any(|held| held.tooled) {
+        let reads: u32 = drawn.iter().map(|held| held.reads).sum();
+        held.push(vec![Verb::Killed(PREAMBLE + reads), Verb::Apply]);
+    }
+    held
+}
 
 /// How many declarations a case draws. Fewer than two is a config
 /// with nothing to order; more than six is a case whose failure takes
@@ -91,7 +144,17 @@ pub fn draw(seed: &str, version: u32, index: usize) -> Case {
     rng.shuffle(&mut order);
     let declarations: Vec<&'static Declaration> =
         order.iter().take(drawn).map(|at| &POOL[*at]).collect();
-    let mut verbs = SEQUENCES[rng.below(SEQUENCES.len())].to_vec();
+    // Which declaration a drifting case breaks is drawn before the
+    // sequence, because it is what says whether a drifting sequence
+    // is on offer at all.
+    let drifts: Vec<&'static str> = declarations.iter().filter_map(|held| held.drift).collect();
+    let drift = if drifts.is_empty() {
+        None
+    } else {
+        Some(drifts[rng.below(drifts.len())])
+    };
+    let sequences = sequences(&declarations, drift);
+    let mut verbs = sequences[rng.below(sequences.len())].clone();
     if declarations.iter().any(|held| held.pins) {
         verbs.insert(0, Verb::Update);
     }
@@ -164,6 +227,76 @@ mod tests {
     fn every_case_applies() {
         for index in 0..256 {
             assert!(draw("niwa", 1, index).verbs.contains(&Verb::Apply));
+        }
+    }
+
+    /// A killed apply is frozen at the first call a declaration
+    /// makes, so a case that has none would be frozen on the way out
+    /// of a run whose work was already done.
+    #[test]
+    fn a_killed_case_declares_something_that_makes_a_call() {
+        let mut killed = 0;
+        for index in 0..256 {
+            let case = draw("niwa", 1, index);
+            if !case
+                .verbs
+                .iter()
+                .any(|verb| matches!(verb, Verb::Killed(_)))
+            {
+                continue;
+            }
+            killed += 1;
+            assert!(case.declarations.iter().any(|held| held.tooled));
+        }
+        assert!(killed > 0, "no case in 256 was killed");
+    }
+
+    /// The hand that drifts a machine breaks one of the things that
+    /// case declared. Anything else would leave the case proving that
+    /// niwa restored something it never owned.
+    #[test]
+    fn a_drifting_case_breaks_something_it_declared() {
+        let mut drifted = 0;
+        for index in 0..256 {
+            let case = draw("niwa", 1, index);
+            for verb in &case.verbs {
+                let Verb::Drift(command) = verb else {
+                    continue;
+                };
+                drifted += 1;
+                assert!(
+                    case.declarations
+                        .iter()
+                        .any(|held| held.drift == Some(*command))
+                );
+            }
+        }
+        assert!(drifted > 0, "no case in 256 drifted");
+    }
+
+    /// A plan or a check stands only where its own exit is known: on
+    /// a machine nothing has applied to yet, right after an apply that
+    /// converged, or right after the hand that drifted it. Anywhere
+    /// else the exit would be a guess, and a generated case has nobody
+    /// to correct it.
+    #[test]
+    fn a_plan_stands_where_its_own_exit_is_known() {
+        for index in 0..256 {
+            let case = draw("niwa", 1, index);
+            for (at, verb) in case.verbs.iter().enumerate() {
+                let before = at.checked_sub(1).and_then(|back| case.verbs.get(back));
+                match verb {
+                    // Nothing has applied yet, so the whole config is
+                    // pending.
+                    Verb::Plan(2) if matches!(before, None | Some(Verb::Update)) => {}
+                    Verb::Plan(2) => assert!(matches!(before, Some(Verb::Drift(_)))),
+                    Verb::Plan(0) => assert!(matches!(before, Some(Verb::Apply))),
+                    Verb::Check => {
+                        assert!(matches!(before, Some(Verb::Apply | Verb::Drift(_))));
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 }

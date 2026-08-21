@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use super::case::Case;
+use super::case::{Case, Verb};
 
 /// How deep the config sits inside the emitted file: the steps list
 /// is two tabs in, and the long string's contents one more.
@@ -58,11 +58,25 @@ pub fn render(case: &Case, seed: &str, version: u32, count: usize) -> String {
     }
     let _ = writeln!(file);
     for verb in &case.verbs {
-        let _ = writeln!(file, "\t\trun \"{}\",", verb.command());
+        let _ = writeln!(file, "\t\t{},", step(*verb));
     }
     let _ = writeln!(file, "\t}},");
     let _ = writeln!(file, "}}");
     file
+}
+
+/// One verb, as the step a scenario file spells.
+fn step(verb: Verb) -> String {
+    match verb {
+        Verb::Update => "run \"niwa update\"".to_string(),
+        Verb::Apply => "run \"niwa apply --yes\"".to_string(),
+        Verb::Killed(call) => format!("run \"niwa apply --yes\" {{ kill = at.step({call}) }}"),
+        Verb::Undo => "run \"niwa undo --yes\"".to_string(),
+        Verb::Plan(0) => "run \"niwa plan\"".to_string(),
+        Verb::Plan(exit) => format!("run \"niwa plan\" {{ exit = {exit} }}"),
+        Verb::Check => "run \"niwa check\"".to_string(),
+        Verb::Drift(command) => format!("sh [[{command}]]"),
+    }
 }
 
 #[cfg(test)]
