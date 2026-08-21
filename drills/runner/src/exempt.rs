@@ -37,7 +37,11 @@ pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Opti
     let tools: Vec<&str> = tools.collect();
     steps.iter().find_map(|step| match step {
         Step::Config(source) => refused(source, &tools),
-        Step::Run { .. } | Step::Sh(_) | Step::File { .. } | Step::Calls { .. } => None,
+        Step::Run { .. }
+        | Step::Sh(_)
+        | Step::File { .. }
+        | Step::Text { .. }
+        | Step::Calls { .. } => None,
     })
 }
 

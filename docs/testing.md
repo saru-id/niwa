@@ -196,6 +196,22 @@ shims against a planted machine, holds them at a gate it opens once
 all of them are running, and holds the ledger to sixteen whole lines,
 so a query never answers from a file a race tore.
 
+## What a scenario asserts
+
+`expect.file(path)` answers four questions: `exists`, `absent`,
+`contains(text)` and `lacks(text)`. The last two read the file's own
+bytes, so a scenario can hold a preference file to the value it was
+drifted to, or a journal to the name it recorded.
+
+A run step asks the same two of its screen. `contains` and `lacks`
+are for a screen no snapshot can hold: two hundred progress lines,
+each carrying a clock. A screen a person reads gets a snapshot
+instead.
+
+`tty = false` runs the verb on plain pipes, so niwa takes the path it
+takes in CI. Everything else runs on a real pseudo-terminal, which is
+what a person has.
+
 ## The scenario's own hand
 
 `sh "command"` is a step like any other. The scenario runs one command

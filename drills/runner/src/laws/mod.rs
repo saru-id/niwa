@@ -636,7 +636,11 @@ fn applied(step: &Step) -> bool {
                     .iter()
                     .any(|word| word == "--interactive" || word == "--only")
         }
-        Step::Config(_) | Step::Sh(_) | Step::File { .. } | Step::Calls { .. } => false,
+        Step::Config(_)
+        | Step::Sh(_)
+        | Step::File { .. }
+        | Step::Text { .. }
+        | Step::Calls { .. } => false,
     }
 }
 
@@ -668,7 +672,7 @@ fn purged(steps: &[Step], step: usize) -> bool {
 /// machine.
 fn inert(step: &Step) -> bool {
     match step {
-        Step::File { .. } | Step::Calls { .. } => true,
+        Step::File { .. } | Step::Text { .. } | Step::Calls { .. } => true,
         Step::Run { command, .. } => {
             matches!(command.get(1).map(String::as_str), Some("plan" | "check"))
         }
@@ -710,7 +714,11 @@ fn pairs(
 fn exit_of(steps: &[Step], step: usize) -> Option<i32> {
     match steps.get(step - 1)? {
         Step::Run { options, .. } => Some(options.exit),
-        Step::Config(_) | Step::Sh(_) | Step::File { .. } | Step::Calls { .. } => None,
+        Step::Config(_)
+        | Step::Sh(_)
+        | Step::File { .. }
+        | Step::Text { .. }
+        | Step::Calls { .. } => None,
     }
 }
 
@@ -853,7 +861,9 @@ mod tests {
             exit,
             deadline: Duration::from_secs(1),
             snapshot: None,
-            tty: Vec::new(),
+            screen: crate::scenario::Screen::Terminal(Vec::new()),
+            contains: Vec::new(),
+            lacks: Vec::new(),
         }
     }
 

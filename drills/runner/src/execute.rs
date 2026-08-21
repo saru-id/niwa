@@ -9,7 +9,7 @@ use crate::laws::snapshot::{self, Mark};
 use crate::laws::{Cited, Judgment, Law};
 use crate::report::{Failure, Trouble};
 use crate::sandbox::Sandbox;
-use crate::scenario::{RunOptions, Scenario, Step};
+use crate::scenario::{RunOptions, Scenario, Screen, Step};
 use crate::spawn;
 
 /// Run every step in order, on a machine of this scenario's own. A
@@ -37,27 +37,10 @@ pub fn scenario(
         }
         .render()
     };
-    // A query that can never match asserts nothing, and nothing about
-    // the run would show it. It is refused before a machine is built.
-    if let Some(refusal) = unmatchable(&scenario.steps, contracts) {
+    if let Some((doing, trouble)) = unrunnable(scenario, contracts) {
         return Err(Failure {
             id: scenario.id.clone(),
-            doing: "reading the calls this scenario queries".to_string(),
-            trouble: Trouble::plain(
-                refusal,
-                "every pattern starts with a tool named in drills/contracts".to_string(),
-            ),
-            source: source.to_path_buf(),
-            machine: None,
-        }
-        .render());
-    }
-    // What a config hands to the shell decides whether the ledger can
-    // be read at all, so it is judged before the machine exists.
-    if let Some(trouble) = crate::exempt::unsound(&scenario.steps, contracts.inventoried()) {
-        return Err(Failure {
-            id: scenario.id.clone(),
-            doing: "reading the commands this scenario's config runs".to_string(),
+            doing,
             trouble,
             source: source.to_path_buf(),
             machine: None,
@@ -66,7 +49,8 @@ pub fn scenario(
     }
     let behaviors = contracts.behaviors(&scenario.world).map_err(unbuilt)?;
     let declared = behaviors.clone();
-    let sandbox = Sandbox::new(&scenario.id, contracts, behaviors, niwa).map_err(unbuilt)?;
+    let sandbox =
+        Sandbox::new(&scenario.id, contracts, behaviors, niwa, &scenario.knobs).map_err(unbuilt)?;
     // One mark per step, and one before the first. Every law is a
     // diff between two of them, and `marks[n]` is the machine as step
     // n left it.
@@ -128,13 +112,60 @@ pub fn scenario(
     lawful(scenario, source, sandbox, &marks, &screens)
 }
 
+/// What stops this scenario before its machine is built, and what the
+/// runner was doing when it found out.
+///
+/// All three are read from the file alone. A scenario that cannot
+/// prove what it says must not build a machine and run on it: the
+/// green line would be the same either way.
+fn unrunnable(scenario: &Scenario, contracts: &Contracts) -> Option<(String, Trouble)> {
+    // A query that can never match asserts nothing, and nothing about
+    // the run would show it.
+    if let Some(refusal) = unmatchable(&scenario.steps, contracts) {
+        return Some((
+            "reading the calls this scenario queries".to_string(),
+            Trouble::plain(
+                refusal,
+                "every pattern starts with a tool named in drills/contracts".to_string(),
+            ),
+        ));
+    }
+    // What a config hands to the shell decides whether the ledger can
+    // be read at all.
+    if let Some(trouble) = crate::exempt::unsound(&scenario.steps, contracts.inventoried()) {
+        return Some((
+            "reading the commands this scenario's config runs".to_string(),
+            trouble,
+        ));
+    }
+    // A knob no contract names is a variable niwa never reads, set in
+    // silence.
+    let named: Vec<&str> = contracts.knobs().map(|knob| knob.name.as_str()).collect();
+    let unread = scenario
+        .knobs
+        .iter()
+        .find(|(name, _)| !named.contains(&name.as_str()))?;
+    Some((
+        "reading the knobs this scenario sets".to_string(),
+        Trouble::plain(
+            format!("the scenario sets {}, and no contract names it", unread.0),
+            "every knob is named in drills/contracts/knobs.luau with the niwa code that reads it"
+                .to_string(),
+        ),
+    ))
+}
+
 /// The first query whose pattern names no tool the machines answer
 /// for.
 fn unmatchable(steps: &[Step], contracts: &Contracts) -> Option<String> {
     let tools: Vec<&str> = contracts.names().collect();
     steps.iter().find_map(|step| match step {
         Step::Calls { pattern, check } => crate::calls::unknown(pattern.as_deref(), check, &tools),
-        Step::Config(_) | Step::Run { .. } | Step::Sh(_) | Step::File { .. } => None,
+        Step::Config(_)
+        | Step::Run { .. }
+        | Step::Sh(_)
+        | Step::File { .. }
+        | Step::Text { .. } => None,
     })
 }
 
@@ -339,6 +370,10 @@ fn spoken(step: &Step) -> String {
             "expect.file(\"{path}\"):{}()",
             if *present { "exists" } else { "absent" }
         ),
+        Step::Text { path, needle, held } => format!(
+            "expect.file(\"{path}\"):{}(\"{needle}\")",
+            if *held { "contains" } else { "lacks" }
+        ),
         Step::Calls { pattern, check } => check.spoken(pattern.as_deref()),
     }
 }
@@ -350,6 +385,9 @@ fn perform(step: &Step, sandbox: &Sandbox, id: &str) -> Result<Option<String>, T
         Step::Sh(command) => hand(sandbox, command).map(|()| None),
         Step::Run { command, options } => run(sandbox, command, options, id).map(Some),
         Step::File { path, present } => assert_file(sandbox, path, *present).map(|()| None),
+        Step::Text { path, needle, held } => {
+            assert_text(sandbox, path, needle, *held).map(|()| None)
+        }
         Step::Calls { pattern, check } => {
             crate::calls::assert(&sandbox.control(), pattern.as_deref(), check).map(|()| None)
         }
@@ -395,10 +433,14 @@ fn run(
 ) -> Result<String, Trouble> {
     let mut spawned = sandbox.command();
     spawned.args(&command[1..]);
-    let transcript = spawn::converse(spawned, &options.tty, options.deadline)?;
+    let transcript = match &options.screen {
+        Screen::Terminal(turns) => spawn::converse(spawned, turns, options.deadline)?,
+        Screen::Piped => spawn::piped(spawned, options.deadline)?,
+    };
     if let Some(name) = &options.snapshot {
         compare(id, name, sandbox, &transcript.text)?;
     }
+    showed(&transcript.text, &options.contains, &options.lacks)?;
     if transcript.code == options.exit {
         return Ok(transcript.text);
     }
@@ -408,6 +450,35 @@ fn run(
         seen: Some(transcript.text),
         next: None,
     })
+}
+
+/// What the run's screen must show, and what it must not.
+///
+/// A snapshot holds a whole screen and is the right tool for one a
+/// person reads. These are for a screen no snapshot can hold: two
+/// hundred progress lines, each carrying a clock.
+fn showed(text: &str, contains: &[String], lacks: &[String]) -> Result<(), Trouble> {
+    for needle in contains {
+        if !text.contains(needle.as_str()) {
+            return Err(Trouble {
+                happened: format!("the screen never showed \"{needle}\""),
+                expected: "the scenario expects the run to print it".to_string(),
+                seen: Some(text.to_string()),
+                next: None,
+            });
+        }
+    }
+    for needle in lacks {
+        if text.contains(needle.as_str()) {
+            return Err(Trouble {
+                happened: format!("the screen showed \"{needle}\""),
+                expected: "the scenario expects the run to print nothing of the kind".to_string(),
+                seen: Some(text.to_string()),
+                next: None,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Hold the transcript against the snapshot of the same name.
@@ -475,6 +546,39 @@ fn assert_file(sandbox: &Sandbox, path: &str, present: bool) -> Result<(), Troub
             if present { "there" } else { "gone" }
         ),
     ))
+}
+
+/// Text a file holds, or does not.
+///
+/// A file that cannot be read answers neither way, and says which of
+/// the two it failed at. Bytes that are not UTF-8 are read lossily:
+/// the needle is text, and text is what it is held against.
+fn assert_text(sandbox: &Sandbox, path: &str, needle: &str, held: bool) -> Result<(), Trouble> {
+    let resolved = resolve(sandbox.home(), path)?;
+    let text = std::fs::read(&resolved)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .map_err(|error| {
+            Trouble::plain(
+                format!("{path} could not be read: {error}"),
+                "the scenario asks what that file holds".to_string(),
+            )
+        })?;
+    if text.contains(needle) == held {
+        return Ok(());
+    }
+    Err(Trouble {
+        happened: if held {
+            format!("{path} does not hold it")
+        } else {
+            format!("{path} holds it")
+        },
+        expected: format!(
+            "the scenario expects {path} to {} \"{needle}\"",
+            if held { "hold" } else { "lack" }
+        ),
+        seen: Some(text),
+        next: None,
+    })
 }
 
 /// Only paths inside the scenario's home are assertable. An absolute

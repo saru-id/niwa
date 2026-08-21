@@ -19,8 +19,8 @@ pub struct Sandbox {
     /// The binary this machine's verbs run, standing on the machine
     /// wherever it could be put there.
     niwa: PathBuf,
-    /// The environment the contracts ask every niwa on this machine to
-    /// run under.
+    /// The environment every command on this machine runs under, over
+    /// and above the places it points at.
     knobs: Vec<(String, String)>,
 }
 
@@ -32,6 +32,7 @@ impl Sandbox {
         contracts: &Contracts,
         behaviors: Vec<Behaving>,
         niwa: &Path,
+        knobs: &[(String, String)],
     ) -> Result<Self, String> {
         let root = tempfile::Builder::new()
             .prefix(&format!("drill-{id}-"))
@@ -53,9 +54,12 @@ impl Sandbox {
             root,
             home,
             niwa,
+            // The scenario's own come last, so one that names a knob
+            // every machine sets says what its machine sets it to.
             knobs: contracts
                 .knobs()
                 .filter_map(|knob| Some((knob.name.clone(), knob.value.clone()?)))
+                .chain(knobs.iter().cloned())
                 .collect(),
         })
     }

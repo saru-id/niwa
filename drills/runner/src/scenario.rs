@@ -15,6 +15,9 @@ pub struct Scenario {
     pub id: String,
     /// How this scenario's machine misbehaves, and when.
     pub world: Vec<Binding>,
+    /// The environment variables this scenario's machine sets on top
+    /// of the ones every machine sets, in name order.
+    pub knobs: Vec<(String, String)>,
     pub steps: Vec<Step>,
 }
 
@@ -41,6 +44,12 @@ pub enum Step {
     Sh(String),
     /// A path that must be there, or must not be.
     File { path: String, present: bool },
+    /// Text a file must hold, or must not.
+    Text {
+        path: String,
+        needle: String,
+        held: bool,
+    },
     /// A question about the call ledger as it stands at this step.
     Calls {
         /// Nothing means every call.
@@ -53,7 +62,21 @@ pub struct RunOptions {
     pub exit: i32,
     pub deadline: Duration,
     pub snapshot: Option<String>,
-    pub tty: Vec<Turn>,
+    pub screen: Screen,
+    /// Text the screen must show, and text it must not.
+    pub contains: Vec<String>,
+    pub lacks: Vec<String>,
+}
+
+/// Where a run's output goes.
+pub enum Screen {
+    /// A pseudo-terminal, and the turns the scenario takes on it. A
+    /// person watching a verb has one, so this is what a run gets
+    /// unless it says otherwise.
+    Terminal(Vec<Turn>),
+    /// Plain pipes, for a scenario about what a run with no terminal
+    /// prints.
+    Piped,
 }
 
 /// One turn of a conversation on the terminal.
@@ -250,6 +273,19 @@ fn expect_word(lua: &Lua) -> mlua::Result<Table> {
                 "absent",
                 lua.create_function(|lua, this: Table| file_step(lua, &this, false))?,
             )?;
+            for (word, held) in [("contains", true), ("lacks", false)] {
+                methods.set(
+                    word,
+                    lua.create_function(move |lua, (this, needle): (Table, String)| {
+                        let step = lua.create_table()?;
+                        step.set("kind", "text")?;
+                        step.set("path", this.get::<String>("path")?)?;
+                        step.set("needle", needle)?;
+                        step.set("held", held)?;
+                        Ok(step)
+                    })?,
+                )?;
+            }
             let meta = lua.create_table()?;
             meta.set("__index", methods)?;
             assertion.set_metatable(Some(meta))?;
@@ -330,7 +366,7 @@ fn file_step(lua: &Lua, assertion: &Table, present: bool) -> mlua::Result<Table>
 fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     only(
         header,
-        &["name", "cites", "base", "world", "steps"],
+        &["name", "cites", "base", "knobs", "world", "steps"],
         "the scenario",
         id,
     )?;
@@ -366,8 +402,27 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     Ok(Scenario {
         id: id.to_string(),
         world: world_of(header, steps.len(), id)?,
+        knobs: knobs_of(header, id)?,
         steps,
     })
+}
+
+/// `knobs = { NIWA_SCRIPT_CAP = "800ms" }`. Which names are legal is
+/// `drills/contracts/knobs.luau`'s to say, and the runner asks it
+/// before it builds the machine.
+fn knobs_of(header: &Table, id: &str) -> Result<Vec<(String, String)>, String> {
+    let Some(listed) = header
+        .get::<Option<Table>>("knobs")
+        .map_err(|error| broke(id, &format!("knobs: {error}")))?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut knobs: Vec<(String, String)> = Vec::new();
+    for pair in listed.pairs::<String, String>() {
+        knobs.push(pair.map_err(|error| broke(id, &format!("knobs: {error}")))?);
+    }
+    knobs.sort();
+    Ok(knobs)
 }
 
 /// `world = stub { brew = on_install { behavior.hold_lock(), during =
@@ -511,6 +566,13 @@ fn step_of(step: &Table, id: &str) -> Result<Step, String> {
     match kind.as_str() {
         "config" => Ok(Step::Config(text(step, "source", "a config step", id)?)),
         "sh" => Ok(Step::Sh(text(step, "command", "an sh step", id)?)),
+        "text" => Ok(Step::Text {
+            path: text(step, "path", "a text assertion", id)?,
+            needle: text(step, "needle", "a text assertion", id)?,
+            held: step
+                .get("held")
+                .map_err(|error| broke(id, &format!("a text assertion: {error}")))?,
+        }),
         "file" => Ok(Step::File {
             path: text(step, "path", "a file assertion", id)?,
             present: step
@@ -586,7 +648,9 @@ fn run_of(step: &Table, id: &str) -> Result<Step, String> {
             exit: 0,
             deadline: DEFAULT_DEADLINE,
             snapshot: None,
-            tty: Vec::new(),
+            screen: Screen::Terminal(Vec::new()),
+            contains: Vec::new(),
+            lacks: Vec::new(),
         },
         Err(error) => return Err(broke(id, &format!("a run step: {error}"))),
     };
@@ -619,7 +683,7 @@ fn command_of(command: &str, id: &str) -> Result<Vec<String>, String> {
 fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
     only(
         options,
-        &["exit", "deadline", "snapshot", "tty"],
+        &["exit", "deadline", "snapshot", "tty", "contains", "lacks"],
         "a run step",
         id,
     )?;
@@ -637,22 +701,62 @@ fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
         Some(spelled) => duration_of(&spelled, id)?,
         None => DEFAULT_DEADLINE,
     };
-    let mut tty = Vec::new();
-    if let Some(turns) = options
-        .get::<Option<Table>>("tty")
-        .map_err(|error| broke(id, &format!("tty: {error}")))?
-    {
-        for turn in turns.sequence_values::<Table>() {
-            let turn = turn.map_err(|error| broke(id, &format!("tty: {error}")))?;
-            tty.push(turn_of(&turn, id)?);
-        }
-    }
     Ok(RunOptions {
         exit,
         deadline,
         snapshot,
-        tty,
+        screen: screen_of(options, id)?,
+        contains: needles(options, "contains", id)?,
+        lacks: needles(options, "lacks", id)?,
     })
+}
+
+/// `tty = { … }` names the turns; `tty = false` says the run has no
+/// terminal at all. Saying `tty = true` is refused rather than
+/// honored: it is what every other run does without saying so, and a
+/// word that means nothing is a word a reader has to check.
+fn screen_of(options: &Table, id: &str) -> Result<Screen, String> {
+    match options
+        .get::<Value>("tty")
+        .map_err(|error| broke(id, &format!("tty: {error}")))?
+    {
+        Value::Nil => Ok(Screen::Terminal(Vec::new())),
+        Value::Boolean(false) => Ok(Screen::Piped),
+        Value::Boolean(true) => Err(broke(
+            id,
+            "tty = true is what a run does already; say nothing, or tty = false",
+        )),
+        Value::Table(turns) => {
+            let mut taken = Vec::new();
+            for turn in turns.sequence_values::<Table>() {
+                let turn = turn.map_err(|error| broke(id, &format!("tty: {error}")))?;
+                taken.push(turn_of(&turn, id)?);
+            }
+            Ok(Screen::Terminal(taken))
+        }
+        other => Err(broke(
+            id,
+            &format!(
+                "tty holds {}, and it holds a list of turns or false",
+                other.type_name()
+            ),
+        )),
+    }
+}
+
+/// The text a run's screen must show, or must not.
+fn needles(options: &Table, key: &str, id: &str) -> Result<Vec<String>, String> {
+    let Some(listed) = options
+        .get::<Option<Table>>(key)
+        .map_err(|error| broke(id, &format!("{key}: {error}")))?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut wanted = Vec::new();
+    for needle in listed.sequence_values::<String>() {
+        wanted.push(needle.map_err(|error| broke(id, &format!("{key}: {error}")))?);
+    }
+    Ok(wanted)
 }
 
 fn turn_of(turn: &Table, id: &str) -> Result<Turn, String> {
@@ -735,7 +839,10 @@ mod tests {
         assert_eq!(options.exit, 0);
         assert_eq!(options.deadline, Duration::from_millis(250));
         assert_eq!(options.snapshot.as_deref(), Some("asks"));
-        assert_eq!(options.tty.len(), 2);
+        let Screen::Terminal(turns) = &options.screen else {
+            panic!("the run takes its turns on a terminal");
+        };
+        assert_eq!(turns.len(), 2);
         let Step::File { path, present } = &scenario.steps[3] else {
             panic!("the last step is a file assertion");
         };
@@ -753,6 +860,74 @@ mod tests {
             panic!("the step is the hand");
         };
         assert_eq!(command, "printf x >$HOME/.zshrc");
+    }
+
+    /// What a file holds is asked of the file, in the same two words
+    /// a run asks of its screen.
+    #[test]
+    fn a_text_assertion_reads_into_a_path_and_a_needle() {
+        let source = header(
+            "\tsteps = {\n\
+             \t\texpect.file(\"~/register\"):contains(\"omega\"),\n\
+             \t\texpect.file(\"~/register\"):lacks(\"alpha\"),\n\
+             \t},",
+        );
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Text { path, needle, held } = &scenario.steps[0] else {
+            panic!("the first step asks what the file holds");
+        };
+        assert_eq!(path, "~/register");
+        assert_eq!(needle, "omega");
+        assert!(held);
+        let Step::Text { held, .. } = &scenario.steps[1] else {
+            panic!("the second step asks what the file lacks");
+        };
+        assert!(!held);
+    }
+
+    /// A screen no snapshot can hold is asked for the words that
+    /// matter and held to the ones that must not be there.
+    #[test]
+    fn a_run_with_no_terminal_reads_into_pipes_and_needles() {
+        let source = header(
+            "\tsteps = { run \"niwa apply --yes\" {\n\
+             \t\ttty = false,\n\
+             \t\tcontains = { \" of 200 \" },\n\
+             \t\tlacks = { \"\\27\" },\n\
+             \t} },",
+        );
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Run { options, .. } = &scenario.steps[0] else {
+            panic!("the step is the run");
+        };
+        assert!(matches!(options.screen, Screen::Piped));
+        assert_eq!(options.contains, [" of 200 "]);
+        assert_eq!(options.lacks, ["\u{1b}"]);
+    }
+
+    /// A word that means what silence already means is a word a
+    /// reader has to check.
+    #[test]
+    fn asking_for_the_terminal_every_run_has_is_refused() {
+        let source = header("\tsteps = { run \"niwa check\" { tty = true } },");
+        assert!(
+            refusal(&source).contains("tty = true is what a run does already"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn a_header_knob_reads_into_a_name_and_a_value() {
+        let source = header(
+            "\tknobs = { NIWA_SCRIPT_CAP = \"800ms\" },\n\
+             \tsteps = { run \"niwa check\" },",
+        );
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        assert_eq!(
+            scenario.knobs,
+            [("NIWA_SCRIPT_CAP".to_string(), "800ms".to_string())]
+        );
     }
 
     #[test]

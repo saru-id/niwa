@@ -14,18 +14,27 @@ export type Turn = { kind: string }
 
 -- `exit` defaults to 0. `deadline` is a duration, for example "30s".
 -- `snapshot` names a file under drills/snapshots. `tty` drives the
--- conversation on a real pseudo-terminal.
+-- conversation on a real pseudo-terminal, and `tty = false` runs on
+-- plain pipes instead, for a scenario about what a run with no
+-- terminal prints. `contains` and `lacks` hold the screen to text a
+-- snapshot cannot: two hundred progress lines, each with a clock in
+-- it.
 export type RunOptions = {
 	exit: number?,
 	deadline: string?,
 	snapshot: string?,
-	tty: { Turn }?,
+	tty: ({ Turn } | boolean)?,
+	contains: { string }?,
+	lacks: { string }?,
 }
 
 -- Assertions about one path. `~` resolves inside the scenario's home.
+-- `contains` and `lacks` read the file's own text.
 export type FileAssertion = {
 	exists: (self: FileAssertion) -> Step,
 	absent: (self: FileAssertion) -> Step,
+	contains: (self: FileAssertion, needle: string) -> Step,
+	lacks: (self: FileAssertion, needle: string) -> Step,
 }
 
 -- One question about the ordered call ledger, answered from the
@@ -60,17 +69,24 @@ export type Wound = {
 -- drills/contracts, and each verb against that tool's entries.
 export type World = { [string]: Wound }
 
+-- The environment variables this scenario's machine sets on top of
+-- the ones every machine sets. Each name is checked against
+-- drills/contracts/knobs.luau.
+export type Knobs = { [string]: string }
+
 export type Header = {
 	name: string,
 	cites: { string },
 	base: string,
+	knobs: Knobs?,
 	world: World?,
 	steps: { Step },
 }
 
 -- The header. `name` is the file's stem, `cites` names claims matrix
--- rows, `base` is the machine the scenario starts from, `world` is
--- how that machine misbehaves.
+-- rows, `base` is the machine the scenario starts from, `knobs` are
+-- the clocks this machine shortens, `world` is how that machine
+-- misbehaves.
 declare function scenario(header: Header): Header
 
 -- The machine the scenarios run against. Naming it is what pins the
