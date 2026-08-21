@@ -218,9 +218,11 @@ pinned in place of what it weighs. For the crates in the dependency graph,
 
 ### macos-sequoia-vanilla
 
-- Does: the factory-new base state. A Mac with no developer tools, no
-  package manager and nothing in the home but what the installer put
-  there, which is what the two installer scenarios have to start from.
+- Does: the factory-new base state. A Mac with no package manager and
+  nothing in the home but what the installer put there, which is what
+  the two installer scenarios have to start from. It does carry the
+  Command Line Tools, so the installer's trigger-and-wait for them is
+  the one branch a real-world scenario cannot reach.
 - Why not our own: building a macOS image means driving Apple's own
   installer through a first-boot assistant. The published image is that
   work, done once, by the people who publish the tool that runs it.
