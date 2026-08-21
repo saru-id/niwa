@@ -113,6 +113,7 @@ mod tests {
                 place: root.join(directory).display().to_string(),
                 shown: shown.to_string(),
                 depth: None,
+                apart: Vec::new(),
             })
             .collect();
         match crate::probe::answer(&crate::probe::Request::Mark { roots }) {

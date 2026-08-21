@@ -357,28 +357,37 @@ impl Machine {
     /// readable at a depth: `/opt/homebrew` is a hundred thousand
     /// files, and what a law is about is which formulae and casks
     /// stand in it.
+    ///
+    /// A real machine's places overlap where a stub machine's do not:
+    /// the release bin stands inside the home. The home hands that
+    /// subtree to the bin's own root, so every change under it is one
+    /// key, spelled `[bin]/…`.
     pub fn roots(&self) -> Vec<Root> {
-        let root = |place: &Path, shown: &str, depth: Option<usize>| Root {
+        let root = |place: &Path, shown: &str, depth: Option<usize>, apart: &[&Path]| Root {
             place: spelled(place),
             shown: shown.to_string(),
             depth,
+            apart: apart.iter().copied().map(spelled).collect(),
         };
-        let mut roots = vec![
-            root(self.home(), "~", None),
-            root(&self.places.bin, "[bin]", None),
-        ];
         if self.places.own.is_some() {
-            roots.push(root(&self.places.brew, "[brew]", None));
-            roots.push(root(&self.places.managed, "[managed]", None));
-            return roots;
+            return vec![
+                root(self.home(), "~", None, &[]),
+                root(&self.places.bin, "[bin]", None, &[]),
+                root(&self.places.brew, "[brew]", None, &[]),
+                root(&self.places.managed, "[managed]", None, &[]),
+            ];
         }
-        roots.push(root(&self.places.brew, "[brew]", Some(BREW_DEPTH)));
-        roots.push(root(&self.places.managed, "[managed]", Some(MANAGED_DEPTH)));
+        let mut roots = vec![
+            root(self.home(), "~", None, &[&self.places.bin]),
+            root(&self.places.bin, "[bin]", None, &[]),
+            root(&self.places.brew, "[brew]", Some(BREW_DEPTH), &[]),
+            root(&self.places.managed, "[managed]", Some(MANAGED_DEPTH), &[]),
+        ];
         // Two files a declaration edits, in directories the rest of
         // which is the system's own. A root that walked either
         // directory would read the system changing and call it niwa.
         for named in NAMED {
-            roots.push(root(Path::new(named), named, None));
+            roots.push(root(Path::new(named), named, None, &[]));
         }
         roots
     }
@@ -1147,6 +1156,42 @@ mod tests {
             tools: root.join("bin"),
             niwa: home.join(".local/bin/niwa"),
         }
+    }
+
+    /// The release bin stands inside the home on a real machine, so
+    /// the home hands that subtree over: a file the installer laid
+    /// there is `[bin]/niwa` and nothing else. On a stub machine the
+    /// two places are siblings and nothing is handed over.
+    #[test]
+    fn the_home_hands_the_release_bin_to_the_root_that_walks_it() {
+        let far = Machine {
+            places: far_places(
+                Path::new("/private/tmp/niwa-drill/drill-x-1"),
+                Path::new("/Users/admin"),
+            ),
+            transport: Transport::Local,
+            disposal: Disposal::None,
+            knobs: Vec::new(),
+            churn: Vec::new(),
+        };
+        let handed: Vec<Vec<String>> = far.roots().into_iter().map(|root| root.apart).collect();
+        assert_eq!(handed[0], ["/Users/admin/.local/bin"]);
+        assert!(handed[1..].iter().all(Vec::is_empty), "{handed:?}");
+        let here = Machine::new(
+            "the-two-places",
+            &Contracts::load(
+                &Path::new(crate::REPO).join("drills/contracts"),
+                crate::REPO.into(),
+            )
+            .unwrap(),
+            Vec::new(),
+            &Path::new(crate::REPO).join("target/debug/niwa"),
+            &[],
+            World::Stub,
+            None,
+        )
+        .unwrap();
+        assert!(here.roots().iter().all(|root| root.apart.is_empty()));
     }
 
     /// The places a real machine's mark walks, and how deep each one

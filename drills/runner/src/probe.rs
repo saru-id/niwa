@@ -71,6 +71,13 @@ pub struct Root {
     /// How many levels of names below the place a mark records.
     /// Nothing here is the whole tree.
     pub depth: Option<usize>,
+    /// The places under this one that a root of their own walks.
+    ///
+    /// On a real machine the release bin stands inside the home, and
+    /// a path both roots reached would be two keys for one change:
+    /// the file would be reported once as the home's and once as the
+    /// bin's, and a law would read one change as two.
+    pub apart: Vec<String>,
 }
 
 /// One path, as it stood.
@@ -136,7 +143,7 @@ fn mark(roots: &[Root]) -> Result<Mark, String> {
             }
             continue;
         }
-        walk(place, &root.shown, root.depth, &mut mark)?;
+        walk(place, &root.shown, root.depth, &root.apart, &mut mark)?;
     }
     Ok(mark)
 }
@@ -144,7 +151,13 @@ fn mark(roots: &[Root]) -> Result<Mark, String> {
 /// One directory and what stands under it, down to the depth the root
 /// allows. A symlink is recorded by its target and never followed,
 /// which is the stance `expect.file` already takes.
-fn walk(place: &Path, shown: &str, depth: Option<usize>, mark: &mut Mark) -> Result<(), String> {
+fn walk(
+    place: &Path,
+    shown: &str,
+    depth: Option<usize>,
+    apart: &[String],
+    mark: &mut Mark,
+) -> Result<(), String> {
     // A depth counts levels of names, so nought is a root nothing
     // under it is recorded from.
     if depth == Some(0) {
@@ -168,6 +181,12 @@ fn walk(place: &Path, shown: &str, depth: Option<usize>, mark: &mut Mark) -> Res
         let found =
             found.map_err(|error| format!("{} could not be read: {error}", place.display()))?;
         let path = found.path();
+        // A place another root walks is left whole to that root,
+        // itself and everything under it. Recording it here as well
+        // would key one change twice.
+        if apart.iter().any(|held| Path::new(held) == path) {
+            continue;
+        }
         // A name a mark could only spell lossily would collapse two
         // paths into one key, and a law would then read a change that
         // never happened. Nothing niwa writes is named outside UTF-8,
@@ -183,7 +202,7 @@ fn walk(place: &Path, shown: &str, depth: Option<usize>, mark: &mut Mark) -> Res
             continue;
         };
         if matches!(held.held, Held::Dir) {
-            walk(&path, &name, below, mark)?;
+            walk(&path, &name, below, apart, mark)?;
         }
         mark.insert(name, held);
     }
@@ -488,8 +507,40 @@ mod tests {
             place: root.join(directory).display().to_string(),
             shown: shown.to_string(),
             depth: None,
+            apart: Vec::new(),
         })
         .collect()
+    }
+
+    /// On a real machine the release bin stands inside the home, and
+    /// a root of its own walks it. A file the installer laid there is
+    /// one key, spelled the way that root spells it, and never one
+    /// change reported twice.
+    #[test]
+    fn a_place_another_root_walks_is_left_to_that_root() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("niwa"), "a binary").unwrap();
+        std::fs::write(home.join(".zshrc"), "export PATH\n").unwrap();
+        let mark = mark(&[
+            Root {
+                place: home.display().to_string(),
+                shown: "~".to_string(),
+                depth: None,
+                apart: vec![bin.display().to_string()],
+            },
+            Root {
+                place: bin.display().to_string(),
+                shown: "[bin]".to_string(),
+                depth: None,
+                apart: Vec::new(),
+            },
+        ])
+        .unwrap();
+        let paths: Vec<&str> = mark.keys().map(String::as_str).collect();
+        assert_eq!(paths, ["[bin]/niwa", "~/.local", "~/.zshrc"]);
     }
 
     #[test]
@@ -526,6 +577,7 @@ mod tests {
                 place: root.path().display().to_string(),
                 shown: "[brew]".to_string(),
                 depth,
+                apart: Vec::new(),
             }])
             .unwrap()
             .into_keys()
@@ -556,6 +608,7 @@ mod tests {
             place: named.display().to_string(),
             shown: "/etc/hosts".to_string(),
             depth: None,
+            apart: Vec::new(),
         }])
         .unwrap();
         let paths: Vec<&str> = mark.keys().map(String::as_str).collect();
