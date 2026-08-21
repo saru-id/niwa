@@ -20,7 +20,7 @@ use std::process::{Command, ExitCode};
 
 use serde::Serialize;
 
-use inventory::{Entry, Inventory, Record, Respond};
+use inventory::{Entry, Inventory, Record, Respond, Violation};
 
 /// No tool niwa calls answers with this code: brew uses 1, security
 /// 44 and 51, curl 22, git 128, xcode-select 2. So a 121 anywhere in
@@ -276,15 +276,15 @@ fn refuse(tool: &str, args: &[String], happened: &str, control: Option<&Path>) -
     let asked = asked(tool, args);
     eprintln!("✗ niwa asked for: {asked}");
     eprintln!("  {happened}");
-    eprintln!("  add the entry to drills/contracts/{tool}.luau, named and cited");
+    eprintln!("  run drills harvest to propose the entry, then name and cite it");
     eprintln!("  nothing was done: {tool} answered nothing and exited {REFUSED}");
     if let Some(control) = control {
         append(
             &control.join("violations.log"),
             &render(&Violation {
-                tool,
-                argv: args,
-                happened,
+                tool: tool.to_string(),
+                argv: args.to_vec(),
+                happened: happened.to_string(),
                 ms: now(),
             }),
         );
@@ -314,15 +314,6 @@ struct Call<'a> {
     ms: u128,
     /// Set when the argv lost words to the line cap.
     truncated: bool,
-}
-
-/// One refusal, for the runner to read between steps.
-#[derive(Serialize)]
-struct Violation<'a> {
-    tool: &'a str,
-    argv: &'a [String],
-    happened: &'a str,
-    ms: u128,
 }
 
 /// A call's line, cut to the cap from the end of the argv. A cut line

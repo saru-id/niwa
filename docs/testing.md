@@ -27,19 +27,10 @@ carve-out is documented here.
   shim binary, so an argv shape no contract holds is a refusal rather
   than a fall-through to the developer's own tools. `scutil` answers
   with a fixed host name and `tput` with a fixed width, so a snapshot
-  carries neither the developer's machine nor its terminal. The wider
-  tool set is not inventoried at this version, so a scenario that
-  would reach brew, launchd, the keychain or the network belongs in a
-  shell drill until it is.
-
-`drills harvest <dir>` writes the contracts' raw material. It runs
-every shell drill with the shim standing in for each tool on the
-drill's own PATH, records what niwa asked for, and writes a summary
-and one `<tool>.luau.proposed` per tool into the directory named. A
-proposal is not a contract: a person names each entry, cites the niwa
-code that makes the call, and decides which words are placeholders.
-Harvest also names any drill that recorded nothing, because an empty
-trace is how a broken interposition looks.
+  carries neither the developer's machine nor its terminal. What the
+  contracts do not carry yet is effects: an entry answers and changes
+  nothing, so a scenario that needs an install to lay a receipt
+  belongs in a shell drill until they land.
 - **Snapshots** cover every screen the design mocks, through the one
   output layer.
 - **Simulations** run property-based converge, drift, and undo cycles
@@ -47,6 +38,26 @@ trace is how a broken interposition looks.
 
 Anything that genuinely needs a real machine goes in a clearly named
 manual tier that no gate runs.
+
+## Harvesting the contracts
+
+`drills harvest <dir>` writes the contracts' raw material. It runs
+every shell drill with the shim standing in for each tool on that
+drill's own PATH, records what niwa asked for, and writes a summary
+and one `<tool>.luau.proposed` per tool into the directory named. A
+proposal is not a contract: a person names each entry, cites the niwa
+code that makes the call, and decides which words are placeholders.
+
+Harvest names any drill that recorded nothing, because an empty trace
+is how a broken interposition looks. It also names every entry the
+drills never reached, because dead inventory is a claim about niwa
+that nothing holds up any more.
+
+A shim only answers for the tools the contracts name. A tool nothing
+inventories is still resolved on the sandbox `PATH`, so it reaches the
+real binary in `/usr/bin` or `/bin` when there is one. Re-running the
+harvest after a change to what niwa spawns is what keeps that hole
+shut.
 
 ## Subprocess coverage
 

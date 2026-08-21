@@ -14,5 +14,14 @@ return contract {
 			argv = { "-F" },
 			respond = { exit = 0, stdout = "drilluser\n" },
 		},
+
+		-- doctor asks launchd about the watcher, and launchd wants
+		-- the user id in the target it is asked about.
+		entry {
+			name = "user-id",
+			cite = "src/verbs/doctor.rs:doctor",
+			argv = { "-u" },
+			respond = { exit = 0, stdout = "501\n" },
+		},
 	},
 }

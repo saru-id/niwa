@@ -50,6 +50,11 @@ impl Sandbox {
         self.root.path()
     }
 
+    /// Where the shims read the contracts and write what they did.
+    pub fn control(&self) -> PathBuf {
+        self.root.path().join("drill")
+    }
+
     /// Leave the machine standing. A failure is worth reading in the
     /// state that produced it, so nothing is swept away first.
     pub fn keep(self) -> PathBuf {
@@ -71,6 +76,11 @@ impl Sandbox {
             .env("TMPDIR", root.join("tmp"))
             .env("NIWA_MANAGED_PREFS", root.join("managed"))
             .env("HOMEBREW_PREFIX", root.join("brew"))
+            // niwa never reads this; the shims do. A shell resolves a
+            // bare name and passes that bare name on, so a tool a
+            // user command reaches has no directory to find the
+            // machine's control directory beside.
+            .env("NIWA_DRILL_DIR", root.join("drill"))
             // A pty makes niwa take the terminal path. NO_COLOR keeps
             // the marks and the layout and drops the escape codes, so
             // a snapshot holds what a person sees.

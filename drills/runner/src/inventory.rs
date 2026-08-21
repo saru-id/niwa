@@ -19,6 +19,19 @@ pub struct Record {
     pub shim: String,
 }
 
+/// One invocation the contracts did not hold.
+///
+/// The shim is niwa's grandchild and cannot fail a scenario itself,
+/// so it writes the refusal here and exits 121. The runner reads the
+/// file after every step, which is what makes the attribution exact.
+#[derive(Serialize, Deserialize)]
+pub struct Violation {
+    pub tool: String,
+    pub argv: Vec<String>,
+    pub happened: String,
+    pub ms: u128,
+}
+
 /// Every tool a machine answers for.
 #[derive(Serialize, Deserialize)]
 pub struct Inventory {

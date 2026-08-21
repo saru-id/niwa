@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::contract::Contracts;
+use crate::inventory::Violation;
 use crate::pty;
 use crate::report::{Failure, Trouble};
 use crate::sandbox::Sandbox;
@@ -31,7 +32,11 @@ pub fn scenario(
         .render()
     })?;
     for (index, step) in scenario.steps.iter().enumerate() {
-        if let Err(trouble) = perform(step, &sandbox, niwa, &scenario.id) {
+        let outcome = perform(step, &sandbox, niwa, &scenario.id);
+        // A refusal comes first: a step that failed because a tool
+        // answered nothing would otherwise report the exit code and
+        // bury the reason for it.
+        if let Some(trouble) = violated(&sandbox.control()).or_else(|| outcome.err()) {
             return Err(Failure {
                 id: scenario.id.clone(),
                 doing: format!("step {} · {}", index + 1, spoken(step)),
@@ -43,6 +48,38 @@ pub fn scenario(
         }
     }
     Ok(())
+}
+
+/// Any invocation the machine's contracts did not hold.
+///
+/// The shim writes these and exits 121. It is niwa's grandchild, so
+/// it cannot fail the scenario itself; reading the file after every
+/// step is what pins a refusal to the step that caused it.
+fn violated(control: &Path) -> Option<Trouble> {
+    let held = std::fs::read_to_string(control.join("violations.log")).ok()?;
+    let mut refused = held
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Violation>(line).ok());
+    let first = refused.next()?;
+    let more = refused.count();
+    let asked = std::iter::once(first.tool.clone())
+        .chain(first.argv)
+        .collect::<Vec<String>>()
+        .join(" ");
+    let also = if more == 0 {
+        String::new()
+    } else {
+        format!(" ({more} more are in the machine's violations.log)")
+    };
+    Some(Trouble {
+        happened: format!("niwa asked for `{asked}` · {}{also}", first.happened),
+        expected: format!(
+            "every invocation niwa makes of {} is named and cited in that file",
+            first.tool
+        ),
+        seen: None,
+        next: Some("run drills harvest to propose the entry, then name and cite it".to_string()),
+    })
 }
 
 /// The step as the scenario file writes it, so a report and the file
@@ -178,4 +215,43 @@ fn resolve(home: &Path, path: &str) -> Result<PathBuf, Trouble> {
         },
         |rest| Ok(home.join(rest)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+
+    use super::*;
+
+    #[test]
+    fn a_machine_with_no_refusals_has_no_trouble() {
+        let machine = tempfile::tempdir().unwrap();
+        assert!(violated(machine.path()).is_none());
+    }
+
+    #[test]
+    fn a_refusal_names_the_invocation_and_the_way_out() {
+        let machine = tempfile::tempdir().unwrap();
+        std::fs::write(
+            machine.path().join("violations.log"),
+            "{\"tool\":\"brew\",\"argv\":[\"install\",\"hello\"],\
+             \"happened\":\"drills/contracts/brew.luau holds no entry for it\",\"ms\":1}\n",
+        )
+        .unwrap();
+        let trouble = violated(machine.path()).unwrap();
+        assert!(
+            trouble.happened.contains("`brew install hello`"),
+            "{}",
+            trouble.happened
+        );
+        assert!(
+            trouble.happened.contains("holds no entry for it"),
+            "{}",
+            trouble.happened
+        );
+        assert_eq!(
+            trouble.next.as_deref(),
+            Some("run drills harvest to propose the entry, then name and cite it")
+        );
+    }
 }
