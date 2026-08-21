@@ -310,7 +310,7 @@ pub fn judge(
 /// L1. The second of two applies standing adjacent changed nothing
 /// outside the carve-outs.
 fn idempotent(steps: &[Step], marks: &[Mark]) -> Judgment {
-    let pairs = pairs(steps, applied, applied);
+    let pairs = pairs(steps, applied, unforced);
     if pairs.is_empty() {
         return Judgment::absent(
             "no two applies of one config stand adjacent in the steps".to_string(),
@@ -644,6 +644,20 @@ fn applied(step: &Step) -> bool {
         | Step::Mode { .. }
         | Step::Calls { .. } => false,
     }
+}
+
+/// The second apply of a pair L1 can read.
+///
+/// `--force` overwrites a file the apply before it protected, and a
+/// protected file is a file the machine does not match. So the first
+/// apply of such a pair left the machine unconverged on purpose, and
+/// C01-01 is about applying a config the machine already matches. L2
+/// still reads a forced apply: what undo reverses is whatever the
+/// apply did.
+fn unforced(step: &Step) -> bool {
+    applied(step)
+        && !matches!(step, Step::Run { command, .. }
+            if command.iter().any(|word| word == "--force"))
 }
 
 fn planned(step: &Step) -> bool {
@@ -998,6 +1012,32 @@ mod tests {
         let (_root, mark) = machine(&[]);
         let steps = [apply(0), Step::Config(String::new()), apply(0)];
         assert!(absent(&idempotent(&steps, std::slice::from_ref(&mark))));
+    }
+
+    /// `--force` overwrites what the apply before it protected, so the
+    /// machine did not already match the config and the row is about
+    /// one that did.
+    #[test]
+    fn an_apply_told_to_overwrite_is_no_second_apply() {
+        let (_root, mark) = machine(&[]);
+        let steps = [apply(0), run(&["niwa", "apply", "--yes", "--force"], 0)];
+        assert!(absent(&idempotent(&steps, std::slice::from_ref(&mark))));
+    }
+
+    /// L2 still reads it: what undo reverses is whatever the apply
+    /// before it did, forced or not.
+    #[test]
+    fn an_undo_after_a_forced_apply_is_still_a_pair() {
+        let (root, first) = machine(&[]);
+        lay(root.path(), ".written-by-the-apply");
+        let second = snapshot::take(root.path()).unwrap();
+        std::fs::remove_file(root.path().join("home/.written-by-the-apply")).unwrap();
+        let third = snapshot::take(root.path()).unwrap();
+        let forced = run(&["niwa", "apply", "--yes", "--force"], 0);
+        assert!(judged(
+            &restored(&[forced, undo()], &[first, second, third]),
+            &["C09-03"]
+        ));
     }
 
     /// An interactive apply does part of the config by decision, so

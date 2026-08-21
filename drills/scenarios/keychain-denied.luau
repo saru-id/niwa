@@ -8,6 +8,8 @@ return scenario {
 	cites = { "C09-09", "C09-10" },
 	base = "lived-in",
 
+	retires = { "07.1", "07.2", "07.3", "07.4" },
+
 	world = stub {
 		security = on_find_generic_password { behavior.deny(), during = step(2) },
 	},
@@ -27,7 +29,10 @@ return scenario {
 		-- 2 · denied: the plan fails, naming both places it looked
 		run "niwa plan" { exit = 1, snapshot = "both-places-it-looked" },
 
-		-- 3 · the behavior's step has passed; the keychain answers
+		-- 3 · and the run stopped before any work
+		expect.file("~/.netrc"):absent(),
+
+		-- 4 · the behavior's step has passed; the keychain answers
 		run "niwa plan" { exit = 2, snapshot = "the-keychain-holds-it" },
 	},
 }
