@@ -21,6 +21,11 @@ carve-out is documented here.
   pseudo-terminal, and holds what the terminal showed against a
   snapshot. A scenario about a run with no terminal asks for pipes
   instead. `make drills` runs them after the shell drills.
+- **Generated cases** are scenarios nobody wrote. `drills generate`
+  draws them from a seed and a curated pool of declarations and
+  writes them under `target/`. They cite nothing and assert nothing
+  of their own: the laws are their only judge, and they are a way of
+  finding bugs rather than a way of holding evidence.
 - **Contracts** (`drills/contracts/`) say what a scenario's machine
   offers. One Luau file per tool lists every invocation niwa makes of
   it, the niwa code that makes it, and the answer it gets. The runner
@@ -383,6 +388,77 @@ the laws read on its machine, what it retires and what it leaves
 behind, and the checks each drill still makes. The claims matrix's own
 checker reads that document. The document claims something about the
 whole suite, so the runner refuses it alongside a filter.
+
+## Generated cases
+
+A written scenario proves the thing somebody thought of. A generated
+one runs a shape nobody did.
+
+```
+drills generate --seed monday --count 8
+drills run --generated --seed monday
+drills replay target/drills/generated/monday/003-apply-undo-apply.luau
+```
+
+`generate` writes files and runs nothing. A batch is a seed and a
+count, and the same two write the same bytes on any machine and at any
+hour. There is no default seed and no clock: a batch nobody can name
+again is a batch nobody can reproduce.
+
+Each case draws its own stream of numbers from the seed, the
+generator's version and its own number, so adding a case to a batch
+never moves the cases before it. The numbers come from a SplitMix64 in
+`drills/runner/src/generate/rng.rs` rather than from a crate: a
+generator that changed its value stream between versions would retire
+every seed ever written down, and this is a screen of arithmetic we
+own. A frozen fixture holds the first case of one seed, so a change to
+the grammar is a version bump somebody made on purpose.
+
+`drills/runner/src/generate/pool.rs` is what a case may declare. It is
+data: files, a rendered file, a link, a preference domain, Homebrew
+formulae, a cask, a service, an npm global, a mise tool, a launchd
+agent, a GitHub release. Every one of them is a declaration the drill
+world already answers for end to end. Nothing privileged is in the
+pool, so no generated case can ask for a password or write outside its
+own machine. A case draws two to six of them without replacement and
+declares them in the order they came out.
+
+Then it runs a sequence of verbs: apply, apply twice, plan and apply,
+apply and undo, apply and undo and apply, or an apply interrupted and
+carried on. A plan or a check stands only where its own exit is known.
+That is on a machine nothing has applied to, right after an apply that
+converged, or right after the hand that drifted the machine. Anywhere
+else the exit would be a guess, and a generated case has nobody to
+correct one. `niwa check` reads the config rather than the machine, so
+it exits 0 whether or not anything drifted underneath it.
+
+A case that declares something the lockfile pins updates before it
+applies. A case killed mid-apply is frozen at the first call one of
+its declarations makes, which is the run's own preamble plus what niwa
+read on the way in. A case that declares a release is never killed:
+niwa prefetches a pending download off the main thread, and the
+numbers those calls take are not the run's to promise.
+
+**A generated case cites nothing.** `drills run --generated` prints no
+citation block and refuses `--citations`. A citation is evidence
+somebody can re-run, and a file under `target/` written from a
+rotating seed is not that. A generated case that finds a real failure
+is copied into `drills/scenarios/`, given a name and its cites, and
+hand-written from then on. Two of the scenarios there arrived that
+way, and each says so at the top of its file.
+
+`make drills` and `make verify` run one frozen batch, `--seed commit
+--count 8`. The seed does not rotate at commit time: a red that
+depended on the day it ran would be a red nobody could reproduce. The
+nightly is where a seed moves. It computes one from the date,
+generates a few hundred cases and runs them inside a time box, and it
+runs the written scenarios first and outside that box, because those
+are the ones that carry the claims. Neither the moving seed nor the
+time box is built at this version.
+
+A failure keeps its machine like any other, and the case file is
+copied into it as `drill/scenario.luau`: the batch itself lives under
+`target/`, which the next `cargo clean` takes away.
 
 ## Harvesting the contracts
 

@@ -20,12 +20,22 @@ deny:
 
 verify: check coverage retire interior
 
+# The generated batch runs on one frozen seed. A rotating seed would
+# make what the gate reads depend on the day it ran, and a red nobody
+# can reproduce is worse than no red at all. The nightly is where a
+# seed moves; docs/testing.md says how.
+SEED = commit
+BATCH = 8
+
 drills:
 	cargo build --workspace
 	@for drill in drills/[0-9]*.sh; do \
 		NIWA_BIN="$(CURDIR)/target/debug/niwa" sh "$$drill" || exit 1; \
 	done
 	@NIWA_BIN="$(CURDIR)/target/debug/niwa" ./target/debug/drills run $(FILTER)
+	@./target/debug/drills generate --seed $(SEED) --count $(BATCH)
+	@NIWA_BIN="$(CURDIR)/target/debug/niwa" \
+		./target/debug/drills run --generated --seed $(SEED)
 
 # Coverage merges every testing tier: the cargo tests, the drills and
 # the scenarios, all driving one instrumented binary. Drills carry
@@ -42,6 +52,11 @@ coverage:
 		done && \
 		NIWA_BIN="$$CARGO_LLVM_COV_TARGET_DIR/debug/niwa" \
 			"$$CARGO_LLVM_COV_TARGET_DIR/debug/drills" run && \
+		"$$CARGO_LLVM_COV_TARGET_DIR/debug/drills" generate \
+			--seed $(SEED) --count $(BATCH) && \
+		NIWA_BIN="$$CARGO_LLVM_COV_TARGET_DIR/debug/niwa" \
+			"$$CARGO_LLVM_COV_TARGET_DIR/debug/drills" run \
+			--generated --seed $(SEED) && \
 		cargo llvm-cov report --ignore-filename-regex "drills/runner/"'; \
 		status=$$?; rm -f default_*.profraw; exit $$status
 
