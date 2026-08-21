@@ -39,33 +39,36 @@ return scenario {
 		-- 4 · the marker is the guard, and it is in the profile once
 		expect.file("~/.zshrc"):contains("# added by niwa"),
 
-		-- 5 · one archive, and the checksum beside it
+		-- 5 · one archive
 		expect.calls("curl -fsSL --max-time 300"):count(1),
 
-		-- 6 · nothing on the machine changes before the checksum
+		-- 6 · and the checksum beside it
+		expect.calls("curl -fsSL --max-time 60"):count(1),
+
+		-- 7 · nothing on the machine changes before the checksum
 		expect.calls("curl -fsSL --max-time 300"):before("shasum -a 256"),
 
-		-- 7
+		-- 8
 		expect.calls("tar -xzf"):count(1),
 
-		-- 8 · the same installer again, on the machine it left
+		-- 9 · the same installer again, on the machine it left
 		install {
 			version = "0.1.2",
 			base = "https://drills.invalid/release",
 		},
 
-		-- 9 · it fetched and unpacked again
+		-- 10 · it fetched and unpacked again
 		expect.calls("tar -xzf"):count(2),
 
-		-- 10 · and wired nothing a second time. The count is asked by
+		-- 11 · and wired nothing a second time. The count is asked by
 		-- hand because no assertion counts lines, and the marker
 		-- standing twice is the failure this is here for.
 		sh [[test "$(grep -c 'added by niwa' "$HOME/.zshrc")" -eq 1]],
 
-		-- 11
+		-- 12
 		run "niwa apply --yes",
 
-		-- 12
+		-- 13
 		expect.file("~/.installed-here"):exists(),
 	},
 }

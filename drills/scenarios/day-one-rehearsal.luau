@@ -38,19 +38,29 @@ return scenario {
 		-- 4
 		expect.file("~/.local/bin/niwa"):exists(),
 
-		-- 5
+		-- 5 · and it is the release this repository publishes. The
+		-- word is written in by the runner out of the binary under
+		-- test, whose version is the one the release workflow names
+		-- the artifacts after; a number spelled here would be a
+		-- number to move by hand at every release.
+		run "niwa --version" { contains = { "[version]" } },
+
+		-- 6
 		expect.file("~/.zshrc"):contains("# added by niwa"),
 
-		-- 6 · the published binary applied the config
+		-- 7 · the published binary applied the config
 		expect.file("~/.hushlogin"):exists(),
 
-		-- 7 · and wrote the journal it governs from
+		-- 8 · and wrote the journal it governs from
 		expect.file("~/.local/state/niwa/journal.json"):exists(),
 
-		-- 8 · one archive, and the checksum beside it
+		-- 9 · one archive
 		expect.calls("curl -fsSL --max-time 300"):count(1),
 
-		-- 9 · nothing on the machine changes before the checksum
+		-- 10 · and the checksum beside it
+		expect.calls("curl -fsSL --max-time 60"):count(1),
+
+		-- 11 · nothing on the machine changes before the checksum
 		expect.calls("curl -fsSL --max-time 300"):before("shasum -a 256"),
 	},
 }

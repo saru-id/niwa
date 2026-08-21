@@ -70,8 +70,11 @@ return scenario {
 		-- 11
 		expect.file("~/.governed"):exists(),
 
-		-- 12 · the journal the old release opened is still the one
-		-- being written to
-		expect.file("~/.local/state/niwa/journal.json"):exists(),
+		-- 12 · the apply the old release recorded is still there,
+		-- and the new binary reads it out of the journal the old one
+		-- wrote. The identity is spelled without the home, because a
+		-- needle carrying one would be expanded and the journal keeps
+		-- the tilde.
+		run "niwa history" { contains = { "#1", ".governed" } },
 	},
 }

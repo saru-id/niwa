@@ -307,6 +307,13 @@ before it writes a path anywhere launchd runs it or a person reads it,
 and the home is a fresh temporary directory the scenario cannot spell,
 so the needle is expanded the same way before the search.
 
+`[version]` inside a needle is the version this repository publishes.
+The release workflow reads it from the package and names the artifacts
+after it, refusing to publish unless `install.sh` and the site carry
+the same number, so a scenario that installs the artifact a person
+downloads holds what came down against that number rather than against
+one written by hand.
+
 `tty = false` runs the verb on plain pipes, so niwa takes the path it
 takes in CI. Everything else runs on a real pseudo-terminal, which is
 what a person has. It is the stub world's switch. A machine at the far

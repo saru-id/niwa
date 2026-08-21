@@ -49,13 +49,16 @@ return scenario {
 		-- 7 · the walk applied the config the machine already held
 		expect.file("~/.hushlogin"):exists(),
 
-		-- 8 · one archive, and the checksum beside it
+		-- 8 · one archive
 		expect.calls("curl -fsSL --max-time 300"):count(1),
 
-		-- 9 · nothing on the machine changes before the checksum
+		-- 9 · and the checksum beside it
+		expect.calls("curl -fsSL --max-time 60"):count(1),
+
+		-- 10 · nothing on the machine changes before the checksum
 		expect.calls("curl -fsSL --max-time 300"):before("shasum -a 256"),
 
-		-- 10
+		-- 11
 		expect.calls("tar -xzf"):count(1),
 	},
 }

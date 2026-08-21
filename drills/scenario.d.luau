@@ -23,7 +23,8 @@ export type Call = { kind: string }
 -- terminal prints. `contains` and `lacks` hold the screen to text a
 -- snapshot cannot: two hundred progress lines, each with a clock in
 -- it. `~/` inside a needle is the machine's own home, which is a
--- fresh temporary directory no scenario can spell. `stdin` is what the
+-- fresh temporary directory no scenario can spell, and `[version]` is
+-- the version this repository publishes. `stdin` is what the
 -- run reads on its own input, for a verb that takes a secret there
 -- rather than in an argument; a run reads that or a terminal, never
 -- both. `kill` freezes the run's next call and kills the run there;
