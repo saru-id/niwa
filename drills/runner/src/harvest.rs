@@ -260,7 +260,12 @@ fn never_seen(contracts: &Contracts, shapes: &[Shape]) -> Vec<String> {
                 .iter()
                 .any(|shape| shape.tool == tool.name && entry.holds(&shape.argv))
             {
-                unseen.push(format!("{}:{}", tool.name, entry.name));
+                unseen.push(format!(
+                    "{}:{} · `{}`",
+                    tool.name,
+                    entry.name,
+                    crate::contract::spelled(entry)
+                ));
             }
         }
     }

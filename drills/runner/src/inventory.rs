@@ -43,15 +43,75 @@ pub struct Entry {
     /// inventory a description of niwa and not a wish.
     pub cite: String,
     /// The arguments after the tool's own name.
-    pub argv: Vec<String>,
+    pub argv: Vec<Word>,
     pub respond: Respond,
 }
 
+/// One word of an invocation shape.
+#[derive(Serialize, Deserialize)]
+pub enum Word {
+    /// Matched exactly, at its own position.
+    Literal(String),
+    /// Binds one word.
+    One { label: String, kind: Kind },
+    /// Binds the rest, and there must be at least one. Legal only as
+    /// the last word of a shape.
+    Rest { label: String, kind: Kind },
+}
+
+/// What a placeholder may bind.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub enum Kind {
+    /// One word, whatever it says.
+    Any,
+    /// A package name. It never holds a slash or whitespace and never
+    /// leads with a dash, which is what tells `brew install {names}`
+    /// apart from `brew install --cask {names}`.
+    Name,
+}
+
+impl Kind {
+    fn fits(self, word: &str) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Name => {
+                !word.is_empty()
+                    && !word.starts_with('-')
+                    && !word.contains('/')
+                    && !word.chars().any(char::is_whitespace)
+            }
+        }
+    }
+}
+
 impl Entry {
-    /// Does this entry hold that invocation? Words match exactly and
-    /// positionally.
+    /// Does this entry hold that invocation? Literals match exactly
+    /// and positionally; a placeholder binds a word its kind fits.
+    ///
+    /// A word a placeholder's kind refuses is a word this entry does
+    /// not hold, not a failure of its own: another entry may hold it,
+    /// and an invocation no entry holds is the refusal.
     pub fn holds(&self, args: &[String]) -> bool {
-        self.argv == args
+        let mut given = args.iter();
+        for word in &self.argv {
+            match word {
+                Word::Literal(text) => {
+                    if given.next() != Some(text) {
+                        return false;
+                    }
+                }
+                Word::One { kind, .. } => {
+                    if !given.next().is_some_and(|held| kind.fits(held)) {
+                        return false;
+                    }
+                }
+                Word::Rest { kind, .. } => {
+                    let rest: Vec<&String> = given.by_ref().collect();
+                    return !rest.is_empty() && rest.iter().all(|held| kind.fits(held));
+                }
+            }
+        }
+        given.next().is_none()
     }
 }
 

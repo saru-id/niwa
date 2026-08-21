@@ -6,11 +6,12 @@
 //! answers from here, so an argv shape no contract holds is a failure
 //! rather than a fall-through to the developer's own tools.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use mlua::Table;
 
-use crate::inventory::{Entry, Inventory, Respond, Tool};
+use crate::inventory::{Entry, Inventory, Kind, Respond, Tool, Word};
 use crate::luau;
 
 /// The compiled contracts, and the binary that answers from them.
@@ -129,18 +130,48 @@ fn read(header: &Table, id: &str) -> Result<Tool, String> {
     Ok(Tool { name, entries })
 }
 
+/// The shape as a contract file spells it, for a report that has to
+/// point at one entry.
+pub fn spelled(entry: &Entry) -> String {
+    entry
+        .argv
+        .iter()
+        .map(|word| match word {
+            Word::Literal(text) => text.clone(),
+            Word::One { label, .. } => format!("{{{label}}}"),
+            Word::Rest { label, .. } => format!("{{{label}...}}"),
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
 fn entry_of(entry: &Table, id: &str) -> Result<Entry, String> {
-    luau::only(entry, &["name", "cite", "argv", "respond"], "an entry", id)?;
+    luau::only(
+        entry,
+        &["name", "cite", "argv", "types", "respond"],
+        "an entry",
+        id,
+    )?;
     let name = luau::text(entry, "name", "an entry", id)?;
     let cite = cite_of(&luau::text(entry, "cite", "an entry", id)?, &name, id)?;
+    let kinds = kinds_of(entry, &name, id)?;
     let listed: Table = entry
         .get("argv")
         .map_err(|error| luau::broke(id, &format!("entry {name} needs argv: {error}")))?;
-    let mut argv = Vec::new();
+    let mut spelled = Vec::new();
     for word in listed.sequence_values::<String>() {
-        argv.push(
+        spelled.push(
             word.map_err(|error| luau::broke(id, &format!("entry {name}: argv holds {error}")))?,
         );
+    }
+    let argv = argv_of(&spelled, &kinds, &name, id)?;
+    for label in kinds.keys() {
+        if !argv.iter().any(|word| bound(word) == Some(label.as_str())) {
+            return Err(luau::broke(
+                id,
+                &format!("entry {name} types {label}, and its argv binds no such word"),
+            ));
+        }
     }
     let respond = respond_of(entry, &name, id)?;
     Ok(Entry {
@@ -149,6 +180,93 @@ fn entry_of(entry: &Table, id: &str) -> Result<Entry, String> {
         argv,
         respond,
     })
+}
+
+/// The label a word binds, when it binds one.
+fn bound(word: &Word) -> Option<&str> {
+    match word {
+        Word::Literal(_) => None,
+        Word::One { label, .. } | Word::Rest { label, .. } => Some(label),
+    }
+}
+
+/// `types = { formulae = "name" }`. A label with no entry here binds
+/// any one word.
+fn kinds_of(entry: &Table, name: &str, id: &str) -> Result<BTreeMap<String, Kind>, String> {
+    let mut kinds = BTreeMap::new();
+    let Some(listed) = entry
+        .get::<Option<Table>>("types")
+        .map_err(|error| luau::broke(id, &format!("entry {name}: types: {error}")))?
+    else {
+        return Ok(kinds);
+    };
+    for pair in listed.pairs::<String, String>() {
+        let (label, spelled) =
+            pair.map_err(|error| luau::broke(id, &format!("entry {name}: types: {error}")))?;
+        let kind = match spelled.as_str() {
+            "any" => Kind::Any,
+            "name" => Kind::Name,
+            other => {
+                return Err(luau::broke(
+                    id,
+                    &format!(
+                        "entry {name} types {label} as \"{other}\", and the kinds are any and name"
+                    ),
+                ));
+            }
+        };
+        kinds.insert(label, kind);
+    }
+    Ok(kinds)
+}
+
+/// `{label}` binds one word, `{label...}` binds the rest and is legal
+/// only last. A brace anywhere else is refused rather than half-read:
+/// no invocation niwa makes carries one, so there is no escape for it.
+fn argv_of(
+    spelled: &[String],
+    kinds: &BTreeMap<String, Kind>,
+    name: &str,
+    id: &str,
+) -> Result<Vec<Word>, String> {
+    let mut argv = Vec::new();
+    for (at, word) in spelled.iter().enumerate() {
+        let last = at + 1 == spelled.len();
+        let Some(label) = word
+            .strip_prefix('{')
+            .and_then(|held| held.strip_suffix('}'))
+        else {
+            if word.contains(['{', '}']) {
+                return Err(luau::broke(
+                    id,
+                    &format!("entry {name}: \"{word}\" is neither a literal nor a placeholder"),
+                ));
+            }
+            argv.push(Word::Literal(word.clone()));
+            continue;
+        };
+        let rest = label.ends_with("...");
+        let label = label.trim_end_matches("...").to_string();
+        if label.is_empty() {
+            return Err(luau::broke(
+                id,
+                &format!("entry {name}: a placeholder needs a label"),
+            ));
+        }
+        let kind = kinds.get(&label).copied().unwrap_or(Kind::Any);
+        if rest && !last {
+            return Err(luau::broke(
+                id,
+                &format!("entry {name}: {{{label}...}} binds the rest and must come last"),
+            ));
+        }
+        argv.push(if rest {
+            Word::Rest { label, kind }
+        } else {
+            Word::One { label, kind }
+        });
+    }
+    Ok(argv)
 }
 
 /// `path:symbol`, and both halves present. The unit test below holds
@@ -258,7 +376,7 @@ mod tests {
         let tool = evaluate(&source, "brew").unwrap();
         assert_eq!(tool.name, "brew");
         assert_eq!(tool.entries.len(), 1);
-        assert_eq!(tool.entries[0].argv, ["outdated", "--quiet"]);
+        assert_eq!(spelled(&tool.entries[0]), "outdated --quiet");
         assert_eq!(tool.entries[0].respond.exit, 0);
         assert_eq!(tool.entries[0].respond.stderr, "");
     }

@@ -16,13 +16,21 @@ export type Respond = {
 
 -- One invocation shape, and the answer it gets.
 --
--- `argv` is the words after the tool's own name, matched exactly and
--- positionally. `cite` is `path:symbol`, naming the niwa code that
--- makes the call; a cite that no longer resolves is a red gate.
+-- `argv` is the words after the tool's own name. A literal matches
+-- exactly and positionally. `{label}` binds one word; `{label...}`
+-- binds the rest and is legal only as the last word. `cite` is
+-- `path:symbol`, naming the niwa code that makes the call; a cite
+-- that no longer resolves is a red gate.
+--
+-- `types` gives a placeholder's kind by label. A label with no entry
+-- binds "any", one word whatever it says. "name" is a package name:
+-- no slash, no whitespace, no leading dash. A word a kind refuses is
+-- a word the entry does not hold, so another entry may hold it.
 export type Entry = {
 	name: string,
 	cite: string,
 	argv: { string },
+	types: { [string]: string }?,
 	respond: Respond,
 }
 
