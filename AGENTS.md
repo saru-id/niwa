@@ -29,6 +29,14 @@ deploys the site when it touches the tool or the site. A version tag
 builds the release artifacts, verifies them, and publishes them with a
 record of how they were built.
 
+A nightly workflow runs the drills against real macOS on runners
+GitHub throws away, and smokes the x86_64 build on an Intel one. It is
+the only workflow that files anything: the job that reports a red
+night is the one job that may write issues, and every other job in the
+tree can only read. A red is filed once per scenario and machine and
+commented on after that, so a failure that lasts a week is one issue.
+A green night says nothing.
+
 Every third-party action is pinned to a full commit SHA, with a comment
 naming the tag. Every tool CI installs is pinned to an exact version.
 A tool a workflow downloads directly is checked against a recorded
@@ -48,9 +56,12 @@ checksum.
   in sandboxes. Every spawned process has a timeout.
 - Real-world drills are the one exception. They run only on a machine
   something attests can be thrown away. `Disposal` in the drill runner
-  is that attestation, and it holds one thing today, a virtual machine
-  the runner cloned and will delete. The runner refuses a real-world
-  drill on any other machine, before it builds anything. Three
+  is that attestation, and it holds two things today: a virtual
+  machine the runner cloned and will delete, and a GitHub-hosted
+  runner, which four facts read together identify and which GitHub
+  deletes when the job ends. The second is consulted only under an
+  explicit flag. The runner refuses a real-world drill on any other
+  machine, before it builds anything. Three
   things hold there as they hold everywhere: every spawned process
   has a timeout, no drill signs in with a real Apple ID, and no
   drill reaches a real remote. Such a drill reaches the network only

@@ -1,8 +1,13 @@
 #!/bin/sh
-# Builds the two macOS release archives and verifies them the way
+# Builds the macOS release archives and verifies them the way
 # `install.sh` verifies a download.
 #
-# Usage: sh .github/scripts/release-package.sh <version> <outdir>
+# Usage: sh .github/scripts/release-package.sh <version> <outdir> [arch]
+#
+# A release packages both architectures, which is what naming no arch
+# does. Naming one packages that one alone, for a machine that has a
+# reason to want half: the Intel smoke builds the x86_64 half on an
+# Intel runner, where the arm64 half could be built and never run.
 #
 # It runs from the repository root, because that is where cargo finds the
 # crate.
@@ -11,6 +16,15 @@ set -eu
 
 VERSION="${1:?name the version to package}"
 OUTDIR="${2:?name the directory the artifacts go in}"
+WANTED="${3:-both}"
+
+case "$WANTED" in
+both | arm64 | x86_64) ;;
+*)
+    printf 'release-package: %s is no architecture; name arm64, x86_64, or nothing\n' "$WANTED" >&2
+    exit 1
+    ;;
+esac
 
 fail() { printf 'release-package: %s\n' "$*" >&2; exit 1; }
 
@@ -48,9 +62,10 @@ package() {
     mkdir -p "$stage"
     cp "$built" "$stage/niwa"
 
-    # The arm64 binary is native here, so its own reported version must match
-    # the name it ships under. The x86_64 binary cannot run on this runner.
-    if [ "$arch" = "arm64" ]; then
+    # The binary built for this machine's own architecture is the one that can
+    # be run, so it is the one whose reported version is checked. The other
+    # cannot run here at all.
+    if [ "$arch" = "$(uname -m)" ]; then
         reported="$("$stage/niwa" --version)"
         [ "$reported" = "niwa $VERSION" ] \
             || fail "the built binary reports \"$reported\", not niwa $VERSION"
@@ -74,10 +89,12 @@ package() {
         || fail "$name does not match the checksum written beside it"
 }
 
-package aarch64-apple-darwin arm64
-package x86_64-apple-darwin x86_64
+[ "$WANTED" = "x86_64" ] || package aarch64-apple-darwin arm64
+[ "$WANTED" = "arm64" ] || package x86_64-apple-darwin x86_64
 
 # The count is a statement about the whole directory. An artifact of another
-# version left in it fails the release instead of riding along with it.
+# version left in it fails the release instead of riding along with it. Each
+# architecture leaves an archive and the checksum beside it.
+[ "$WANTED" = "both" ] && expected=4 || expected=2
 set -- "$OUTDIR"/*
-[ "$#" -eq 4 ] || fail "$OUTDIR holds $# files, not the four release artifacts"
+[ "$#" -eq "$expected" ] || fail "$OUTDIR holds $# files, not the $expected release artifacts"

@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# One pass of niwa's day one on an Intel Mac.
+#
+# Usage: .github/scripts/intel-smoke.sh <directory>
+#
+# The universal binary is built on Apple silicon and never executed
+# there: `lipo` says which machine each half is for and nothing runs
+# the x86_64 one. This is where it runs. It is not a drill and not a
+# scenario: the drill world answers for what niwa does, and what this
+# answers for is that the x86_64 build works at all.
+#
+# So it is a raw script. It builds the release, packages it the way a
+# release is packaged, serves it on the loopback, installs from that
+# address the way a person does, applies a config, undoes it,
+# uninstalls, and asserts that what was laid is gone. Every step goes
+# into a transcript the job uploads, and the transcript names the
+# architecture it was read on.
+set -euo pipefail
+
+work="${1:?name the directory this runs in}"
+mkdir -p "$work"
+work="$(cd "$work" && pwd)"
+
+transcript="$work/transcript"
+mkdir -p "$transcript"
+journal="$transcript/journal.txt"
+
+say() { printf '%s\n' "$*" | tee -a "$journal"; }
+fail() {
+	printf 'intel-smoke: %s\n' "$*" | tee -a "$journal" >&2
+	exit 1
+}
+
+[ "$(uname -s)" = "Darwin" ] || fail "this is a macOS smoke and the machine is $(uname -s)"
+# The whole point of the job. An arm64 runner would prove the thing
+# that is already proved every day.
+[ "$(uname -m)" = "x86_64" ] || fail "this proves the x86_64 build, and this machine is $(uname -m)"
+
+say "machine · $(uname -m) · $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+
+version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+say "version · $version"
+
+# The same script the release workflow runs. A smoke that packaged the
+# binary its own way would be proving its own packaging. It is asked
+# for one architecture: the arm64 half could be built here and never
+# run, and running it is how that script proves what it built.
+release="$work/release"
+say "packaging the release"
+sh .github/scripts/release-package.sh "$version" "$release" x86_64 >>"$journal" 2>&1
+
+archive="$release/niwa-$version-macos-x86_64.tar.gz"
+[ -f "$archive" ] || fail "the packaging left no $archive"
+
+# Served on the loopback and nowhere else. A port on every interface
+# would be a port on GitHub's network, which no part of this needs.
+port=8117
+say "serving the release on 127.0.0.1:$port"
+(cd "$release" && python3 -m http.server "$port" --bind 127.0.0.1 >>"$journal" 2>&1) &
+served=$!
+trap 'kill "$served" 2>/dev/null || true' EXIT
+# The server is a Python process starting, not a network round trip.
+# Ten one-second knocks is far past it and ends a server that never
+# came up.
+knocked=0
+until curl -fsS --max-time 5 "http://127.0.0.1:$port/niwa-$version-macos-x86_64.tar.gz.sha256" -o /dev/null; do
+	knocked=$((knocked + 1))
+	[ "$knocked" -lt 10 ] || fail "nothing answered on 127.0.0.1:$port"
+	sleep 1
+done
+
+# The installer walks on when a config is in place and a terminal
+# opens. This job has no terminal, so it lays the binary, wires PATH
+# and prints the steps, which is the shape being proved here.
+say "installing the way a person does"
+NIWA_RELEASE_BASE="http://127.0.0.1:$port" NIWA_VERSION="$version" sh install.sh >>"$journal" 2>&1
+
+niwa="$HOME/.local/bin/niwa"
+[ -x "$niwa" ] || fail "the installer laid no binary at $niwa"
+
+# The assertion the whole job exists for. A universal binary would
+# report both; what is installed here must be the x86_64 half.
+held="$(file "$niwa")"
+say "binary · $held"
+case "$held" in
+*x86_64*) ;;
+*) fail "the installed binary is not x86_64" ;;
+esac
+say "version · $("$niwa" --version)"
+
+# A config small enough to read in one look, declaring one file inside
+# the home and nothing else. What is being proved is that the verbs
+# run on this machine, not what they can do.
+config="$HOME/.config/niwa"
+mkdir -p "$config"
+cat >"$config/init.luau" <<'LUAU'
+local niwa = require("@niwa")
+
+niwa.file("~/.niwa-intel-smoke", { content = "the intel smoke wrote this\n" })
+LUAU
+
+say "applying"
+"$niwa" apply --yes >>"$journal" 2>&1
+[ -f "$HOME/.niwa-intel-smoke" ] || fail "the apply laid no ~/.niwa-intel-smoke"
+
+say "doctor"
+"$niwa" doctor >>"$journal" 2>&1
+
+say "undoing"
+"$niwa" undo --yes >>"$journal" 2>&1
+[ ! -e "$HOME/.niwa-intel-smoke" ] || fail "the undo left ~/.niwa-intel-smoke standing"
+
+say "uninstalling"
+"$niwa" uninstall --yes >>"$journal" 2>&1
+[ ! -e "$niwa" ] || fail "the uninstall left the binary standing"
+[ ! -e "$HOME/.local/share/niwa" ] || fail "the uninstall left ~/.local/share/niwa standing"
+
+say "the x86_64 build installs, applies, undoes and uninstalls"
