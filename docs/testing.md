@@ -108,34 +108,53 @@ its rows say would fail a niwa that is behaving as designed. L3 holds
 only the plan items whose identity is a file or a link, because a
 package's presence is the package manager's own ledger. L4 claims
 nothing per item, because the row says predictions past the first
-change are approximate. L5 does not run `--deep`, because the row
-names the expensive checks separately.
+change are approximate. L4 reads the pending direction only where the
+plan promised a file or a link it would create, because that is the
+one pending item whose absence afterwards a mark can see: a rendered
+file pends on a drifted acknowledgement even where the render makes
+the bytes already on disk. L5 does not run `--deep`, because the row
+names the expensive checks separately, and it holds the ending to
+exit 0, which is the row's own text.
+
+A law does not always read every row it is bound to. L1 reads C01-01 and never C05-30: the scenario vocabulary
+declares no `once`, so no machine it judges holds a marker for the
+second apply to leave alone. L2 reads C09-03 and never the naming
+half of C09-05, for the same reason. L4 reads C07-01 on every machine
+that still has a binary, and C07-05 only where a plan and the apply
+after it stood adjacent. What a run actually read is what the
+citation block prints.
 
 Every law scopes itself. L1 needs two applies of one config standing
 adjacent, L2 an undo after an apply, L6 an uninstall in the steps;
 where the precondition is absent the law reports that it does not
 apply. L3, L4 and L5 read an injected verb, so they do not apply to a
-scenario that uninstalled niwa: there is no binary left to ask. The
-green line names the laws that judged each scenario.
+scenario that uninstalled niwa: there is no binary left to ask. Such
+a machine is judged by L6 alone. The green line names the laws that
+judged each scenario.
 
 `drills/runner/src/laws/carve.rs` holds what no law reads as a change
 to the machine, each entry with the row that allows it: niwa's own
-per-machine state, the two XDG directories it makes on the way there,
-and the stamp, which carries the second an apply ran in. Too wide and
-a law can never fail; too narrow and a law is stricter than its rows.
-Each law has a negative-control test that makes it fail against a
-hand-built machine.
+per-machine state, and the two XDG directories it makes on the way
+there. The stamp is carved for a diff that spans an apply and for no
+other, because an apply is the one verb that writes it and it carries
+the second that apply ran in. Too wide and a law can never fail; too
+narrow and a law is stricter than its rows. Each law has a
+negative-control test that makes it fail against a hand-built
+machine.
 
 A scenario that fails keeps its machine, and the runner writes two
-files into it: `drill/laws/diff.txt`, everything that moved from
-before the first step to the end, and `drill/laws/verdict.txt`, one
-line per law with the rows it is bound to.
+files into it: `drill/laws/diff.txt` and `drill/laws/verdict.txt`.
+The diff is everything that moved from before the first step to the
+end, and then what each injected verb moved after that, so a law the
+injected plan or doctor broke has its cause in the file. The verdict
+is one line per law with the rows it is bound to.
 
 After a whole green run, `drills run` prints a citation block: one
-line per law naming its rows and every scenario it judged, in the
-`drill:<scenario-id>` form the matrix checker already resolves. A
-filtered run prints none, because a law's tokens are a claim about
-the suite and half a suite cannot make one.
+line per claims matrix row, naming the law that read it and every
+scenario that answered for it, in the `drill:<scenario-id>` form the
+matrix checker already resolves. A row nothing read is not printed. A
+filtered run prints no block at all, because the tokens are a claim
+about the suite and half a suite cannot make one.
 
 ## Asking the call ledger
 
@@ -155,22 +174,27 @@ when its turn comes, so a query placed after step six sees step six's
 calls and nothing later. The pass that judges the laws runs its
 injected verbs at step zero, where no query can see them.
 
-A pattern matches whole words from the start of the invocation, which
-is the same string a refusal prints. `brew install` covers `brew
-install hello broken`, and `hello` matches nothing at all. A pattern whose
-first word names no tool in `drills/contracts` is refused before the
-machine is built, because a query that can never match asserts
-nothing. A line the ledger's own size cap cut is named rather than
-answered. The words it lost may be the words the pattern wanted.
+A pattern is matched element by element against the tool and its
+arguments, and covers a longer invocation of the same shape. `brew
+install` covers `brew install hello broken`, and `hello` matches
+nothing at all. No pattern can match across the boundary between two
+arguments: a script `osascript -e` carries holds its spaces inside
+one argument, and a pattern reaches the arguments before it. A
+pattern whose first word names no tool in `drills/contracts` is
+refused before the machine is built, because a query that can never
+match asserts nothing. A line the ledger's own size cap cut is named
+rather than answered, when it is a line the query could have been
+about. The words it lost may be the words the pattern wanted.
 
 `unchanged_since` counts one pattern and needs one; `none_since` is
 about every call and takes none. One predicate, two words, each bound
 to its one legitimate reading.
 
 Ordering rests on C11-01. Resource work is program-ordered, and the
-only concurrency is the prefetch. A unit test spawns sixteen shims at
-once against a planted machine and holds the ledger to sixteen whole
-lines, so a query never answers from a file a race tore.
+only concurrency is the prefetch. An integration test spawns sixteen
+shims against a planted machine, holds them at a gate it opens once
+all of them are running, and holds the ledger to sixteen whole lines,
+so a query never answers from a file a race tore.
 
 ## Harvesting the contracts
 

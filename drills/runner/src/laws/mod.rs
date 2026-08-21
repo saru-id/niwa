@@ -247,9 +247,9 @@ struct Injected {
 /// never a wounded one. The calls it makes land in the ledger at step
 /// zero, where no scenario's own query can see them.
 ///
-/// `screens` is what each step printed, one entry per step, and empty
-/// where the step printed nothing. L4 reads the plan steps' own
-/// screens.
+/// `screens` is what each step printed, one entry per step, holding
+/// nothing where the step printed nothing. L4 reads the screens the
+/// plan steps left.
 pub fn judge(
     sandbox: &Sandbox,
     steps: &[Step],
