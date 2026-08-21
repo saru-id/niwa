@@ -148,17 +148,35 @@ pub mod drive {
     const NAME_CAP: usize = 32;
 
     /// One thing a scenario's machine gets when its verdict is in.
-    ///
-    /// The order is the meaning: the artifacts come off the guest
-    /// before anything stops it, because a guest that is already gone
-    /// answers nothing.
     #[derive(Debug, PartialEq, Eq)]
     pub enum Teardown {
-        /// Copy the journal, the state, the config and the ledger
-        /// back under `target/drills/real/<scenario>/`.
-        Pull,
         Stop,
         Delete,
+    }
+
+    /// Why a guest is not up.
+    ///
+    /// The two are different machines to fix. The gate is this
+    /// computer refusing the route before the packet leaves, and no
+    /// guest can answer through it; everything else is the guest. The
+    /// reason is a type rather than a sentence, so `doctor` reads what
+    /// happened rather than the words it was written in.
+    pub enum Unbooted {
+        /// The guest took an address and the operating system refused
+        /// to route to it. That is the Local Network permission.
+        Gate(String),
+        /// The clone, the boot, or the key the guest never took.
+        Cold(String),
+    }
+
+    impl Unbooted {
+        /// What happened, for a report that answers the four
+        /// questions.
+        pub fn happened(&self) -> &str {
+            match self {
+                Self::Gate(happened) | Self::Cold(happened) => happened,
+            }
+        }
     }
 
     /// Copy an image into a clone of its own. tart clones copy on
@@ -243,19 +261,16 @@ pub mod drive {
 
     /// What happens to one scenario's clone, in order.
     ///
-    /// A failure's artifacts are pulled whatever else happens: a
-    /// machine that is kept can still be read from `target/`, and a
-    /// machine that is not is only its artifacts. A kept machine is
-    /// stopped and never deleted, so `tart run` opens it again where
-    /// it stood.
-    pub fn teardown(green: bool, kept: bool) -> Vec<Teardown> {
-        if green {
-            return vec![Teardown::Stop, Teardown::Delete];
-        }
+    /// A kept machine is stopped and never deleted, so `tart run`
+    /// opens it again where it stood. Everything else goes away. What
+    /// a failure leaves is already on this computer by the time any
+    /// of this runs: `real.rs` pulls the artifacts first, because a
+    /// guest that is already gone answers nothing.
+    pub fn teardown(kept: bool) -> Vec<Teardown> {
         if kept {
-            return vec![Teardown::Pull, Teardown::Stop];
+            return vec![Teardown::Stop];
         }
-        vec![Teardown::Pull, Teardown::Stop, Teardown::Delete]
+        vec![Teardown::Stop, Teardown::Delete]
     }
 
     /// How long one `tart` invocation that is not a boot may take. A
@@ -288,6 +303,12 @@ pub mod drive {
 
     /// A guest that is up: the clone it is, the address it answered
     /// on, and the `tart run` holding it open.
+    ///
+    /// It is also what owns the clone. From the moment `tart clone`
+    /// answers there is a machine on this computer, and this holds
+    /// it: a boot that never finished takes the clone, the child and
+    /// the key pair away as it drops, so no way out of `boot` leaves
+    /// a guest behind.
     pub struct Running {
         pub name: String,
         pub ip: String,
@@ -297,6 +318,10 @@ pub mod drive {
         /// The `tart run` that holds the guest open. A guest whose
         /// run is gone is a guest that is gone.
         held: Option<Child>,
+        /// Whether the clone has already been taken away. Dropping is
+        /// the last chance to take one away, and it must not repeat
+        /// what `taken` has done.
+        gone: bool,
     }
 
     /// Everything a boot needs to know about the image it is cloning.
@@ -316,25 +341,34 @@ pub mod drive {
         /// address and refused port 22 at once is the Local Network
         /// gate; one that took an address and never answered is still
         /// booting. Each of the three says so.
-        pub fn boot(pin: &Pin, name: &str, payload: &Path, keys: &Path) -> Result<Self, String> {
-            ran(&clone(pin.image, name), TART)?;
+        pub fn boot(pin: &Pin, name: &str, payload: &Path, keys: &Path) -> Result<Self, Unbooted> {
+            ran(&clone(pin.image, name), TART).map_err(Unbooted::Cold)?;
+            // The clone exists from here, so the guest owns it before
+            // anything else is tried. Every way out of this function
+            // that is not a booted guest drops it, and dropping it is
+            // what takes the clone away.
+            let mut guest = Self {
+                name: name.to_string(),
+                ip: String::new(),
+                key: keys.join(name),
+                held: None,
+                gone: false,
+            };
             let mut held = Command::new("tart");
             held.args(run(name, payload))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            let held = held
-                .spawn()
-                .map_err(|error| format!("the guest was not started: {error}"))?;
-            let mut guest = Self {
-                name: name.to_string(),
-                ip: String::new(),
-                key: keys.join(name),
-                held: Some(held),
-            };
-            guest.ip = ran(&ip(name), BOOT)?.trim().to_string();
+            guest.held =
+                Some(held.spawn().map_err(|error| {
+                    Unbooted::Cold(format!("the guest was not started: {error}"))
+                })?);
+            guest.ip = ran(&ip(name), BOOT)
+                .map_err(Unbooted::Cold)?
+                .trim()
+                .to_string();
             guest.reachable()?;
-            guest.key(pin)?;
+            guest.key(pin).map_err(Unbooted::Cold)?;
             // A Mac that has just logged in is still writing its own
             // ~/Library, and a law that read the machine through that
             // would fail on the system's work rather than on niwa's.
@@ -349,35 +383,50 @@ pub mod drive {
 
         /// Wait for the guest's ssh port to answer, and say which of
         /// the three things a silence was.
-        fn reachable(&self) -> Result<(), String> {
+        ///
+        /// A route the operating system will not carry is the gate. A
+        /// port that answers with a refusal is a guest that is up
+        /// with no sshd on it, which no permission would mend. A
+        /// silence is a guest that is still booting.
+        fn reachable(&self) -> Result<(), Unbooted> {
             let address: SocketAddr = format!("{}:22", self.ip)
                 .parse()
-                .map_err(|_| format!("{} is no address", self.ip))?;
+                .map_err(|_| Unbooted::Cold(format!("{} is no address", self.ip)))?;
             let until = Instant::now() + BOOT;
+            let mut unroutable = 0usize;
             let mut refused = 0usize;
             while Instant::now() < until {
                 match TcpStream::connect_timeout(&address, ANSWER) {
                     Ok(_) => return Ok(()),
-                    // A route that is refused outright is the gate:
                     // macOS answers a process with no Local Network
                     // permission before the packet ever leaves.
-                    Err(error) if unroutable(&error) => refused += 1,
+                    Err(error) if gated(&error) => unroutable += 1,
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                        refused += 1;
+                    }
                     Err(_) => {}
                 }
                 std::thread::sleep(KNOCK);
             }
-            if refused > 0 {
-                return Err(format!(
-                    "{} took an address and then refused port 22 at once, {refused} times over; \
+            if unroutable > 0 {
+                return Err(Unbooted::Gate(format!(
+                    "{} took an address and the route to it was refused {unroutable} times over; \
                      that is the Local Network permission and not the guest",
                     self.name
-                ));
+                )));
             }
-            Err(format!(
+            if refused > 0 {
+                return Err(Unbooted::Cold(format!(
+                    "{} answered port 22 with a refusal {refused} times over, so sshd is not up on \
+                     that guest",
+                    self.name
+                )));
+            }
+            Err(Unbooted::Cold(format!(
                 "{} took an address and never answered on port 22 inside {} seconds",
                 self.name,
                 BOOT.as_secs()
-            ))
+            )))
         }
 
         /// Put a key of this run's own into the guest, and use the
@@ -429,25 +478,51 @@ pub mod drive {
             ))
         }
 
-        /// Stop the guest and delete it, in the order `teardown` says.
-        /// What could not be done is named; nothing here stops the
-        /// rest of it happening.
-        pub fn take_away(&mut self, steps: &[Teardown]) -> Vec<String> {
-            let mut trouble = Vec::new();
-            for step in steps {
+        /// Take this guest away: stop it, delete it unless it is
+        /// kept, reap the `tart run` holding it open, and take the
+        /// key pair with it.
+        ///
+        /// A kept machine keeps its key, because that key is how the
+        /// person reaching it again gets in. What could not be done
+        /// is printed; nothing here stops the rest of it happening,
+        /// and a guest half taken away is worse than none.
+        pub fn taken(mut self, kept: bool) {
+            self.away(kept);
+        }
+
+        fn away(&mut self, kept: bool) {
+            for step in teardown(kept) {
                 let done = match step {
-                    Teardown::Pull => Ok(String::new()),
                     Teardown::Stop => ran(&stop(&self.name), TART),
                     Teardown::Delete => ran(&delete(&self.name), TART),
                 };
                 if let Err(happened) = done {
-                    trouble.push(happened);
+                    eprintln!("  {happened}");
                 }
             }
             if let Some(mut held) = self.held.take() {
                 let _ = held.wait();
             }
-            trouble
+            if !kept {
+                let _ = std::fs::remove_file(&self.key);
+                let _ = std::fs::remove_file(self.key.with_extension("pub"));
+            }
+            self.gone = true;
+        }
+    }
+
+    /// A guest nobody took away is taken away here.
+    ///
+    /// It is the boot's own safety net: a clone exists from the
+    /// moment `tart clone` answers, and a boot that fails after that
+    /// point would otherwise leave a machine standing that only
+    /// `drills doctor` would ever find.
+    impl Drop for Running {
+        fn drop(&mut self) {
+            if self.gone {
+                return;
+            }
+            self.away(false);
         }
     }
 
@@ -473,15 +548,16 @@ pub mod drive {
         "PreferredAuthentications=password",
     ];
 
-    /// Is this the operating system saying the address cannot be
-    /// reached at all? That is the Local Network gate's own answer,
-    /// and it is not a guest that is still booting.
-    fn unroutable(error: &std::io::Error) -> bool {
+    /// Is this the operating system saying it will not carry the
+    /// route at all? That is the Local Network gate's own answer.
+    ///
+    /// A refused connection is not here. A refusal comes from the
+    /// guest's own network stack, which means the packet reached it:
+    /// what is missing then is sshd, not the permission.
+    fn gated(error: &std::io::Error) -> bool {
         matches!(
             error.kind(),
-            std::io::ErrorKind::HostUnreachable
-                | std::io::ErrorKind::NetworkUnreachable
-                | std::io::ErrorKind::ConnectionRefused
+            std::io::ErrorKind::HostUnreachable | std::io::ErrorKind::NetworkUnreachable
         )
     }
 
@@ -764,26 +840,13 @@ pub mod drive {
             assert_eq!(ip("drill-x-1")[2], BOOT.as_secs().to_string());
         }
 
-        /// Green takes the machine away. A failure keeps its artifacts
-        /// whatever else happens, and the machine that is kept is
-        /// stopped where it stood rather than deleted.
+        /// A machine that is kept is stopped where it stood rather
+        /// than deleted, so `tart run` opens it again. Every other
+        /// machine goes away.
         #[test]
-        fn a_green_machine_goes_away_and_a_kept_one_stands() {
-            assert_eq!(teardown(true, false), [Teardown::Stop, Teardown::Delete]);
-            assert_eq!(teardown(false, true), [Teardown::Pull, Teardown::Stop]);
-            assert_eq!(
-                teardown(false, false),
-                [Teardown::Pull, Teardown::Stop, Teardown::Delete]
-            );
-        }
-
-        /// Artifacts come off the guest before anything stops it: a
-        /// guest that is already gone answers nothing.
-        #[test]
-        fn the_artifacts_are_pulled_before_the_machine_is_touched() {
-            for kept in [true, false] {
-                assert_eq!(teardown(false, kept).first(), Some(&Teardown::Pull));
-            }
+        fn a_kept_machine_stands_and_every_other_one_goes_away() {
+            assert_eq!(teardown(true), [Teardown::Stop]);
+            assert_eq!(teardown(false), [Teardown::Stop, Teardown::Delete]);
         }
 
         /// One failure of a run is read, and the rest answer through

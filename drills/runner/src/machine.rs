@@ -128,13 +128,18 @@ const STUB: Deadlines = Deadlines {
 /// the answer crosses an ssh connection: five minutes is far past the
 /// slowest verb the catalog has and short of a run that has wedged. A
 /// hand command lays a few files, which a real filesystem does in
-/// seconds rather than in milliseconds. The installer fetches an
-/// archive, checks it and lays a binary, and the fetch is a network
-/// nothing here controls.
+/// seconds rather than in milliseconds.
+///
+/// The installer is three waits in one, so its number is the sum of
+/// them: 300 seconds for the Command Line Tools, which is Apple's
+/// servers and not this computer, 60 for the archive and the checksum
+/// beside it, and the run deadline again for the `niwa apply` the
+/// installer ends with on a machine that has a config. Twelve minutes
+/// is that sum with room over it.
 const REAL: Deadlines = Deadlines {
     run: Duration::from_mins(5),
     hand: Duration::from_mins(2),
-    install: Duration::from_mins(5),
+    install: Duration::from_mins(12),
     injected: Duration::from_mins(5),
 };
 
@@ -163,10 +168,33 @@ pub struct Guest {
     pub payload: PathBuf,
     /// The paths this guest's operating system moves while nothing
     /// else is running, harvested and frozen against the image pin.
-    pub churn: Vec<String>,
+    pub churn: Churn,
     /// The release this run serves, at the address this guest reaches
     /// the serving computer at. A run that serves none has none.
     pub release: Option<crate::release::Release>,
+}
+
+/// What one image's operating system moves while nothing else is
+/// running, and where that reading is frozen.
+///
+/// The file travels with the paths because a machine that moved
+/// outside the list has to say which list it was held to.
+#[derive(Clone)]
+pub struct Churn {
+    /// The list's name under `drills/churn/`.
+    pub file: String,
+    pub paths: Vec<String>,
+}
+
+/// Everything the machine holds, in the two parts a law keeps apart.
+pub struct Marked {
+    /// The machine as a law reads it. What the frozen list names is
+    /// not in here.
+    pub held: Mark,
+    /// The paths the frozen list named. They are kept rather than
+    /// dropped, so a machine that moved can still be told apart into
+    /// the operating system's work and everything else.
+    pub churn: Mark,
 }
 
 pub struct Machine {
@@ -178,8 +206,8 @@ pub struct Machine {
     knobs: Vec<(String, String)>,
     /// The paths this machine's operating system moves on its own. A
     /// stub machine has an operating system above it and none of its
-    /// own, so its list is empty.
-    churn: Vec<String>,
+    /// own, so it has no list.
+    churn: Option<Churn>,
     /// Where this machine fetches the release the run serves, when
     /// the run serves one.
     release: Option<crate::release::Release>,
@@ -282,7 +310,7 @@ impl Machine {
                 .take(if world == World::Real { 0 } else { usize::MAX })
                 .chain(knobs.iter().cloned())
                 .collect(),
-            churn: churn.unwrap_or_default(),
+            churn,
             release,
         };
         match (&machine.transport, share) {
@@ -441,18 +469,6 @@ impl Machine {
         roots
     }
 
-    /// Can a snapshot hold this machine's screens?
-    ///
-    /// A stub machine's places are a temporary directory, and the
-    /// runner takes them back out of a transcript before it compares
-    /// one. A real machine's places are `/Users/admin` and
-    /// `/opt/homebrew`, which are the real world's own spelling and
-    /// not a sandbox's, so a screen from one is read by its needles
-    /// rather than held whole.
-    pub const fn spellable(&self) -> bool {
-        self.places.own.is_some()
-    }
-
     /// How long a step of each kind may take here.
     pub const fn deadlines(&self) -> &'static Deadlines {
         if self.places.own.is_some() {
@@ -566,26 +582,35 @@ impl Machine {
         self.transport.send(bytes, to)
     }
 
-    /// Everything the machine holds, as a law reads it.
-    pub fn mark(&self) -> Result<Mark, String> {
+    /// Everything the machine holds, in the two parts a law keeps
+    /// apart.
+    ///
+    /// The paths the operating system moves on its own are taken out
+    /// here rather than in front of each law, so every law reads one
+    /// machine and there is one place the two lists meet. They are
+    /// set aside rather than dropped: a machine that moved is either
+    /// the operating system doing what the frozen list says it does,
+    /// or something nobody wrote down, and the runner has to be able
+    /// to say which.
+    pub fn mark(&self) -> Result<Marked, String> {
         let answered = match self.ask(&Request::Mark {
             roots: self.roots(),
         }) {
             Response::Mark(answered) => answered,
             otherwise => return Err(unanswered(&otherwise)),
         };
-        // The paths the operating system moves on its own are taken
-        // out here rather than in front of each law, so every law
-        // reads one machine and there is one place the two lists
-        // meet. What is left is the machine as niwa left it, and a
-        // path that moved and is on neither list is a law's to fail
-        // on: a machine that moves under a law is a fact about the
-        // image, never a flake.
+        let listed = self.churn.as_ref().map(|churn| churn.paths.as_slice());
         answered.map(|held| {
-            held.into_iter()
-                .filter(|(path, _)| !crate::churn::covers(&self.churn, path))
-                .collect()
+            let (churn, held) = held
+                .into_iter()
+                .partition(|(path, _)| crate::churn::covers(listed.unwrap_or_default(), path));
+            Marked { held, churn }
         })
+    }
+
+    /// The frozen list this machine is held to, when it has one.
+    pub const fn churn(&self) -> Option<&Churn> {
+        self.churn.as_ref()
     }
 
     /// What stands at one path on the machine.
@@ -1266,7 +1291,7 @@ mod tests {
             transport: Transport::Local,
             disposal: Disposal::None,
             knobs: Vec::new(),
-            churn: Vec::new(),
+            churn: None,
             release: None,
         };
         let walked: Vec<(String, String, Option<usize>)> = machine
@@ -1306,7 +1331,7 @@ mod tests {
             transport: Transport::Local,
             disposal: Disposal::None,
             knobs: Vec::new(),
-            churn: Vec::new(),
+            churn: None,
             release: None,
         }
     }

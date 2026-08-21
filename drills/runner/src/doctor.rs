@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use crate::images::{FILE, Images, STAMP};
 use crate::vm;
+use crate::vm::drive::Unbooted;
 
 /// How long one reading of this computer may take. `tart list` walks
 /// the image store and `df` asks the kernel; thirty seconds is far
@@ -43,6 +44,9 @@ pub struct Asked {
     pub reap: bool,
     /// Harvest what one base state's image moves on its own.
     pub churn: Option<String>,
+    /// Harvest against no frozen list at all, so the window is read
+    /// from nothing rather than added to.
+    pub unseeded: bool,
 }
 
 /// `drills doctor`, in the one of its four shapes that was asked for.
@@ -51,7 +55,7 @@ pub fn verb(repo: &Path, asked: &Asked) -> ExitCode {
         return stamp(repo, state);
     }
     if let Some(state) = &asked.churn {
-        return churn(repo, state);
+        return churn(repo, state, asked.unseeded);
     }
     if asked.reap {
         return reap(repo);
@@ -187,17 +191,23 @@ fn present(images: &Images, repo: &Path, machines: &[vm::Listed]) -> Vec<Found> 
             )));
             continue;
         }
-        // The churn list is harvested from a boot, so an image can
-        // be here with none frozen yet. A doctor that named the file
-        // either way would be claiming a reading nobody made.
-        let churn = if crate::churn::frozen(repo, &image.churn) {
-            format!("churn {} is frozen", image.churn)
-        } else {
-            format!(
-                "no churn is frozen yet; harvest it with drills doctor --churn {}",
-                image.state
-            )
-        };
+        // The churn list is harvested from a boot, so an image can be
+        // here with none frozen yet. That image cannot be run on: with
+        // no list, every path macOS moves reads as niwa's work. So an
+        // image is only well when its list is there and reads back
+        // against this pin.
+        if let Err(refused) = crate::churn::load(repo, images, image) {
+            found.push(Found::Ill(refusal(
+                &doing,
+                &refused,
+                &format!(
+                    "harvest the list with drills doctor --churn {}, then freeze what is the \
+                     operating system's",
+                    image.state
+                ),
+            )));
+            continue;
+        }
         // The digest is the whole pin for an image from a registry, so
         // its name being here is the check. A derived image has no
         // digest, and the stamp that stands in for one is inside it,
@@ -207,8 +217,8 @@ fn present(images: &Images, repo: &Path, machines: &[vm::Listed]) -> Vec<Found> 
             |recipe| format!("built by {recipe}, and the witness reads its stamp"),
         );
         found.push(Found::Well(format!(
-            "✓ image · {} · {name} is here · {pinned} · reached as {} · {churn}",
-            image.state, image.user
+            "✓ image · {} · {name} is here · {pinned} · reached as {} · churn {} is frozen",
+            image.state, image.user, image.churn
         )));
     }
     found
@@ -318,7 +328,7 @@ fn booted(repo: &Path, images: &Images, fresh: bool) -> (Found, Vec<Found>) {
                 gate.get_or_insert_with(Witness::gate);
                 witnesses.push(witness.told(repo, images, image));
             }
-            Err(Refused::Gate(happened)) => {
+            Err(Unbooted::Gate(happened)) => {
                 gate = Some(Found::Ill(refusal(
                     "checking the Local Network permission",
                     &happened,
@@ -330,7 +340,7 @@ fn booted(repo: &Path, images: &Images, fresh: bool) -> (Found, Vec<Found>) {
                     "grant the Local Network permission, then run drills doctor again",
                 )));
             }
-            Err(Refused::Boot(happened)) => {
+            Err(Unbooted::Cold(happened)) => {
                 gate.get_or_insert_with(|| {
                     Found::Ill(refusal(
                         "checking the Local Network permission",
@@ -359,7 +369,7 @@ fn booted(repo: &Path, images: &Images, fresh: bool) -> (Found, Vec<Found>) {
 /// because those two are the whole of what it is a reading of. A
 /// second boot of the same pair would say the same thing and cost
 /// three and a half minutes.
-fn reading(repo: &Path, image: &crate::images::Image, fresh: bool) -> Result<Witness, Refused> {
+fn reading(repo: &Path, image: &crate::images::Image, fresh: bool) -> Result<Witness, Unbooted> {
     if !fresh
         && let Some(held) = Witness::cached(repo, &image.state)
         && held.image == image.name()
@@ -372,16 +382,16 @@ fn reading(repo: &Path, image: &crate::images::Image, fresh: bool) -> Result<Wit
     Ok(witness)
 }
 
-/// Why a witness could not be read.
-enum Refused {
-    /// The guest took an address and the operating system refused the
-    /// route. That is the grant and not the guest.
-    Gate(String),
-    Boot(String),
-}
-
 /// What one boot of one pinned image proved.
+///
+/// Every property the catalog stands on is a yes or a no the guest
+/// answered, and the record is what a person reads out of
+/// `witness-<state>.json`, so each one keeps its own name.
 #[derive(serde::Serialize, serde::Deserialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each one is a question the guest answered for itself"
+)]
 struct Witness {
     /// The image, digest and all.
     image: String,
@@ -398,6 +408,13 @@ struct Witness {
     session: bool,
     /// Whether the payload share arrived where the runner mounts it.
     payload: bool,
+    /// Whether the guest's account holds a key of anybody else's.
+    ///
+    /// An image is built over a connection, and a connection leaves a
+    /// key behind. A key baked into an image is a credential every
+    /// clone of it would take, so the recipe removes what it left and
+    /// this is what says the recipe did.
+    keys: bool,
     /// What the guest holds at `/etc/niwa-drill-image`, on one line.
     /// A derived image's whole pin is this; an image from a registry
     /// leaves none and answers `none`.
@@ -426,27 +443,27 @@ impl Witness {
 
     /// Boot one clone of the pinned image and ask it everything at
     /// once. The guest is taken away whatever it answered.
-    fn read(repo: &Path, image: &crate::images::Image) -> Result<Self, Refused> {
+    fn read(repo: &Path, image: &crate::images::Image) -> Result<Self, Unbooted> {
         let under = repo.join(crate::real::UNDER);
         let share = under.join("witness-payload");
-        std::fs::create_dir_all(&share)
-            .map_err(|error| Refused::Boot(format!("{} was not made: {error}", share.display())))?;
+        std::fs::create_dir_all(&share).map_err(|error| {
+            Unbooted::Cold(format!("{} was not made: {error}", share.display()))
+        })?;
         std::fs::write(share.join(MOUNTED), MOUNTED)
-            .map_err(|error| Refused::Boot(format!("the payload was not laid: {error}")))?;
+            .map_err(|error| Unbooted::Cold(format!("the payload was not laid: {error}")))?;
         let pin = vm::drive::Pin {
             image: &image.name(),
             user: &image.user,
             password: &image.password,
         };
         let name = vm::drive::named(&format!("witness-{}", image.state), 0);
-        let mut running = vm::drive::Running::boot(&pin, &name, &share, &under.join("keys"))
-            .map_err(|happened| {
-                if happened.contains("Local Network") {
-                    Refused::Gate(happened)
-                } else {
-                    Refused::Boot(happened)
-                }
-            })?;
+        let running = vm::drive::Running::boot(&pin, &name, &share, &under.join("keys"))?;
+        // The key this run put there is the one key the account may
+        // hold. Anything beside it came with the image, which is a
+        // credential every clone of that image would take.
+        let ours = std::fs::read_to_string(running.key.with_extension("pub"))
+            .map(|held| held.trim().to_string())
+            .unwrap_or_default();
         let answered = vm::drive::asked(
             &running.host(&image.user),
             &running.key,
@@ -455,25 +472,22 @@ impl Witness {
                  sudo -n true && echo yes || echo no; \
                  launchctl print gui/$(id -u) >/dev/null 2>&1 && echo yes || echo no; \
                  [ -f '{}/{MOUNTED}' ] && echo yes || echo no; \
+                 [ \"$({strangers})\" = 0 ] && echo yes || echo no; \
                  (cat {STAMP} 2>/dev/null || echo none) | tr '\\n' ' '; echo",
-                crate::real::SHARE
+                crate::real::SHARE,
+                strangers = strangers(&ours)
             ),
         );
-        let taken = running.take_away(&[vm::drive::Teardown::Stop, vm::drive::Teardown::Delete]);
-        let _ = std::fs::remove_file(&running.key);
-        let _ = std::fs::remove_file(running.key.with_extension("pub"));
-        for happened in taken {
-            eprintln!("  {happened}");
-        }
-        let answered = answered.map_err(Refused::Boot)?;
+        running.taken(false);
+        let answered = answered.map_err(Unbooted::Cold)?;
         let lines: Vec<&str> = answered
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
-        let [product, build, sudo, session, payload, stamp] = lines.as_slice() else {
-            return Err(Refused::Boot(format!(
-                "the guest answered {} lines and the witness asks six \u{b7} {}",
+        let [product, build, sudo, session, payload, keys, stamp] = lines.as_slice() else {
+            return Err(Unbooted::Cold(format!(
+                "the guest answered {} lines and the witness asks seven \u{b7} {}",
                 lines.len(),
                 answered.trim()
             )));
@@ -486,6 +500,7 @@ impl Witness {
             sudo: *sudo == "yes",
             session: *session == "yes",
             payload: *payload == "yes",
+            keys: *keys == "yes",
             stamp: (*stamp).to_string(),
         })
     }
@@ -513,6 +528,13 @@ impl Witness {
         if !self.payload {
             missing.push("the payload share did not arrive".to_string());
         }
+        if !self.keys {
+            missing.push(
+                "the account holds a key this run did not put there, so the image ships a \
+                 credential"
+                    .to_string(),
+            );
+        }
         if let Some(happened) = self.unstamped(repo, images, image) {
             missing.push(happened);
         }
@@ -536,14 +558,14 @@ impl Witness {
             )),
             Some(_) => Found::Well(format!(
                 "\u{2713} witness \u{b7} {} \u{b7} macOS {} ({}) \u{b7} key-only ssh, sudo -n, a \
-                 live login session and the payload share all answered{pinned}",
+                 live login session, the payload share and no key but this run's all answered{pinned}",
                 image.state, self.product, self.build
             )),
             // A number nobody read is not a pin, so the boot that
             // read one says which line to write it on.
             None => Found::Well(format!(
                 "\u{2713} witness \u{b7} {} \u{b7} macOS {} ({}) \u{b7} key-only ssh, sudo -n, a \
-                 live login session and the payload share all answered{pinned} \u{b7} {FILE} pins \
+                 live login session, the payload share and no key but this run's all answered{pinned} \u{b7} {FILE} pins \
                  no build yet; write build = \"{}\" on the {} image",
                 image.state, self.product, self.build, self.build, image.state
             )),
@@ -576,6 +598,20 @@ impl Witness {
             "the guest holds {STAMP} \"{held}\" and this tree's recipe makes \"{wanted}\""
         ))
     }
+}
+
+/// How many keys the guest's account holds that this run did not put
+/// there.
+///
+/// The count comes off `wc` rather than off `grep -c`, because grep
+/// exits 1 when it matches nothing and the count that matters here is
+/// nought. An account with no `authorized_keys` at all answers nought
+/// too, which is the image a recipe left clean.
+fn strangers(ours: &str) -> String {
+    format!(
+        "grep -v -F -x {} ~/.ssh/authorized_keys 2>/dev/null | wc -l | tr -d ' '",
+        crate::machine::quoted(ours)
+    )
 }
 
 /// A stamp on one line, however many the file holds and however the
@@ -737,8 +773,14 @@ fn ran(argv: &[String]) -> Result<(), String> {
 /// harvest of an image reads everything, and every harvest after it
 /// reads what the frozen list does not yet name. A harvest that finds
 /// nothing is the list holding.
-fn churn(repo: &Path, state: &str) -> ExitCode {
-    match harvested(repo, state) {
+///
+/// `unseeded` reads the window against no list at all, whatever is
+/// frozen. It is how a list is read again from nothing rather than
+/// only added to, which is what a list that has grown too wide needs:
+/// a blanket entry hides every path under it, and a harvest seeded
+/// with that entry would never name one of them again.
+fn churn(repo: &Path, state: &str, unseeded: bool) -> ExitCode {
+    match harvested(repo, state, unseeded) {
         Ok(report) => {
             print!("{report}");
             ExitCode::SUCCESS
@@ -757,7 +799,7 @@ fn churn(repo: &Path, state: &str) -> ExitCode {
 /// inside one.
 const WINDOW: Duration = Duration::from_mins(5);
 
-fn harvested(repo: &Path, state: &str) -> Result<String, String> {
+fn harvested(repo: &Path, state: &str, unseeded: bool) -> Result<String, String> {
     use std::fmt::Write as _;
     let unharvested = |detail: &str| {
         refusal(
@@ -785,25 +827,27 @@ fn harvested(repo: &Path, state: &str) -> Result<String, String> {
         password: &image.password,
     };
     let name = vm::drive::named(&format!("churn-{state}"), 0);
-    let mut running = vm::drive::Running::boot(&pin, &name, tier.payload(), tier.keys())
-        .map_err(|happened| unharvested(&happened))?;
+    let running = vm::drive::Running::boot(&pin, &name, tier.payload(), tier.keys())
+        .map_err(|refused| unharvested(refused.happened()))?;
     let host = running.host(&image.user);
-    let frozen = crate::churn::load(repo, &image.churn)?;
-    let held = read_the_window(&contracts, &niwa, &running, &image.user, &host, frozen);
-    for happened in running.take_away(&[vm::drive::Teardown::Stop, vm::drive::Teardown::Delete]) {
-        eprintln!("  {happened}");
-    }
-    let _ = std::fs::remove_file(&running.key);
-    let _ = std::fs::remove_file(running.key.with_extension("pub"));
+    let churn = crate::machine::Churn {
+        file: image.churn.clone(),
+        paths: crate::churn::seed(repo, &images, image, unseeded)?,
+    };
+    let held = read_the_window(&contracts, &niwa, &running, &image.user, &host, churn);
+    running.taken(false);
     let moved = held?;
+    let against = if unseeded {
+        "no frozen list at all".to_string()
+    } else {
+        format!("{}/{}.luau", crate::churn::DIRECTORY, image.churn)
+    };
     let mut report = format!(
-        "{} path{} moved on {state} in {} minutes that {}/{}.luau does not already name, with \
+        "{} path{} moved on {state} in {} minutes that {against} does not already name, with \
          niwa absent\n",
         moved.len(),
         if moved.len() == 1 { "" } else { "s" },
         WINDOW.as_secs() / 60,
-        crate::churn::DIRECTORY,
-        image.churn
     );
     for line in &moved {
         let _ = writeln!(report, "  {line}");
@@ -825,7 +869,7 @@ fn read_the_window(
     running: &vm::drive::Running,
     user: &str,
     host: &str,
-    frozen: Vec<String>,
+    churn: crate::machine::Churn,
 ) -> Result<Vec<String>, String> {
     let guest = crate::machine::Guest {
         vm: running.name.clone(),
@@ -833,7 +877,7 @@ fn read_the_window(
         key: running.key.clone(),
         home: PathBuf::from("/Users").join(user),
         payload: PathBuf::from(crate::real::SHARE),
-        churn: frozen,
+        churn,
         // A harvest runs no scenario and installs nothing: what it
         // reads is the machine moving on its own.
         release: None,
@@ -856,7 +900,7 @@ fn read_the_window(
     vm::drive::asked(host, &running.key, "zsh -lc true")?;
     std::thread::sleep(WINDOW / 2);
     let after = machine.mark()?;
-    Ok(crate::laws::snapshot::diff(&before, &after)
+    Ok(crate::laws::snapshot::diff(&before.held, &after.held)
         .iter()
         .map(crate::laws::snapshot::Change::spoken)
         .collect())
@@ -1053,6 +1097,7 @@ mod tests {
             sudo: true,
             session: true,
             payload: true,
+            keys: true,
             stamp: stamp.to_string(),
         };
         let wanted = images.stamp(repo, "lived-in").unwrap();

@@ -19,6 +19,7 @@ use std::path::Path;
 
 use mlua::Table;
 
+use crate::images::{Image, Images};
 use crate::luau;
 
 /// Where the frozen lists live, from the repository root.
@@ -28,15 +29,57 @@ const ID: &str = "churn";
 
 /// The paths this image moves on its own, in file order.
 ///
-/// A list nobody has harvested yet is no list, and that is not a
-/// refusal: the harvest is what writes one, and it needs a machine to
-/// run on before it can.
-pub fn load(repo: &Path, image: &str) -> Result<Vec<String>, String> {
-    let path = repo.join(DIRECTORY).join(format!("{image}.luau"));
-    let Ok(source) = std::fs::read_to_string(&path) else {
-        return Ok(Vec::new());
+/// A real-world run refuses an image whose list nobody has harvested:
+/// with no list every path the operating system moves reads as niwa's
+/// work, and a law would fail on the wrong machine's behavior. The
+/// harvest is what writes one, and `drills doctor --churn` is what
+/// runs on an image that has none yet.
+pub fn load(repo: &Path, images: &Images, image: &Image) -> Result<Vec<String>, String> {
+    let path = repo.join(DIRECTORY).join(format!("{}.luau", image.churn));
+    let source = match std::fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(luau::broke(
+                ID,
+                &format!(
+                    "no list is frozen for the {} image at {}; harvest one with drills doctor \
+                     --churn {}",
+                    image.state,
+                    path.display(),
+                    image.state
+                ),
+            ));
+        }
+        // A list that is there and unreadable is not a list nobody
+        // harvested. Reading it as an empty one would hand a law a
+        // machine that moves under it.
+        Err(error) => {
+            return Err(luau::broke(
+                ID,
+                &format!("{} could not be read: {error}", path.display()),
+            ));
+        }
     };
-    read(&source)
+    let (harvested, moves) = read(&source)?;
+    unpinned(images, image, &harvested).map_or(Ok(moves), Err)
+}
+
+/// The list a harvest starts from.
+///
+/// An image with none yet has an empty one, because the harvest is
+/// what writes the first. `unseeded` asks for an empty one whatever
+/// is frozen, which is how a list is read again from nothing rather
+/// than only added to.
+pub fn seed(
+    repo: &Path,
+    images: &Images,
+    image: &Image,
+    unseeded: bool,
+) -> Result<Vec<String>, String> {
+    if unseeded || !frozen(repo, &image.churn) {
+        return Ok(Vec::new());
+    }
+    load(repo, images, image)
 }
 
 /// Is a list frozen for this image?
@@ -44,28 +87,66 @@ pub fn frozen(repo: &Path, image: &str) -> bool {
     repo.join(DIRECTORY).join(format!("{image}.luau")).is_file()
 }
 
+/// What the harvest a list came from says it ran on.
+struct Harvested {
+    image: String,
+    digest: String,
+}
+
+/// Why this list is not this image's, if it is not.
+///
+/// A list is a reading of one image. Another image moves other
+/// things, so a list that outlived the pin it was harvested against
+/// is a law being held to a machine nobody read.
+fn unpinned(images: &Images, image: &Image, harvested: &Harvested) -> Option<String> {
+    let pinned = images.pinning(image)?;
+    if harvested.image == image.reference && harvested.digest == pinned {
+        return None;
+    }
+    Some(luau::broke(
+        ID,
+        &format!(
+            "the list was harvested on {} {} and {} pins {} {pinned}; harvest it again with drills \
+             doctor --churn {}",
+            harvested.image,
+            harvested.digest,
+            crate::images::FILE,
+            image.reference,
+            image.state
+        ),
+    ))
+}
+
 /// Does this list cover the path?
+pub fn covers(held: &[String], path: &str) -> bool {
+    held.iter().any(|held| covered(held, path))
+}
+
+/// Does one listed path cover this one?
 ///
 /// A trailing slash covers the directory and everything under it,
 /// which is how a cache whose file names are digests is named at all.
-pub fn covers(held: &[String], path: &str) -> bool {
-    held.iter().any(|held| {
-        held.strip_suffix('/').map_or_else(
-            || path == held,
-            |directory| path == directory || path.starts_with(held),
-        )
-    })
+///
+/// `laws/carve.rs` reads its own list with this. The two lists stay
+/// apart, because one is what niwa may leave and the other is what
+/// the operating system moves; the way a path is matched is the same
+/// question in both, and one answer to it is enough.
+pub fn covered(held: &str, path: &str) -> bool {
+    held.strip_suffix('/').map_or_else(
+        || path == held,
+        |directory| path == directory || path.starts_with(held),
+    )
 }
 
-/// The vocabulary a churn file runs in: a list, and the paths in it.
-/// Each entry is a path and the mechanism that moves it, and the
-/// reason is there so that nobody can widen the list without saying
-/// what widened it.
-fn read(source: &str) -> Result<Vec<String>, String> {
+/// The vocabulary a churn file runs in: a list, the harvest it came
+/// from, and the paths in it. Each entry is a path and the mechanism
+/// that moves it, and the reason is there so that nobody can widen
+/// the list without saying what widened it.
+fn read(source: &str) -> Result<(Harvested, Vec<String>), String> {
     let raised = |error: mlua::Error| luau::broke(ID, &error.to_string());
     let lua = luau::interpreter(ID).map_err(raised)?;
     let words = lua.create_table().map_err(raised)?;
-    for word in ["churn", "moves"] {
+    for word in ["churn", "moves", "harvested"] {
         words
             .set(
                 word,
@@ -81,6 +162,16 @@ fn read(source: &str) -> Result<Vec<String>, String> {
         .set_environment(environment)
         .call(())
         .map_err(raised)?;
+    // The header is the whole of what says which machine was read.
+    // A list without one is a list nobody can tie to an image.
+    let header: Table = listed
+        .get("harvested")
+        .map_err(|error| luau::broke(ID, &format!("harvested: {error}")))?;
+    luau::only(&header, &["image", "digest"], "the harvest", ID)?;
+    let harvested = Harvested {
+        image: luau::text(&header, "image", "the harvest", ID)?,
+        digest: luau::text(&header, "digest", "the harvest", ID)?,
+    };
     let mut held = Vec::new();
     for entry in listed.sequence_values::<Table>() {
         let entry = entry
@@ -100,7 +191,7 @@ fn read(source: &str) -> Result<Vec<String>, String> {
         }
         held.push(path);
     }
-    Ok(held)
+    Ok((harvested, held))
 }
 
 #[cfg(test)]
@@ -109,23 +200,80 @@ mod tests {
 
     use super::*;
 
+    const DIGEST: &str = "sha256:57a83b1b52f928f5b11b0963927178fd6c4cac52c315279f227c27cc5ab81587";
+
+    fn listed(body: &str) -> String {
+        format!(
+            "return churn {{\n\
+             \tharvested = harvested {{ image = \"ghcr.io/cirruslabs/macos-sequoia-vanilla\", \
+             digest = \"{DIGEST}\" }},\n{body}}}\n"
+        )
+    }
+
     #[test]
     fn a_list_reads_into_its_paths() {
-        let held = read(
-            "return churn {\n\
-             \tmoves { path = \"~/Library/Caches/\", why = \"the cache daemon\" },\n\
-             \tmoves { path = \"~/.zsh_sessions\", why = \"zsh writes one per login\" },\n\
-             }\n",
+        let (harvested, held) = read(&listed(
+            "\tmoves { path = \"~/Library/Caches/com.apple.helpd/\", why = \"helpd reindexes\" },\n\
+             \tmoves { path = \"~/.zsh_sessions\", why = \"zsh writes one per login\" },\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            held,
+            ["~/Library/Caches/com.apple.helpd/", "~/.zsh_sessions"]
+        );
+        assert_eq!(harvested.digest, DIGEST);
+    }
+
+    /// A list is a reading of one image, so it says which one, and a
+    /// list that says nothing is refused before a law reads it.
+    #[test]
+    fn a_list_that_names_no_harvest_is_refused() {
+        let refused = read("return churn {\n\tmoves { path = \"~/x\", why = \"a daemon\" },\n}\n")
+            .err()
+            .unwrap();
+        assert!(refused.contains("harvested"), "{refused}");
+    }
+
+    /// The list the drills ship reads back, and every one of them is
+    /// tied to the image it was harvested on.
+    #[test]
+    fn the_frozen_lists_agree_with_the_images_they_were_harvested_on() {
+        let repo = Path::new(crate::REPO);
+        let images = Images::load(repo).unwrap();
+        for image in images.all() {
+            assert!(
+                load(repo, &images, image).is_ok(),
+                "the {} list does not read back",
+                image.state
+            );
+        }
+    }
+
+    /// A list that outlived the pin it was harvested against is a law
+    /// held to a machine nobody read.
+    #[test]
+    fn a_list_harvested_on_another_image_is_refused() {
+        let repo = Path::new(crate::REPO);
+        let images = Images::load(repo).unwrap();
+        let image = images.state("factory-new").unwrap();
+        let refused = unpinned(
+            &images,
+            image,
+            &Harvested {
+                image: image.reference.clone(),
+                digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                    .to_string(),
+            },
         )
         .unwrap();
-        assert_eq!(held, ["~/Library/Caches/", "~/.zsh_sessions"]);
+        assert!(refused.contains("harvest it again"), "{refused}");
     }
 
     /// A path with no mechanism behind it is a law being widened
     /// quietly, which is the one thing this list must not allow.
     #[test]
     fn a_path_with_no_mechanism_is_refused() {
-        let refused = read("return churn {\n\tmoves { path = \"~/x\", why = \"\" },\n}\n")
+        let refused = read(&listed("\tmoves { path = \"~/x\", why = \"\" },\n"))
             .err()
             .unwrap();
         assert!(refused.contains("names no mechanism"), "{refused}");
@@ -144,12 +292,26 @@ mod tests {
         assert!(!covers(&held, "~/Library/Preferences/x"));
     }
 
-    /// An image nobody has harvested a list for yet has none, and
-    /// that is not a refusal.
+    /// A run refuses an image nobody has harvested a list for: with
+    /// no list, everything the operating system moves reads as
+    /// niwa's. The harvest is the one thing that may start from none.
     #[test]
-    fn an_image_with_no_list_yet_has_none() {
-        let repo = tempfile::tempdir().unwrap();
-        assert!(load(repo.path(), "factory-new").unwrap().is_empty());
-        assert!(!frozen(repo.path(), "factory-new"));
+    fn an_image_with_no_list_yet_is_refused_a_run_and_harvested_from_nothing() {
+        let repo = Path::new(crate::REPO);
+        let images = Images::load(repo).unwrap();
+        let image = images.state("factory-new").unwrap();
+        let empty = tempfile::tempdir().unwrap();
+        assert!(!frozen(empty.path(), &image.churn));
+        let refused = load(empty.path(), &images, image).err().unwrap();
+        assert!(refused.contains("drills doctor --churn"), "{refused}");
+        assert!(
+            seed(empty.path(), &images, image, false)
+                .unwrap()
+                .is_empty()
+        );
+        // An image that has one is read again from nothing when the
+        // harvest is asked for a clean window.
+        assert!(seed(repo, &images, image, true).unwrap().is_empty());
+        assert!(!seed(repo, &images, image, false).unwrap().is_empty());
     }
 }

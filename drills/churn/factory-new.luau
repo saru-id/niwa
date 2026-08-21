@@ -31,6 +31,14 @@
 -- they are named below one file at a time so that a law can still
 -- read the domain a declaration wrote.
 return churn {
+	-- The image this reading was taken on. A list is a reading of one
+	-- machine, and another image moves other things, so a list that
+	-- outlived its pin is refused rather than read.
+	harvested = harvested {
+		image = "ghcr.io/cirruslabs/macos-sequoia-vanilla",
+		digest = "sha256:57a83b1b52f928f5b11b0963927178fd6c4cac52c315279f227c27cc5ab81587",
+	},
+
 	-- The sandbox stores. macOS makes and rewrites a container per
 	-- application, per daemon and per application group as their
 	-- agents are woken by launchd, and the script directory beside a

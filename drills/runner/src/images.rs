@@ -94,6 +94,19 @@ impl Images {
         self.0.iter().find(|held| held.state == named)
     }
 
+    /// The digest that pins one base state.
+    ///
+    /// An image from a registry is its own digest. An image built
+    /// here has none, so what pins the operating system inside it is
+    /// the digest of the base it was built from: the recipe adds
+    /// software and changes no part of macOS.
+    pub fn pinning(&self, image: &Image) -> Option<String> {
+        if let Some(digest) = &image.digest {
+            return Some(digest.clone());
+        }
+        self.state(image.base.as_deref()?)?.digest.clone()
+    }
+
     /// What a derived image's guest stamp has to hold: the digest of
     /// the recipe that built it, and the digest of the image it was
     /// built from.

@@ -8,7 +8,7 @@ use crate::laws::snapshot;
 use crate::laws::{Cited, Judgment, Law};
 use crate::machine::{Machine, World};
 use crate::probe::Mark;
-use crate::report::{Failure, Trouble};
+use crate::report::{Failure, Origin, Trouble};
 use crate::scenario::{Installing, RunOptions, Scenario, Screen, Step};
 use crate::spawn;
 
@@ -24,20 +24,27 @@ pub enum Verdict {
 /// again.
 pub struct Red {
     pub rendered: String,
-    /// A law never retries: what it read is a judgment about niwa,
-    /// and reading it twice would turn a real failure into a coin
-    /// toss. Everything before the laws is the machine and the
-    /// connection to it, and either of those may simply have been
-    /// unlucky.
-    pub retryable: bool,
+    /// A judgment never retries: what it read is a judgment about
+    /// niwa, and reading it twice would turn a real failure into a
+    /// coin toss. The machine and the connection to it may simply
+    /// have been unlucky, and those are judged again once.
+    pub may_retry: bool,
 }
 
 impl Verdict {
     const fn red(rendered: String) -> Self {
         Self::Red(Red {
             rendered,
-            retryable: true,
+            may_retry: true,
         })
+    }
+
+    /// A failure, as the trouble behind it says it is to be taken.
+    const fn from(origin: Origin, rendered: String) -> Self {
+        match origin {
+            Origin::Judged => Self::judged(rendered),
+            Origin::Machine => Self::red(rendered),
+        }
     }
 
     /// A guest that never came up. It is the machine and not niwa,
@@ -63,7 +70,7 @@ impl Verdict {
     const fn judged(rendered: String) -> Self {
         Self::Red(Red {
             rendered,
-            retryable: false,
+            may_retry: false,
         })
     }
 }
@@ -148,10 +155,16 @@ fn walk(
     // One mark per step, and one before the first. Every law is a
     // diff between two of them, and `marks[n]` is the machine as step
     // n left it.
-    let mut marks = match machine.mark() {
-        Ok(mark) => vec![mark],
+    let opening = match machine.mark() {
+        Ok(mark) => mark,
         Err(happened) => return Verdict::red(unbuilt(happened)),
     };
+    let mut marks = vec![opening.held];
+    // The operating system's own side of the mark taken last. A step
+    // that only asks the machine questions is held against it: what
+    // the frozen list names moved because the image moves it, and
+    // anything else moved for a reason nobody wrote down.
+    let mut churned = opening.churn;
     // What each step printed, for the laws that read a verb's own
     // screen. `screens[n]` belongs to step n + 1, and a step that
     // printed nothing holds nothing.
@@ -170,17 +183,37 @@ fn walk(
         // A refusal comes first: a step that failed because a tool
         // answered nothing would otherwise report the exit code and
         // bury the reason for it.
-        let trouble = violated(&machine).or(refused).or_else(|| {
-            taken.as_ref().err().map(|happened| {
-                Trouble::plain(
-                    happened.clone(),
-                    "the machine can be read after every step".to_string(),
-                )
+        let trouble = violated(&machine)
+            .or(refused)
+            .or_else(|| {
+                taken.as_ref().err().map(|happened| {
+                    Trouble::plain(
+                        happened.clone(),
+                        "the machine can be read after every step".to_string(),
+                    )
+                })
             })
-        });
+            .or_else(|| {
+                unlisted(
+                    &machine,
+                    step,
+                    marks.last()?,
+                    &churned,
+                    taken.as_ref().ok()?,
+                )
+            });
         if let Some(trouble) = trouble {
-            record(&machine, source, &marks, taken.as_ref().ok(), &[], None);
-            return Verdict::red(
+            let origin = trouble.origin;
+            record(
+                &machine,
+                source,
+                &marks,
+                taken.as_ref().ok().map(|after| &after.held),
+                &[],
+                None,
+            );
+            return Verdict::from(
+                origin,
                 Failure {
                     id: scenario.id.clone(),
                     doing: format!("step {} · {}", index + 1, spoken(step)),
@@ -193,32 +226,16 @@ fn walk(
         }
         screens.push(printed);
         if let Ok(after) = taken {
-            marks.push(after);
+            marks.push(after.held);
+            churned = after.churn;
         }
     }
-    // A world that wounded nothing is a scenario proving whatever it
-    // would have proved anyway, and saying so on a green line.
-    if let Some(trouble) = unfired(&machine.ledger().unwrap_or_default(), declared) {
+    if let Some((doing, trouble)) = unproved(&machine, declared, contracts, &scenario.id) {
         record(&machine, source, &marks, None, &[], None);
         return Verdict::judged(
             Failure {
                 id: scenario.id.clone(),
-                doing: "the world this scenario declared".to_string(),
-                trouble,
-                source: source.to_path_buf(),
-                machine: Some(machine.keep()),
-            }
-            .render(),
-        );
-    }
-    // The tool has to answer before anything can say what was asked of
-    // it, so this comes after the run rather than at the call.
-    if let Some(trouble) = unheld(&machine, contracts, &scenario.id) {
-        record(&machine, source, &marks, None, &[], None);
-        return Verdict::judged(
-            Failure {
-                id: scenario.id.clone(),
-                doing: "the calls this scenario's machine answered".to_string(),
+                doing,
                 trouble,
                 source: source.to_path_buf(),
                 machine: Some(machine.keep()),
@@ -229,12 +246,86 @@ fn walk(
     lawful(scenario, source, machine, &marks, &screens)
 }
 
+/// What the ledger says about a scenario that got through its steps,
+/// and what the runner was doing when it found out.
+///
+/// Neither can be asked before the last step: a behavior fires when a
+/// verb reaches it, and the tool has to answer before anything can
+/// say what was asked of it.
+fn unproved(
+    machine: &Machine,
+    declared: &[Behaving],
+    contracts: &Contracts,
+    id: &str,
+) -> Option<(String, Trouble)> {
+    // A world that wounded nothing is a scenario proving whatever it
+    // would have proved anyway, and saying so on a green line.
+    if let Some(trouble) = unfired(&machine.ledger().unwrap_or_default(), declared) {
+        return Some(("the world this scenario declared".to_string(), trouble));
+    }
+    unheld(machine, contracts, id).map(|trouble| {
+        (
+            "the calls this scenario's machine answered".to_string(),
+            trouble,
+        )
+    })
+}
+
+/// A path that moved under a step which moved nothing.
+///
+/// A step that only asks the machine questions runs no verb and no
+/// command, so the only thing that can move the machine under one is
+/// the machine itself. What an image moves on its own is harvested
+/// and frozen, and the mark keeps that side apart. What is left moved
+/// for a reason nobody wrote down, and it is red rather than a law's
+/// to trip over later: a law that met it would report the operating
+/// system's work as niwa's.
+///
+/// It is never judged again. A machine that moves under a law is a
+/// fact about the image and not a flake, so a second guest of the
+/// same image would move it too.
+fn unlisted(
+    machine: &Machine,
+    step: &Step,
+    before: &Mark,
+    churned: &Mark,
+    after: &crate::machine::Marked,
+) -> Option<Trouble> {
+    // A stub machine has an operating system above it and none of its
+    // own, so nothing on it moves that the runner did not move.
+    let churn = machine.churn()?;
+    if !step.asks() {
+        return None;
+    }
+    let moved = snapshot::diff(before, &after.held);
+    let first = moved.first()?;
+    let listed = snapshot::diff(churned, &after.churn).len();
+    let file = format!("{}/{}.luau", crate::churn::DIRECTORY, churn.file);
+    Some(Trouble {
+        happened: format!(
+            "{} moved under a step that only asks the machine questions, and {file} does not name \
+             it (it named {listed} other{} that moved)",
+            first.spoken(),
+            if listed == 1 { "" } else { "s" }
+        ),
+        expected: "the only thing that moves a machine under such a step is the machine itself, \
+                   and what an image moves on its own is frozen"
+            .to_string(),
+        seen: None,
+        next: Some(format!(
+            "read what moves that path, then name it and its mechanism in {file}, or find what \
+             niwa left running"
+        )),
+        origin: Origin::Judged,
+    })
+}
+
 /// What stops this scenario before its machine is built, and what the
 /// runner was doing when it found out.
 ///
-/// All three are read from the file alone. A scenario that cannot
-/// prove what it says must not build a machine and run on it: the
-/// green line would be the same either way.
+/// Every one of them is read from the file alone. A scenario that
+/// cannot prove what it says must not build a machine and run on it:
+/// the green line would be the same either way.
 fn unrunnable(
     scenario: &Scenario,
     contracts: &Contracts,
@@ -256,6 +347,23 @@ fn unrunnable(
             Trouble::plain(
                 "the scenario kills a run after a call, and the world is real".to_string(),
                 "a wound is the stub world's; the rendezvous it needs is a poll over ssh"
+                    .to_string(),
+            ),
+        ));
+    }
+    // A snapshot holds a whole screen, and a screen from a real
+    // machine carries that machine's own home and package prefix
+    // rather than a sandbox's spelling. A scenario that named one
+    // here would print a green line for a screen nothing compared.
+    if world == World::Real
+        && let Some(name) = scenario.steps.iter().find_map(snapshotted)
+    {
+        return Some((
+            "reading the screens this scenario pins".to_string(),
+            Trouble::plain(
+                format!("the scenario holds a run against snapshot {name}, and the world is real"),
+                "a snapshot is the stub world's; a real machine's screen is read by its needles \
+                 with contains and lacks"
                     .to_string(),
             ),
         ));
@@ -294,6 +402,14 @@ fn unrunnable(
                 .to_string(),
         ),
     ))
+}
+
+/// The snapshot this step holds its screen against, if it holds one.
+const fn snapshotted(step: &Step) -> Option<&String> {
+    match step {
+        Step::Run { options, .. } => options.snapshot.as_ref(),
+        _ => None,
+    }
 }
 
 /// The first query whose pattern names no tool the machines answer
@@ -364,6 +480,7 @@ fn lawful(
     );
     Verdict::judged(broke(
         Trouble {
+            origin: Origin::Judged,
             happened: violated.join("; "),
             expected: "every law holds on a machine every step passed on".to_string(),
             seen: None,
@@ -476,6 +593,7 @@ fn unfired(held: &str, declared: &[Behaving]) -> Option<Trouble> {
         return None;
     }
     Some(Trouble {
+        origin: Origin::Judged,
         happened: format!("nothing reached {}", missing.join(", ")),
         expected: "every behavior a world declares takes at least one call".to_string(),
         seen: None,
@@ -517,6 +635,7 @@ fn unheld(machine: &Machine, contracts: &Contracts, id: &str) -> Option<Trouble>
     };
     let shapes = crate::harvest::folded(&ledger, contracts, id);
     crate::harvest::unaccounted(&shapes, &exempt).map(|stray| Trouble {
+        origin: Origin::Judged,
         happened: stray.happened(),
         expected: "every tool a machine answers with is named and cited in drills/contracts"
             .to_string(),
@@ -549,6 +668,7 @@ fn violated(machine: &Machine) -> Option<Trouble> {
         format!(" ({more} more are in the machine's violations.log)")
     };
     Some(Trouble {
+        origin: Origin::Judged,
         happened: format!("niwa asked for `{asked}` · {}{also}", first.happened),
         expected: format!(
             "every invocation niwa makes of {} is named and cited in that file",
@@ -633,6 +753,7 @@ fn hand(machine: &Machine, command: &str, inventoried: &[&str]) -> Result<(), Tr
     let transcript = spawn::piped(machine.shell(command), None, machine.deadlines().hand)?;
     if transcript.code != 0 {
         return Err(Trouble {
+            origin: Origin::Machine,
             happened: format!("it exited {}", transcript.code),
             expected: "a command the scenario runs by hand succeeds".to_string(),
             seen: Some(transcript.text),
@@ -715,6 +836,7 @@ fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
         return Ok(transcript.text);
     }
     Err(Trouble {
+        origin: Origin::Machine,
         happened: format!("the installer exited {}", transcript.code),
         expected: "the installer lands the binary and wires the PATH".to_string(),
         seen: Some(transcript.text),
@@ -774,26 +896,19 @@ fn run(
         Screen::Terminal(turns) => spawn::converse(spawned, turns, deadline)?,
         Screen::Piped => spawn::piped(spawned, options.stdin.as_deref(), deadline)?,
     };
-    // A snapshot holds a whole screen, and a screen from a real
-    // machine carries that machine's own home and its own package
-    // prefix. Pinning one against a sandbox's spelling would be
-    // pinning a lie, so the real world reads the needles and leaves
-    // the whole screen to the world that can spell it.
-    if let Some(name) = &options.snapshot
-        && machine.spellable()
-    {
+    // A screen from a real machine carries that machine's own home
+    // and its own package prefix, which no snapshot can spell, and a
+    // scenario that pinned one in the real world is refused before it
+    // gets here.
+    if let Some(name) = &options.snapshot {
         compare(id, name, machine, &transcript.text)?;
     }
-    showed(
-        machine.home(),
-        &transcript.text,
-        &options.contains,
-        &options.lacks,
-    )?;
+    showed(machine, &transcript.text, &options.contains, &options.lacks)?;
     if transcript.code == options.exit {
         return Ok(transcript.text);
     }
     Err(Trouble {
+        origin: Origin::Machine,
         happened: format!("it exited {}", transcript.code),
         expected: format!("the scenario expects exit {}", options.exit),
         seen: Some(transcript.text),
@@ -840,6 +955,7 @@ fn wounded_where_it_says(
     let wound = format!("the step is killed after {allowed} of niwa's own calls");
     if made != usize::try_from(allowed).unwrap_or(usize::MAX) {
         return Err(Trouble {
+            origin: Origin::Judged,
             happened: format!("the run made {made} of them before it was killed"),
             expected: wound,
             seen: None,
@@ -859,6 +975,7 @@ fn wounded_where_it_says(
         return Ok(());
     }
     Err(Trouble {
+        origin: Origin::Judged,
         happened: format!(
             "the run was frozen on `{frozen}`, which every run asks for before it applies anything"
         ),
@@ -868,25 +985,45 @@ fn wounded_where_it_says(
     })
 }
 
-/// A needle with the machine's own home written into it.
+/// A needle with the machine's own words written into it.
 ///
 /// niwa expands `~` before it writes a path anywhere a person reads or
 /// launchd runs, and the home is a fresh temporary directory no
 /// scenario can spell. So a scenario writes `~/` and the machine's
 /// home is what it is held against.
-fn needle(home: &Path, text: &str) -> String {
-    text.replace("~/", &format!("{}/", home.display()))
+///
+/// `[version]` is the version this repository publishes. The release
+/// workflow reads it from the package with `cargo metadata`, names the
+/// artifacts after it, and refuses to publish unless install.sh and
+/// the site carry the same number, so the binary under test reporting
+/// it is the publication claim itself. A scenario that installs the
+/// artifact a person downloads holds what came down against it.
+fn needle(machine: &Machine, text: &str) -> String {
+    let held = text.replace("~/", &format!("{}/", machine.home().display()));
+    match machine.release() {
+        Some(release) => held.replace(VERSION, &release.version),
+        None => held,
+    }
 }
+
+/// What a scenario writes when it means the version this repository
+/// publishes.
+const VERSION: &str = "[version]";
 
 /// What the run's screen must show, and what it must not.
 ///
 /// A snapshot holds a whole screen and is the right tool for one a
 /// person reads. These are for a screen no snapshot can hold: two
 /// hundred progress lines, each carrying a clock.
-fn showed(home: &Path, text: &str, contains: &[String], lacks: &[String]) -> Result<(), Trouble> {
+fn showed(
+    machine: &Machine,
+    text: &str,
+    contains: &[String],
+    lacks: &[String],
+) -> Result<(), Trouble> {
     for (needles, wanted) in [(contains, true), (lacks, false)] {
         for spelled in needles {
-            let needle = &needle(home, spelled);
+            let needle = &needle(machine, spelled);
             if text.contains(needle.as_str()) == wanted {
                 continue;
             }
@@ -902,6 +1039,7 @@ fn showed(home: &Path, text: &str, contains: &[String], lacks: &[String]) -> Res
                 )
             };
             return Err(Trouble {
+                origin: Origin::Judged,
                 happened,
                 expected: expected.to_string(),
                 seen: Some(text.to_string()),
@@ -933,6 +1071,7 @@ fn compare(id: &str, name: &str, machine: &Machine, text: &str) -> Result<(), Tr
         return Ok(());
     }
     Err(Trouble {
+        origin: Origin::Judged,
         happened: format!("the terminal did not show what snapshot {name} holds"),
         expected: "the difference is printed above, and the new snapshot sits beside the old one"
             .to_string(),
@@ -966,7 +1105,7 @@ fn assert_file(machine: &Machine, path: &str, present: bool) -> Result<(), Troub
     if present == there {
         return Ok(());
     }
-    Err(Trouble::plain(
+    Err(Trouble::judged(
         if there {
             format!("{path} is there")
         } else {
@@ -989,7 +1128,7 @@ fn assert_dir(machine: &Machine, path: &str) -> Result<(), Trouble> {
     if machine.stat(&resolved).is_ok_and(|held| held.dir) {
         return Ok(());
     }
-    Err(Trouble::plain(
+    Err(Trouble::judged(
         format!("{path} is no directory"),
         "the scenario expects a directory there".to_string(),
     ))
@@ -1002,7 +1141,7 @@ fn assert_dir(machine: &Machine, path: &str) -> Result<(), Trouble> {
 /// the needle is text, and text is what it is held against.
 fn assert_text(machine: &Machine, path: &str, spelled: &str, held: bool) -> Result<(), Trouble> {
     let resolved = resolve(machine.home(), path)?;
-    let needle = &needle(machine.home(), spelled);
+    let needle = &needle(machine, spelled);
     let text = machine.text(&resolved).map_err(|error| {
         Trouble::plain(
             format!("{path} could not be read: {error}"),
@@ -1013,6 +1152,7 @@ fn assert_text(machine: &Machine, path: &str, spelled: &str, held: bool) -> Resu
         return Ok(());
     }
     Err(Trouble {
+        origin: Origin::Judged,
         happened: if held {
             format!("{path} does not hold it")
         } else {
@@ -1044,7 +1184,7 @@ fn assert_mode(machine: &Machine, path: &str, wanted: &str) -> Result<(), Troubl
     if worn == wanted {
         return Ok(());
     }
-    Err(Trouble::plain(
+    Err(Trouble::judged(
         format!("{path} wears {worn}"),
         format!("the scenario expects {wanted}"),
     ))
@@ -1057,7 +1197,7 @@ fn assert_mode(machine: &Machine, path: &str, wanted: &str) -> Result<(), Troubl
 /// is nowhere in the tree, which is the claim a sealed archive makes.
 fn assert_tree(machine: &Machine, path: &str, spelled: &str, held: bool) -> Result<(), Trouble> {
     let resolved = resolve(machine.home(), path)?;
-    let needle = needle(machine.home(), spelled);
+    let needle = needle(machine, spelled);
     let found = machine.holder(&resolved, &needle).map_err(|happened| {
         Trouble::plain(
             happened,
@@ -1066,11 +1206,11 @@ fn assert_tree(machine: &Machine, path: &str, spelled: &str, held: bool) -> Resu
     })?;
     match (held, found) {
         (true, Some(_)) | (false, None) => Ok(()),
-        (true, None) => Err(Trouble::plain(
+        (true, None) => Err(Trouble::judged(
             format!("nothing under {path} holds it"),
             format!("the scenario expects some file under {path} to hold \"{needle}\""),
         )),
-        (false, Some(found)) => Err(Trouble::plain(
+        (false, Some(found)) => Err(Trouble::judged(
             format!("{found} holds it"),
             format!("the scenario expects nothing under {path} to hold \"{needle}\""),
         )),
@@ -1082,7 +1222,7 @@ fn assert_tree(machine: &Machine, path: &str, spelled: &str, held: bool) -> Resu
 fn resolve(home: &Path, path: &str) -> Result<PathBuf, Trouble> {
     path.strip_prefix("~/").map_or_else(
         || {
-            Err(Trouble::plain(
+            Err(Trouble::judged(
                 format!("{path} names no place inside the machine"),
                 "a path in an assertion starts with ~/".to_string(),
             ))
@@ -1194,17 +1334,25 @@ mod tests {
     /// A plist launchd runs carries the home spelled out, because
     /// launchd expands nothing. The needle is spelled the way the
     /// declaration was and expanded the way niwa expanded it.
+    ///
+    /// The version is the other word a machine writes in: a scenario
+    /// about the published artifact cannot spell a number that moves
+    /// with every release.
     #[test]
-    fn a_needle_carries_the_machines_own_home() {
-        let home = Path::new("/tmp/drill-x/home");
+    fn a_needle_carries_the_machines_own_words() {
+        let machine = built();
+        let home = machine.home().display().to_string();
         assert_eq!(
-            needle(home, "~/.local/bin/sync-notes"),
-            "/tmp/drill-x/home/.local/bin/sync-notes"
+            needle(&machine, "~/.local/bin/sync-notes"),
+            format!("{home}/.local/bin/sync-notes")
         );
         assert_eq!(
-            needle(home, "<integer>900</integer>"),
+            needle(&machine, "<integer>900</integer>"),
             "<integer>900</integer>"
         );
+        // A stub machine fetches no release, so there is no version
+        // to write in and the word stands as the scenario spelled it.
+        assert_eq!(needle(&machine, VERSION), VERSION);
     }
 
     /// A wound freezes one call and waits to be let go. Over ssh that
@@ -1225,6 +1373,36 @@ mod tests {
             "{}",
             trouble.expected
         );
+    }
+
+    /// A machine where the real tool answers has nothing to refuse at
+    /// the call, so the ledger it left is what says what was asked.
+    /// A shape no contract holds and no exemption names is red there,
+    /// and no second machine overturns it.
+    #[test]
+    fn a_ledger_holding_a_shape_no_contract_answers_for_is_refused() {
+        let repo = Path::new(crate::REPO);
+        let contracts =
+            Contracts::load(&repo.join("drills/contracts"), crate::REPO.into()).unwrap();
+        let machine = built();
+        std::fs::write(
+            machine.control().join("calls.log"),
+            "{\"tool\":\"softwareupdate\",\"argv\":[\"--install\",\"--all\"],\
+             \"entry\":null,\"behavior\":null,\"step\":1,\"ms\":0,\
+             \"truncated\":false,\"hand\":false}\n",
+        )
+        .unwrap();
+        let trouble = unheld(&machine, &contracts, "a-planted-ledger")
+            .expect("a shape nothing holds is trouble");
+        assert!(
+            trouble
+                .happened
+                .contains("`softwareupdate --install --all`"),
+            "{}",
+            trouble.happened
+        );
+        assert_eq!(trouble.next, Some(crate::harvest::Unaccounted::next()));
+        assert!(trouble.origin == Origin::Judged);
     }
 
     #[test]

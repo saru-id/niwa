@@ -10,13 +10,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::contract::Contracts;
 use crate::execute::Verdict;
-use crate::images::Images;
+use crate::images::{Image, Images};
 use crate::machine::{Guest, World};
 use crate::scenario::Scenario;
-use crate::vm::drive::{Permits, Pin, Running, keeps, named, teardown};
+use crate::vm::drive::{Permits, Pin, Running, keeps, named};
 
 /// What the person asked for on the command line.
 pub struct Tier {
@@ -48,9 +49,49 @@ pub struct Run {
     /// The release this run serves out of the binary under test, for
     /// the scenarios that install niwa the way a person does.
     release: Option<crate::release::Serving>,
+    /// The version tart answered with. It is read once, because it is
+    /// a property of this computer and every guest of this run was
+    /// booted by it.
+    tart: String,
     /// No two clones of one run share a number, and a scenario judged
     /// on a second machine has two clones alive at once.
     nonce: AtomicU64,
+}
+
+/// Whether a second guest was spent on a scenario, and what it said.
+///
+/// A pass on a second machine is a pass and not the same pass, and a
+/// failure on a second machine cost two guests. The run's last line
+/// says either, because a run that quietly spent twice as long is a
+/// run nobody can budget.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Again {
+    /// One guest judged it.
+    None,
+    Passed,
+    Failed,
+}
+
+/// What one scenario's guest goes through once its verdict is in.
+///
+/// The order is the meaning, and it is why this is a list rather than
+/// two statements: the artifacts come off a failed guest before
+/// anything stops it, because a guest that is already gone answers
+/// nothing.
+#[derive(Debug, PartialEq, Eq)]
+enum Ending {
+    /// Copy the journal, the state, the config and the ledger back
+    /// under `target/drills/real/<scenario>/`.
+    Pull,
+    Take,
+}
+
+/// What happens to the guest a scenario was judged on.
+fn ending(green: bool) -> Vec<Ending> {
+    if green {
+        return vec![Ending::Take];
+    }
+    vec![Ending::Pull, Ending::Take]
 }
 
 /// Where the tier keeps what it makes, from the repository root.
@@ -73,6 +114,7 @@ impl Run {
             payload: under.join("payload"),
             keys: under.join("keys"),
             release: None,
+            tart: String::new(),
             nonce: AtomicU64::new(0),
         };
         if tier.world == World::Stub {
@@ -80,6 +122,10 @@ impl Run {
         }
         held.images = Some(Images::load(Path::new(crate::REPO))?);
         held.release = Some(crate::release::Serving::open(&under, niwa)?);
+        held.tart = tart()?;
+        // The ledger is this run's own. A line left by the run before
+        // it would read as a scenario this one proved.
+        let _ = std::fs::remove_file(under.join(RAN));
         // The payload is laid once and mounted read-only by every
         // guest, so two scenarios cannot be running different builds.
         std::fs::create_dir_all(&held.payload).map_err(|error| {
@@ -140,30 +186,66 @@ impl Run {
         source: &Path,
         niwa: &Path,
         contracts: &Contracts,
-    ) -> (Verdict, bool) {
+    ) -> (Verdict, Again) {
         if self.world == World::Stub {
             return (
                 crate::execute::scenario(scenario, source, niwa, contracts, self.world, None),
-                false,
+                Again::None,
             );
         }
+        let started = Instant::now();
         // The first machine of a scenario that may be judged again
         // keeps nothing: the report a person reads after a retry is
         // the second machine's, so the second machine is the one that
         // has to be standing when they go to read it.
         let first = self.once(scenario, source, niwa, contracts, true);
-        let Verdict::Red(red) = &first else {
-            return (first, false);
+        let held = match &first {
+            Verdict::Red(red) if red.may_retry => None,
+            _ => Some((first, Again::None)),
         };
-        if !red.retryable {
-            return (first, false);
+        let (verdict, again) = held.unwrap_or_else(|| {
+            match self.once(scenario, source, niwa, contracts, false) {
+                Verdict::Green(judged) => (Verdict::Green(judged), Again::Passed),
+                // The second machine's report is the one a person
+                // reads: it is the machine that is still standing.
+                otherwise @ Verdict::Red(_) => (otherwise, Again::Failed),
+            }
+        });
+        if matches!(verdict, Verdict::Green(_)) {
+            self.ran(scenario, started.elapsed());
         }
-        let again = self.once(scenario, source, niwa, contracts, false);
-        match again {
-            Verdict::Green(judged) => (Verdict::Green(judged), true),
-            // The second machine's report is the one a person reads:
-            // it is the machine that is still standing.
-            otherwise @ Verdict::Red(_) => (otherwise, false),
+        (verdict, again)
+    }
+
+    /// One line for one scenario this run proved, in the tier's own
+    /// ledger.
+    ///
+    /// A green real-world line on a screen scrolls away. What it was
+    /// proved on does not: the image, the tart that booted it, the
+    /// niwa that was installed, and what it cost in wall clock. It is
+    /// written best effort, because a ledger that could not be
+    /// written must never stand in for the run that earned it.
+    fn ran(&self, scenario: &Scenario, took: Duration) {
+        use std::io::Write as _;
+        let image = self
+            .images
+            .as_ref()
+            .and_then(|images| images.state(&scenario.base))
+            .map_or_else(|| scenario.base.clone(), Image::name);
+        let line = serde_json::json!({
+            "scenario": scenario.id,
+            "image": image,
+            "tart": self.tart,
+            "niwa": self.release.as_ref().map(crate::release::Serving::version),
+            "seconds": format!("{:.1}", took.as_secs_f64()),
+        });
+        let at = Path::new(crate::REPO).join(UNDER).join(RAN);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(at)
+        {
+            let _ = writeln!(file, "{line}");
         }
     }
 
@@ -174,7 +256,7 @@ impl Run {
         source: &Path,
         niwa: &Path,
         contracts: &Contracts,
-        retrying: bool,
+        may_retry: bool,
     ) -> Verdict {
         let unbooted = |happened: String| Verdict::unbooted(&scenario.id, source, &happened);
         let Some(images) = &self.images else {
@@ -186,7 +268,7 @@ impl Run {
                 scenario.base
             ));
         };
-        let churn = match crate::churn::load(Path::new(crate::REPO), &image.churn) {
+        let churn = match crate::churn::load(Path::new(crate::REPO), images, image) {
             Ok(churn) => churn,
             Err(refusal) => return unbooted(refusal),
         };
@@ -200,9 +282,9 @@ impl Run {
             user: &image.user,
             password: &image.password,
         };
-        let mut running = match Running::boot(&pin, &name, &self.payload, &self.keys) {
+        let running = match Running::boot(&pin, &name, &self.payload, &self.keys) {
             Ok(running) => running,
-            Err(happened) => return unbooted(happened),
+            Err(refused) => return unbooted(refused.happened().to_string()),
         };
         let home = PathBuf::from("/Users").join(&image.user);
         let host = running.host(&image.user);
@@ -212,12 +294,12 @@ impl Run {
         // thing the fetch depends on.
         let release = match self.release.as_ref().map(|serving| {
             crate::vm::drive::asked(&host, &running.key, GATEWAY)
-                .map(|answered| serving.reached(answered.trim()))
+                .and_then(|answered| serving.reached(answered.trim()))
         }) {
             None => None,
             Some(Ok(release)) => Some(release),
             Some(Err(happened)) => {
-                running.take_away(&teardown(false, false));
+                running.taken(false);
                 return unbooted(format!(
                     "the guest named no gateway to reach this computer at, so the release it would install could not be addressed: {happened}"
                 ));
@@ -229,7 +311,10 @@ impl Run {
             key: running.key.clone(),
             payload: PathBuf::from(SHARE),
             home: home.clone(),
-            churn,
+            churn: crate::machine::Churn {
+                file: image.churn.clone(),
+                paths: churn,
+            },
             release,
         };
         let key = guest.key.clone();
@@ -238,21 +323,26 @@ impl Run {
         let green = matches!(verdict, Verdict::Green(_));
         let kept = self.keeps(
             green,
-            retrying && matches!(&verdict, Verdict::Red(red) if red.retryable),
+            may_retry && matches!(&verdict, Verdict::Red(red) if red.may_retry),
         );
-        if !green {
-            let into = Path::new(crate::REPO).join(UNDER).join(&scenario.id);
-            let places = artifacts(&home, &name);
-            if let Err(happened) = crate::vm::drive::pull(&host, &key, &places, &into) {
-                eprintln!("  {happened}");
+        let mut held = Some(running);
+        for step in ending(green) {
+            match step {
+                Ending::Pull => {
+                    let into = Path::new(crate::REPO).join(UNDER).join(&scenario.id);
+                    let places = artifacts(&home, &name);
+                    if let Err(happened) = crate::vm::drive::pull(&host, &key, &places, &into) {
+                        eprintln!("  {happened}");
+                    }
+                }
+                // Taking the guest away is the end of it, so the
+                // machine is handed over rather than borrowed.
+                Ending::Take => {
+                    if let Some(running) = held.take() {
+                        running.taken(kept);
+                    }
+                }
             }
-        }
-        for happened in running.take_away(&teardown(green, kept)) {
-            eprintln!("  {happened}");
-        }
-        if green || !kept {
-            let _ = std::fs::remove_file(&key);
-            let _ = std::fs::remove_file(key.with_extension("pub"));
         }
         verdict
     }
@@ -262,7 +352,7 @@ impl Run {
     /// is about to be judged again on a fresh one does not: the report
     /// a person reads after a retry is the second machine's, so the
     /// second machine is the one that has to be standing.
-    fn keeps(&self, green: bool, retrying: bool) -> bool {
+    fn keeps(&self, green: bool, may_retry: bool) -> bool {
         let mut kept = self
             .kept
             .lock()
@@ -270,7 +360,7 @@ impl Run {
         let first = !*kept;
         // A machine a fresh one is about to be judged in place of
         // keeps nothing, whatever else is true of it.
-        let keeping = !retrying && keeps(green, first, self.keep);
+        let keeping = !may_retry && keeps(green, first, self.keep);
         if keeping {
             *kept = true;
         }
@@ -307,6 +397,36 @@ pub const SHARE: &str = "/Volumes/My Shared Files/payload";
 /// makes both.
 const SHIM: &str = "niwa-drill-shim";
 
+/// Where a run writes down what it proved, from the tier's own
+/// directory. One line per scenario, so the file reads as a ledger
+/// rather than as a document to parse whole.
+pub const RAN: &str = "ran.json";
+
+/// How long `tart --version` may take. It prints a word and exits.
+const ASKING: Duration = Duration::from_secs(30);
+
+/// The version tart answered with.
+///
+/// `doctor` holds it against the pin. A run records what it was
+/// actually booted by, because a ledger that named the pin would be
+/// naming this tree rather than this computer.
+fn tart() -> Result<String, String> {
+    let unread = |detail: &str| {
+        format!(
+            "✗ reading the version of tart\n  \
+             {detail}\n  \
+             run drills doctor, which checks tart before anything boots\n  \
+             nothing was touched"
+        )
+    };
+    let transcript = crate::spawn::piped(crate::vm::tart(&crate::vm::version()), None, ASKING)
+        .map_err(|trouble| unread(&trouble.happened))?;
+    if transcript.code != 0 {
+        return Err(unread(&format!("tart exited {}", transcript.code)));
+    }
+    Ok(crate::vm::spoken(&transcript.text))
+}
+
 fn unlaid(detail: &str) -> String {
     format!(
         "✗ laying the payload every guest mounts\n  \
@@ -332,8 +452,18 @@ mod tests {
             payload: PathBuf::new(),
             keys: PathBuf::new(),
             release: None,
+            tart: String::new(),
             nonce: AtomicU64::new(0),
         }
+    }
+
+    /// A failed guest answers for itself before anything stops it: a
+    /// guest that is already gone answers nothing. A green one leaves
+    /// nothing worth reading.
+    #[test]
+    fn the_artifacts_come_off_a_failure_before_it_is_taken_away() {
+        assert_eq!(ending(false), [Ending::Pull, Ending::Take]);
+        assert_eq!(ending(true), [Ending::Take]);
     }
 
     /// A run says out loud which scenarios it left alone. An empty

@@ -128,6 +128,10 @@ enum Verb {
         /// make no other check
         #[arg(long, value_name = "STATE")]
         churn: Option<String>,
+        /// Harvest against no frozen list at all, so the window is
+        /// read again from nothing
+        #[arg(long)]
+        unseeded: bool,
     },
     /// Report which of a shell drill's checks the scenarios have
     /// taken over
@@ -207,6 +211,7 @@ fn main() -> ExitCode {
             fresh,
             reap,
             churn,
+            unseeded,
         } => doctor::verb(
             Path::new(REPO),
             &doctor::Asked {
@@ -214,6 +219,7 @@ fn main() -> ExitCode {
                 fresh,
                 reap,
                 churn,
+                unseeded,
             },
         ),
         Verb::Retire { drill, all } => retire(drill.as_deref(), all),
@@ -515,8 +521,11 @@ struct Counted {
     failed: usize,
     /// Scenarios that belong to the other world.
     skipped: usize,
-    /// Scenarios a second machine judged.
+    /// Scenarios a second machine passed.
     retried: usize,
+    /// Scenarios a second machine failed too. They cost a guest and
+    /// the minutes it took, and a run that spent them says so.
+    spent: usize,
 }
 
 impl Counted {
@@ -534,6 +543,9 @@ impl Counted {
         }
         if self.retried > 0 {
             let _ = write!(also, " · {} passed on a second machine", self.retried);
+        }
+        if self.spent > 0 {
+            let _ = write!(also, " · {} failed on a second machine too", self.spent);
         }
         format!(
             "{scenarios} scenario{} · {} failed{also} · {}",
@@ -590,9 +602,13 @@ fn told<'a>(
             }
             green.push(answered);
         }
-        Ok((Answered::Red(report), _)) => {
+        Ok((Answered::Red { report, again }, _)) => {
             say(aside, &report);
             counted.failed += 1;
+            if again == real::Again::Failed {
+                counted.spent += 1;
+                say(aside, "  ⚠ the second machine failed too");
+            }
         }
         Err(_) => {
             say(
@@ -648,7 +664,11 @@ enum Answered {
         id: String,
         why: String,
     },
-    Red(String),
+    Red {
+        report: String,
+        /// Whether a second guest was spent on it.
+        again: real::Again,
+    },
 }
 
 /// One scenario that got through: what its file claims, and what the
@@ -668,7 +688,12 @@ fn one(path: &Path, niwa: &Path, contracts: &Contracts, tier: &real::Run) -> Ans
     let named = shown(path);
     let scenario = match scenario::load(path) {
         Ok(scenario) => scenario,
-        Err(detail) => return Answered::Red(report::unreadable(&named, &detail)),
+        Err(detail) => {
+            return Answered::Red {
+                report: report::unreadable(&named, &detail),
+                again: real::Again::None,
+            };
+        }
     };
     if let Some(why) = tier.elsewhere(&scenario) {
         return Answered::Skipped {
@@ -676,7 +701,7 @@ fn one(path: &Path, niwa: &Path, contracts: &Contracts, tier: &real::Run) -> Ans
             why,
         };
     }
-    let (verdict, retried) = tier.judge(&scenario, &named, niwa, contracts);
+    let (verdict, again) = tier.judge(&scenario, &named, niwa, contracts);
     match verdict {
         execute::Verdict::Green(judged) => Answered::Green(Green {
             id: scenario.id,
@@ -684,9 +709,12 @@ fn one(path: &Path, niwa: &Path, contracts: &Contracts, tier: &real::Run) -> Ans
             retires: scenario.retires,
             residue: scenario.residue,
             judged,
-            retried,
+            retried: again == real::Again::Passed,
         }),
-        execute::Verdict::Red(red) => Answered::Red(red.rendered),
+        execute::Verdict::Red(red) => Answered::Red {
+            report: red.rendered,
+            again,
+        },
     }
 }
 

@@ -797,7 +797,7 @@ fn inject(machine: &Machine, argv: &[&str]) -> Result<Injected, Trouble> {
     Ok(Injected {
         code: transcript.code,
         text: transcript.text,
-        after,
+        after: after.held,
     })
 }
 

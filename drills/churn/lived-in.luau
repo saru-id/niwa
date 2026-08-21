@@ -19,6 +19,14 @@
 -- on neither list is red, and a red here is never retried.
 
 return churn {
+	-- The image this reading was taken on. It has no digest of its
+	-- own: what pins the operating system inside it is the base it was
+	-- built from, and the recipe adds software rather than macOS.
+	harvested = harvested {
+		image = "niwa-lived-in-sequoia",
+		digest = "sha256:57a83b1b52f928f5b11b0963927178fd6c4cac52c315279f227c27cc5ab81587",
+	},
+
 	-- The sandbox stores. macOS makes and rewrites a container per
 	-- application, per daemon and per application group as their
 	-- agents are woken by launchd, and the script directory beside a

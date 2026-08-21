@@ -94,11 +94,14 @@ pub fn across_an_undo(changes: Vec<Change>) -> Vec<Change> {
         .collect()
 }
 
+/// Does one carved path cover this one?
+///
+/// The matching is `churn::covered`, which is the other list's. The
+/// two lists are kept apart on purpose and share nothing but this:
+/// what a trailing slash means is one question, and two answers to it
+/// could drift.
 fn carves(held: &str, path: &str) -> bool {
-    held.strip_suffix('/').map_or_else(
-        || path == held,
-        |directory| path == directory || path.starts_with(held),
-    )
+    crate::churn::covered(held, path)
 }
 
 #[cfg(test)]

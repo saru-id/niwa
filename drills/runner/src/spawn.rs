@@ -14,7 +14,7 @@ use rexpect::error::Error;
 use rexpect::process::{Signal, WaitStatus};
 use rexpect::session::{Options, PtySession, spawn_with_options};
 
-use crate::report::Trouble;
+use crate::report::{Origin, Trouble};
 use crate::scenario::Turn;
 
 /// What the terminal showed, and what the command exited with.
@@ -90,6 +90,7 @@ pub fn converse(
             // itself shows what they typed.
             Turn::Send(keys) => {
                 session.send_line(keys).map_err(|error| Trouble {
+                    origin: Origin::Machine,
                     happened: format!("the answer \"{keys}\" did not reach the terminal: {error}"),
                     expected: "every prompt this scenario names gets an answer".to_string(),
                     seen: Some(as_the_screen_showed(&text)),
@@ -105,6 +106,7 @@ pub fn converse(
     }
 
     let tail = session.exp_eof().map_err(|error| Trouble {
+        origin: Origin::Machine,
         happened: format!("the command never finished: {error}"),
         expected: "the command ends on its own once its prompts are answered".to_string(),
         seen: Some(as_the_screen_showed(&text)),
@@ -117,12 +119,14 @@ pub fn converse(
             code,
         }),
         WaitStatus::Signaled(_, signal, _) => Err(Trouble {
+            origin: Origin::Machine,
             happened: format!("the command was killed by {signal}"),
             expected: "the command exits on its own".to_string(),
             seen: Some(as_the_screen_showed(&text)),
             next: None,
         }),
         other => Err(Trouble {
+            origin: Origin::Machine,
             happened: format!("the command ended as {other:?}"),
             expected: "the command exits on its own".to_string(),
             seen: Some(as_the_screen_showed(&text)),
@@ -152,6 +156,7 @@ pub fn wounded(command: Command, deadline: Duration, control: &Path) -> Result<S
         if !matches!(session.process().status(), Some(WaitStatus::StillAlive)) {
             let text = session.exp_eof().unwrap_or_default();
             return Err(Trouble {
+                origin: Origin::Machine,
                 happened: "the run finished before the wound".to_string(),
                 expected: "the run makes more calls than the wound allows it".to_string(),
                 seen: Some(as_the_screen_showed(&from_byte_per_char(&text))),
@@ -169,6 +174,7 @@ pub fn wounded(command: Command, deadline: Duration, control: &Path) -> Result<S
             // returns.
             let _ = std::fs::write(control.join(crate::inventory::WOUND_RELEASED), "");
             return Err(Trouble {
+                origin: Origin::Machine,
                 happened: format!(
                     "the wound never fired, and the run was killed at its {} second deadline",
                     deadline.as_secs()
@@ -182,6 +188,7 @@ pub fn wounded(command: Command, deadline: Duration, control: &Path) -> Result<S
     }
 
     let killed = |happened: String| Trouble {
+        origin: Origin::Machine,
         happened,
         expected: "the run is killed while one of its calls stands frozen".to_string(),
         seen: None,
@@ -269,6 +276,7 @@ pub fn piped(
     match ended {
         Ok(code) => Ok(Transcript { text, code }),
         Err(happened) => Err(Trouble {
+            origin: Origin::Machine,
             happened,
             expected: "the command ends on its own inside the deadline".to_string(),
             seen: Some(text),
@@ -304,6 +312,7 @@ fn overrun(
     }
     let _ = session.process_mut().kill(Signal::SIGKILL);
     Some(Trouble {
+        origin: Origin::Machine,
         happened: format!(
             "the command ran past its {} second deadline and was killed",
             deadline.as_secs()
@@ -332,6 +341,7 @@ fn reap(
             Some(status) => return Ok(status),
             None => {
                 return Err(Trouble {
+                    origin: Origin::Machine,
                     happened: "the exit status did not come back".to_string(),
                     expected: "every command reports how it ended".to_string(),
                     seen: Some(as_the_screen_showed(text)),
@@ -365,6 +375,7 @@ fn unanswered(wanted: &str, error: &Error, text: &str) -> Trouble {
         other => format!("waiting for \"{wanted}\": {other}"),
     };
     Trouble {
+        origin: Origin::Machine,
         happened,
         expected: "the scenario waits for that text, then answers it".to_string(),
         seen: Some(as_the_screen_showed(&seen)),

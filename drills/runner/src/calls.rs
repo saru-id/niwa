@@ -112,7 +112,7 @@ fn count(ledger: &[Call], pattern: Option<&str>, wanted: usize) -> Result<(), Tr
             .collect();
         format!(": {}", spelled.join(", "))
     };
-    Err(Trouble::plain(
+    Err(Trouble::judged(
         format!("the ledger holds {} of them{named}", matched.len()),
         format!("the scenario expects {wanted}"),
     ))
@@ -122,7 +122,7 @@ fn before(ledger: &[Call], pattern: Option<&str>, other: &str) -> Result<(), Tro
     let first = tally(ledger, pattern, None)?;
     let second = tally(ledger, Some(other), None)?;
     let (Some(first), Some(second)) = (first.first(), second.first()) else {
-        return Err(Trouble::plain(
+        return Err(Trouble::judged(
             "one of them was never asked for".to_string(),
             "an order holds between two calls the ledger has both of".to_string(),
         ));
@@ -130,7 +130,7 @@ fn before(ledger: &[Call], pattern: Option<&str>, other: &str) -> Result<(), Tro
     if first < second {
         return Ok(());
     }
-    Err(Trouble::plain(
+    Err(Trouble::judged(
         format!("`{}` came first", asked(&ledger[*second])),
         format!(
             "the scenario expects `{}` before it",
@@ -144,7 +144,7 @@ fn unchanged(ledger: &[Call], pattern: Option<&str>, step: u32) -> Result<(), Tr
     let Some(place) = matched.into_iter().next() else {
         return Ok(());
     };
-    Err(Trouble::plain(
+    Err(Trouble::judged(
         format!("`{}` was asked for again", asked(&ledger[place])),
         format!("the scenario expects nothing matching it after step {step}"),
     ))
@@ -154,7 +154,7 @@ fn none(ledger: &[Call], step: u32) -> Result<(), Trouble> {
     let Some(call) = ledger.iter().find(|call| call.step > step) else {
         return Ok(());
     };
-    Err(Trouble::plain(
+    Err(Trouble::judged(
         format!("`{}` was asked for at step {}", asked(call), call.step),
         format!("the scenario expects no call at all after step {step}"),
     ))

@@ -13,18 +13,35 @@
 //! scenario names the served release rather than an address, because
 //! the port is this run's own.
 
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The release one run serves, standing on a port of its own.
 pub struct Serving {
-    port: u16,
+    /// Where the archive and the checksum stand.
+    held: PathBuf,
     /// The version the binary under test reports for itself. A
     /// scenario that names no version installs this one, because the
     /// archive on the port is this one and no other.
     version: String,
+    /// The address and port a guest reaches this computer at, once a
+    /// guest has named the gateway. A run whose scenarios never
+    /// install anything never opens a port at all.
+    standing: std::sync::Mutex<Option<Standing>>,
+}
+
+/// One listener, on the one interface the guests are on.
+struct Standing {
+    gateway: String,
+    port: u16,
+    /// Set when the run ends. The thread that accepts connections
+    /// reads it, closes the listener and goes.
+    closed: Arc<AtomicBool>,
 }
 
 /// The release as one scenario's machine is told about it.
@@ -41,45 +58,159 @@ pub struct Release {
 const BUILDING: Duration = Duration::from_mins(2);
 
 impl Serving {
-    /// Build the release out of the binary under test and start
-    /// serving it. The thread outlives this call and dies with the
-    /// run.
+    /// Build the release out of the binary under test. Nothing is
+    /// served until a guest has said where it reaches this computer.
     pub fn open(under: &Path, niwa: &Path) -> Result<Self, String> {
         let held = self::under(under);
+        // The directory is cleared first. A release from the run
+        // before this one would otherwise still stand there, and a
+        // guest that asked for it by name would install a binary this
+        // run never built.
+        match std::fs::remove_dir_all(&held) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(unserved(&format!(
+                    "{} was not cleared: {error}",
+                    held.display()
+                )));
+            }
+        }
         std::fs::create_dir_all(&held)
             .map_err(|error| unserved(&format!("{} was not made: {error}", held.display())))?;
         let version = version(niwa)?;
         let name = format!("niwa-{version}-macos-{}.tar.gz", architecture()?);
         archive(&held, niwa, &name)?;
         checksum(&held, &name)?;
-        // Nought is the port the operating system picks, and the
-        // address is every interface: the guest reaches this computer
-        // on the network tart put it on, which is not the loopback.
-        let listener = TcpListener::bind(("0.0.0.0", 0))
-            .map_err(|error| unserved(&format!("no port was taken: {error}")))?;
+        Ok(Self {
+            held,
+            version,
+            standing: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// The version the binary under test reports for itself.
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// The release, as the machine on this guest is told about it.
+    ///
+    /// The gateway is the guest's own answer, and it is the address
+    /// of this computer on the network tart put that guest on. The
+    /// listener stands on that address and no other: a port on every
+    /// interface would be a port on the person's own network, which
+    /// no drill has any business opening.
+    pub fn reached(&self, gateway: &str) -> Result<Release, String> {
+        let mut standing = self
+            .standing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if standing.as_ref().is_none_or(|held| held.gateway != gateway) {
+            // A guest on another network is another address, and the
+            // one standing is no use to it. The old listener goes.
+            if let Some(held) = standing.take() {
+                held.closed.store(true, Ordering::Relaxed);
+            }
+            *standing = Some(self.stand(gateway)?);
+        }
+        let port = standing.as_ref().map_or(0, |held| held.port);
+        // The lock is given back before the release is built: nothing
+        // below it reads the listener, and another scenario's guest
+        // may be waiting to name its own gateway.
+        drop(standing);
+        Ok(Release {
+            base: format!("http://{gateway}:{port}"),
+            version: self.version.clone(),
+        })
+    }
+
+    /// Take a port on the gateway's own address and answer on it
+    /// until the run ends.
+    fn stand(&self, gateway: &str) -> Result<Standing, String> {
+        // Nought is the port the operating system picks.
+        let listener = TcpListener::bind((gateway, 0))
+            .map_err(|error| unserved(&format!("no port was taken on {gateway}: {error}")))?;
         let port = listener
             .local_addr()
             .map_err(|error| unserved(&format!("the port taken could not be read: {error}")))?
             .port();
+        // The accept loop wakes to look at the flag, so a listener
+        // nothing is connecting to still closes when the run ends.
+        listener
+            .set_nonblocking(true)
+            .map_err(|error| unserved(&format!("the listener would not be polled: {error}")))?;
+        let closed = Arc::new(AtomicBool::new(false));
+        let held = self.held.clone();
+        let ending = Arc::clone(&closed);
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                // One connection answered wrongly is one fetch that
-                // failed, which is the scenario's to report. The
-                // server goes on standing.
-                let _ = answer(&held, &stream);
+            while !ending.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let held = held.clone();
+                        // One connection per thread. A fetch that
+                        // stalls is one scenario's to fail on, and it
+                        // must not hold the guest beside it.
+                        std::thread::spawn(move || {
+                            // macOS hands an accepted socket the
+                            // listener's own non-blocking flag, and a
+                            // write to one of those stops part way
+                            // through an archive. This connection
+                            // blocks, and the timeouts below are what
+                            // bound it.
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(PATIENCE));
+                            let _ = stream.set_write_timeout(Some(PATIENCE));
+                            // One connection answered wrongly is one
+                            // fetch that failed, which is the
+                            // scenario's to report.
+                            let _ = answer(&held, &stream);
+                        });
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(LOOKING);
+                    }
+                    Err(_) => break,
+                }
             }
         });
-        Ok(Self { port, version })
+        Ok(Standing {
+            gateway: gateway.to_string(),
+            port,
+            closed,
+        })
     }
+}
 
-    /// The release, as the machine on this guest is told about it.
-    pub fn reached(&self, gateway: &str) -> Release {
-        Release {
-            base: format!("http://{gateway}:{}", self.port),
-            version: self.version.clone(),
+/// The run is over, so the port goes.
+///
+/// A listener left standing would outlive the drills on a laptop that
+/// never quit them, and what it serves is a binary under test.
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let standing = self
+            .standing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(held) = standing {
+            held.closed.store(true, Ordering::Relaxed);
         }
     }
 }
+
+/// How long one connection may take to ask and to be answered.
+///
+/// A guest fetches an archive of tens of megabytes over a virtual
+/// network, which is seconds. Thirty is far past it and ends a
+/// connection that has stalled, so no thread waits on a guest that is
+/// already gone.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long the accept loop sleeps between looks. A fetch is not a
+/// keystroke: a tenth of a second is invisible against a boot, and it
+/// keeps a loop that is waiting for nothing off the processor.
+const LOOKING: Duration = Duration::from_millis(100);
 
 /// One request, answered from the directory the release stands in.
 ///
@@ -121,16 +252,38 @@ fn answer(held: &Path, stream: &TcpStream) -> std::io::Result<()> {
 /// what the archive holds is the binary, and the version a person
 /// sees afterwards is the one it prints.
 fn version(niwa: &Path) -> Result<String, String> {
-    let mut spawned = std::process::Command::new(niwa);
-    spawned.arg("--version").env_clear();
-    let transcript = crate::spawn::piped(spawned, None, BUILDING)
-        .map_err(|trouble| unserved(&trouble.happened))?;
-    transcript
-        .text
+    let printed = ran(niwa.as_os_str(), &["--version".into()], None)?;
+    printed
         .split_whitespace()
         .next_back()
         .map(ToString::to_string)
         .ok_or_else(|| unserved("the binary under test named no version of itself"))
+}
+
+/// One tool this computer runs while it builds the release, and what
+/// it printed.
+///
+/// The environment is cleared for the reason every command the drills
+/// run clears it: nothing the person's own shell holds may reach a
+/// tool the drills spawn, and a tool that read one would be answering
+/// about a machine nobody described.
+fn ran(program: &OsStr, args: &[OsString], from: Option<&Path>) -> Result<String, String> {
+    let mut spawned = std::process::Command::new(program);
+    spawned.args(args).env_clear();
+    if let Some(from) = from {
+        spawned.current_dir(from);
+    }
+    let named = program.to_string_lossy().into_owned();
+    let transcript = crate::spawn::piped(spawned, None, BUILDING)
+        .map_err(|trouble| unserved(&trouble.happened))?;
+    if transcript.code == 0 {
+        return Ok(transcript.text);
+    }
+    Err(unserved(&format!(
+        "{named} exited {} \u{b7} {}",
+        transcript.code,
+        transcript.text.trim()
+    )))
 }
 
 /// The word `uname -m` answers with, which is the word the installer
@@ -140,52 +293,38 @@ fn version(niwa: &Path) -> Result<String, String> {
 /// two answer alike, and asking this computer means no guest has to
 /// be up before the release is built.
 fn architecture() -> Result<String, String> {
-    let mut spawned = std::process::Command::new("/usr/bin/uname");
-    spawned.arg("-m").env_clear();
-    let transcript = crate::spawn::piped(spawned, None, BUILDING)
-        .map_err(|trouble| unserved(&trouble.happened))?;
-    Ok(transcript.text.trim().to_string())
+    Ok(ran("/usr/bin/uname".as_ref(), &["-m".into()], None)?
+        .trim()
+        .to_string())
 }
 
 /// The release archive: the binary under test, under the one name the
 /// installer takes out of it.
 fn archive(held: &Path, niwa: &Path, name: &str) -> Result<(), String> {
-    let mut spawned = std::process::Command::new("/usr/bin/tar");
-    spawned
-        .arg("-czf")
-        .arg(held.join(name))
-        .arg("-C")
-        .arg(niwa.parent().unwrap_or_else(|| Path::new(".")))
-        .arg(niwa.file_name().unwrap_or_default())
-        .env_clear();
-    let transcript = crate::spawn::piped(spawned, None, BUILDING)
-        .map_err(|trouble| unserved(&trouble.happened))?;
-    if transcript.code == 0 {
-        return Ok(());
-    }
-    Err(unserved(&format!(
-        "tar exited {} \u{b7} {}",
-        transcript.code,
-        transcript.text.trim()
-    )))
+    ran(
+        "/usr/bin/tar".as_ref(),
+        &[
+            "-czf".into(),
+            held.join(name).into(),
+            "-C".into(),
+            niwa.parent().unwrap_or_else(|| Path::new(".")).into(),
+            niwa.file_name().unwrap_or_default().into(),
+        ],
+        None,
+    )
+    .map(|_| ())
 }
 
 /// The checksum beside it, in the shape `shasum -c` reads back. It
 /// names the archive and nothing else, because the installer checks
 /// it from the directory it downloaded into.
 fn checksum(held: &Path, name: &str) -> Result<(), String> {
-    let mut spawned = std::process::Command::new("/usr/bin/shasum");
-    spawned.arg("-a").arg("256").arg(name).current_dir(held);
-    let transcript = crate::spawn::piped(spawned, None, BUILDING)
-        .map_err(|trouble| unserved(&trouble.happened))?;
-    if transcript.code != 0 {
-        return Err(unserved(&format!(
-            "shasum exited {} \u{b7} {}",
-            transcript.code,
-            transcript.text.trim()
-        )));
-    }
-    std::fs::write(held.join(format!("{name}.sha256")), &transcript.text)
+    let printed = ran(
+        "/usr/bin/shasum".as_ref(),
+        &["-a".into(), "256".into(), name.into()],
+        Some(held),
+    )?;
+    std::fs::write(held.join(format!("{name}.sha256")), &printed)
         .map_err(|error| unserved(&format!("the checksum was not written: {error}")))
 }
 
@@ -230,7 +369,7 @@ mod tests {
 
         // What the installer does with them: fetch, check, unpack.
         let work = tempfile::tempdir().unwrap();
-        let release = serving.reached("127.0.0.1");
+        let release = serving.reached("127.0.0.1").unwrap();
         for wanted in [name.clone(), format!("{name}.sha256")] {
             let fetched = fetch(&format!("{}/{wanted}", release.base));
             std::fs::write(work.path().join(&wanted), fetched).unwrap();
@@ -261,7 +400,7 @@ mod tests {
         let under = tempfile::tempdir().unwrap();
         let niwa = Path::new(crate::REPO).join("target/debug/niwa");
         let serving = Serving::open(under.path(), &niwa).unwrap();
-        let base = serving.reached("127.0.0.1").base;
+        let base = serving.reached("127.0.0.1").unwrap().base;
         for path in ["/nothing-is-here", "/../../etc/hosts", "/"] {
             let answered = fetch(&format!("{base}{path}"));
             assert!(

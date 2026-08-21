@@ -7,6 +7,20 @@
 
 use std::path::{Path, PathBuf};
 
+/// Where a trouble came from.
+///
+/// It is what decides whether a fresh machine may say something else.
+/// A judgment is about niwa: the scenario asserted something and the
+/// machine answered, and asking a second machine would turn a real
+/// failure into a coin toss. Everything else is the machine, the
+/// connection to it or the runner's own bookkeeping, and any of those
+/// may simply have been unlucky.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Judged,
+    Machine,
+}
+
 /// What went wrong inside one step.
 pub struct Trouble {
     pub happened: String,
@@ -16,15 +30,30 @@ pub struct Trouble {
     /// What to do about this trouble in particular, when running the
     /// scenario again is not the whole answer.
     pub next: Option<String>,
+    pub origin: Origin,
 }
 
 impl Trouble {
+    /// A trouble the machine or the connection to it may answer for.
     pub const fn plain(happened: String, expected: String) -> Self {
         Self {
             happened,
             expected,
             seen: None,
             next: None,
+            origin: Origin::Machine,
+        }
+    }
+
+    /// The same, for what the scenario asserted and the machine
+    /// answered. No second machine overturns one of these.
+    pub const fn judged(happened: String, expected: String) -> Self {
+        Self {
+            happened,
+            expected,
+            seen: None,
+            next: None,
+            origin: Origin::Judged,
         }
     }
 }

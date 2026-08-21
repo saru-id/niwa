@@ -1002,6 +1002,34 @@ mod tests {
         assert_eq!(wound(control.path()).unwrap(), Some(8));
     }
 
+    /// A real tool the shim hands a call to is handed a PATH with the
+    /// shim directory taken out of it.
+    ///
+    /// That is what makes the ledger niwa's own surface: `curl` runs
+    /// as itself, and whatever it spawns resolves past the machine's
+    /// shims to the real tool, so no child of a real tool writes a
+    /// line the enforcement would read as a call niwa made. The chain
+    /// is the one `recording` walks: the control directory the shim
+    /// found, the `bin` beside it, and the PATH without it.
+    #[test]
+    fn a_real_tool_is_handed_a_path_without_the_shims() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        for made in [&bin, &root.path().join("drill")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let called = bin.join("curl");
+        let found = control(&called.display().to_string()).expect("the machine holds the shim");
+        assert_eq!(found, root.path().join("drill"));
+        let ours = found.parent().unwrap().join("bin");
+        assert_eq!(ours, bin);
+        let path = OsString::from(format!("{}:/opt/homebrew/bin:/usr/bin:/bin", bin.display()));
+        assert_eq!(
+            without(&ours, &path).unwrap(),
+            OsString::from("/opt/homebrew/bin:/usr/bin:/bin")
+        );
+    }
+
     #[test]
     fn an_invocation_reads_back_as_the_command() {
         assert_eq!(
