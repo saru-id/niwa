@@ -29,7 +29,9 @@ pub struct Law {
     /// What the law says, in the words the report uses.
     pub title: &'static str,
     /// The claims matrix rows this law is judged against. A law is
-    /// never stricter than what these rows say.
+    /// never stricter than what these rows say. What one run of it
+    /// actually read is the judgment's own rows, which are these or
+    /// fewer.
     pub rows: &'static [&'static str],
 }
 
@@ -48,6 +50,11 @@ pub struct Law {
 /// vocabulary has no way to declare a `run`, so no machine judged
 /// here holds one. A scenario that could would need the carve-out
 /// read from the call ledger.
+///
+/// C05-30 bounds the marker carve-out and is read by nothing. The
+/// same vocabulary declares no `once`, so no machine judged here
+/// holds a marker for the second apply to leave alone, and a judgment
+/// cites C01-01 alone.
 const IDEMPOTENT: Law = Law {
     id: "L1",
     title: "applying twice changes almost nothing",
@@ -67,10 +74,11 @@ const IDEMPOTENT: Law = Law {
 /// entries (C09-03), the archived bytes stay archived (C09-01), the
 /// history still browses them (C09-06), and the stamp stays (C10-06).
 ///
-/// Only the restoring half of C09-05 is judged. What undo cannot take
-/// back is a `run` or a `once`, and the scenario vocabulary declares
-/// neither, so no machine here holds anything irreversible for undo
-/// to name.
+/// Only the restoring half of C09-05 is judged, and the naming half
+/// is read by nothing. What undo cannot take back is a `run` or a
+/// `once`, and the scenario vocabulary declares neither, so no
+/// machine here holds anything irreversible for undo to name. A
+/// judgment cites C09-03 alone.
 const RESTORED: Law = Law {
     id: "L2",
     title: "undo restores what it claims",
@@ -111,6 +119,10 @@ const READING: Law = Law {
 /// that does not. Nothing is claimed per item. The row says the
 /// prediction past the first change is approximate, and a law may be
 /// weaker than its row but never stricter.
+///
+/// The two halves are cited apart. Every machine with a binary left
+/// on it reads C07-01; C07-05 is read only where a plan and the
+/// apply after it actually stood adjacent in the steps.
 const PREDICTION: Law = Law {
     id: "L4",
     title: "the plan predicts what apply then does",
@@ -126,6 +138,12 @@ const PREDICTION: Law = Law {
 /// expensive checks are a different claim. A machine with no watcher
 /// is doctor's note, not its failure, so a scenario that never ran
 /// `niwa init` still ends healthy.
+///
+/// The boundary is exit 0, which is the row's own text. Every
+/// scenario heals its world before its last step, so a doctor that
+/// refuses the ending machine is a niwa that broke and not a scenario
+/// that meant it. A scenario that means to end on a machine doctor
+/// calls sick has no way to say so, and would have to be given one.
 const HEALTH: Law = Law {
     id: "L5",
     title: "doctor ends clean",
@@ -169,6 +187,44 @@ pub enum Verdict {
     Violated(String),
 }
 
+/// One law's verdict, and the rows this run read to reach it.
+///
+/// A row is cited by a run that read it and by no other. A law's own
+/// `rows` are its binding, which is what a verdict line prints; these
+/// are what one machine answered for, which is what the claims matrix
+/// takes.
+pub struct Judgment {
+    pub verdict: Verdict,
+    pub rows: &'static [&'static str],
+}
+
+impl Judgment {
+    /// A law whose precondition is absent read no row at all.
+    const fn absent(why: String) -> Self {
+        Self {
+            verdict: Verdict::NotApplicable(why),
+            rows: &[],
+        }
+    }
+
+    const fn read(verdict: Verdict, rows: &'static [&'static str]) -> Self {
+        Self { verdict, rows }
+    }
+}
+
+/// A law that judged a machine, and the rows that judgment read.
+pub type Cited = (&'static Law, &'static [&'static str]);
+
+/// What the law pass made of one machine.
+pub struct Judged {
+    /// One judgment per law, in the table's own order.
+    pub laws: Vec<(&'static Law, Judgment)>,
+    /// The machine after each injected verb, in the order the pass
+    /// ran them. A law the injected verbs violated is answered by the
+    /// diff each one made.
+    pub injected: Vec<(&'static str, Mark)>,
+}
+
 /// A law pass injects verbs, and a verb that will not finish must not
 /// hold the scenario tier open. Twenty seconds is longer than any
 /// healed verb takes on a stub machine and far inside the tier's own
@@ -190,11 +246,16 @@ struct Injected {
 /// step(n)` binding can match: an injected verb meets a healed world,
 /// never a wounded one. The calls it makes land in the ledger at step
 /// zero, where no scenario's own query can see them.
+///
+/// `screens` is what each step printed, one entry per step, and empty
+/// where the step printed nothing. L4 reads the plan steps' own
+/// screens.
 pub fn judge(
     sandbox: &Sandbox,
     steps: &[Step],
     marks: &[Mark],
-) -> Result<Vec<(&'static Law, Verdict)>, Trouble> {
+    screens: &[Option<String>],
+) -> Result<Judged, Trouble> {
     let last = marks.last().ok_or_else(|| {
         Trouble::plain(
             "the machine was never read".to_string(),
@@ -215,29 +276,43 @@ pub fn judge(
     } else {
         None
     };
-    let gone = || Verdict::NotApplicable("niwa is no longer on the machine".to_string());
-    // One verdict per law, in the table's own order.
-    let verdicts = [
+    let gone = || Judgment::absent("niwa is no longer on the machine".to_string());
+    // One judgment per law, in the table's own order.
+    let judgments = [
         idempotent(steps, marks),
         restored(steps, marks),
         injected
             .as_ref()
             .map_or_else(gone, |(plan, _)| reading(plan, last)),
-        prediction(steps, marks, last, injected.as_ref().map(|(plan, _)| plan)),
+        prediction(
+            steps,
+            marks,
+            screens,
+            last,
+            injected.as_ref().map(|(plan, _)| plan),
+        ),
         injected
             .as_ref()
             .map_or_else(gone, |(plan, doctor)| health(plan, doctor)),
         uninstalled(steps, marks),
     ];
-    Ok(ALL.into_iter().zip(verdicts).collect())
+    Ok(Judged {
+        laws: ALL.into_iter().zip(judgments).collect(),
+        injected: injected.map_or_else(Vec::new, |(plan, doctor)| {
+            vec![
+                ("niwa plan --json", plan.after),
+                ("niwa doctor", doctor.after),
+            ]
+        }),
+    })
 }
 
 /// L1. The second of two applies standing adjacent changed nothing
 /// outside the carve-outs.
-fn idempotent(steps: &[Step], marks: &[Mark]) -> Verdict {
+fn idempotent(steps: &[Step], marks: &[Mark]) -> Judgment {
     let pairs = pairs(steps, applied, applied);
     if pairs.is_empty() {
-        return Verdict::NotApplicable(
+        return Judgment::absent(
             "no two applies of one config stand adjacent in the steps".to_string(),
         );
     }
@@ -250,26 +325,29 @@ fn idempotent(steps: &[Step], marks: &[Mark]) -> Verdict {
             moved.push(format!("step {second} changed {}", spoken(&changes)));
         }
     }
-    if moved.is_empty() {
-        Verdict::Judged
-    } else {
-        Verdict::Violated(moved.join("; "))
-    }
+    Judgment::read(
+        if moved.is_empty() {
+            Verdict::Judged
+        } else {
+            Verdict::Violated(moved.join("; "))
+        },
+        &["C01-01"],
+    )
 }
 
 /// L2. The machine after an undo is the machine before the apply the
 /// undo reversed.
-fn restored(steps: &[Step], marks: &[Mark]) -> Verdict {
+fn restored(steps: &[Step], marks: &[Mark]) -> Judgment {
     let pairs = pairs(steps, applied, undone);
     if pairs.is_empty() {
-        return Verdict::NotApplicable("no undo follows an apply in the steps".to_string());
+        return Judgment::absent("no undo follows an apply in the steps".to_string());
     }
     let mut left = Vec::new();
     for (apply, undo) in pairs {
         let (Some(before), Some(after)) = (marks.get(apply - 1), marks.get(undo)) else {
             continue;
         };
-        let changes = carve::kept(snapshot::diff(before, after));
+        let changes = carve::across_an_apply(snapshot::diff(before, after));
         if !changes.is_empty() {
             left.push(format!(
                 "the undo at step {undo} left {} of the apply at step {apply}",
@@ -277,50 +355,72 @@ fn restored(steps: &[Step], marks: &[Mark]) -> Verdict {
             ));
         }
     }
-    if left.is_empty() {
-        Verdict::Judged
-    } else {
-        Verdict::Violated(left.join("; "))
-    }
+    Judgment::read(
+        if left.is_empty() {
+            Verdict::Judged
+        } else {
+            Verdict::Violated(left.join("; "))
+        },
+        &["C09-03"],
+    )
 }
 
 /// The paths niwa's own installation owns. Uninstall takes these and
 /// the binary; everything else in the home is the machine's.
-const INSTALLED: [&str; 2] = ["~/.local/share/niwa", "~/Library/LaunchAgents/"];
+///
+/// The watcher is named by its plist and not by the directory holding
+/// it: `~/Library/LaunchAgents` is where every agent on a Mac lives,
+/// and one a scenario put there is a survivor like any other file in
+/// the home (C13-02). The name is the one `src/watch.rs` writes.
+const INSTALLED: [&str; 2] = [
+    "~/.local/share/niwa",
+    "~/Library/LaunchAgents/rs.niwa.watcher.plist",
+];
 
 /// Where the binary stands on a drill machine.
 const BINARY: &str = "[bin]/niwa";
 
+/// The config repo's script, which is the person's and not niwa's.
+const CONFIG: &str = "~/.config/niwa/init.luau";
+
+/// Is this path that one, or something inside it? A bare prefix would
+/// read `~/.local/share/niwa-extra` as niwa's own directory.
+fn under(path: &str, root: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// L6. Uninstall took niwa off the machine, kept what the rows say it
 /// keeps, and left everything the scenario put there.
-fn uninstalled(steps: &[Step], marks: &[Mark]) -> Verdict {
+fn uninstalled(steps: &[Step], marks: &[Mark]) -> Judgment {
     let Some(step) = steps.iter().position(removed) else {
-        return Verdict::NotApplicable("no uninstall stands in the steps".to_string());
+        return Judgment::absent("no uninstall stands in the steps".to_string());
     };
     let (Some(first), Some(before), Some(after)) =
         (marks.first(), marks.get(step), marks.get(step + 1))
     else {
-        return Verdict::NotApplicable("the uninstall left no mark".to_string());
+        return Judgment::absent("the uninstall left no mark".to_string());
     };
     let mut broke = Vec::new();
     for gone in std::iter::once(BINARY).chain(INSTALLED) {
-        if after
-            .keys()
-            .any(|path| path == gone || path.starts_with(gone))
-        {
+        if after.keys().any(|path| under(path, gone)) {
             broke.push(format!("{gone} is still there"));
         }
     }
     // The journal and its archives are the one thing uninstall keeps
     // without being asked, and `--purge` is the asking.
-    let journal = "~/.local/state/niwa";
-    let held = after.keys().any(|path| path.starts_with(journal));
+    let held = after.keys().any(|path| under(path, "~/.local/state/niwa"));
     match (purged(steps, step), held) {
         (true, true) => broke.push("--purge left the journal behind".to_string()),
         (false, false) => broke.push("the journal went with it".to_string()),
         _ => {}
     }
-    if !after.contains_key("~/.config/niwa/init.luau") {
+    // A config the machine came with is in neither diff below, so it
+    // is named here. One the scenario wrote is a path it added, and
+    // the pass over those holds it to surviving like any other.
+    if first.contains_key(CONFIG) && !after.contains_key(CONFIG) {
         broke.push("the config repo went with it".to_string());
     }
     // C13-02 from the other side: what the scenario put on the
@@ -330,17 +430,20 @@ fn uninstalled(steps: &[Step], marks: &[Mark]) -> Verdict {
             continue;
         };
         if path.starts_with("~/")
-            && !INSTALLED.iter().any(|held| path.starts_with(held))
+            && !INSTALLED.iter().any(|held| under(path, held))
             && !after.contains_key(path)
         {
             broke.push(format!("{path} went with it"));
         }
     }
-    if broke.is_empty() {
-        Verdict::Judged
-    } else {
-        Verdict::Violated(broke.join("; "))
-    }
+    Judgment::read(
+        if broke.is_empty() {
+            Verdict::Judged
+        } else {
+            Verdict::Violated(broke.join("; "))
+        },
+        &["C11-04", "C13-02"],
+    )
 }
 
 /// L3. Every file and link the plan speaks about is on the machine if
@@ -350,17 +453,26 @@ fn uninstalled(steps: &[Step], marks: &[Mark]) -> Verdict {
 /// and the contracts own that.
 ///
 /// `unchecked` is no claim: the plan says outright it did not look.
-fn reading(plan: &Injected, last: &Mark) -> Verdict {
+///
+/// A file niwa cannot read reads as a create (`src/plan.rs` answers
+/// Create on any read error), and a create the mark calls present
+/// would read here as a disagreement. No machine judged here holds
+/// one: a path this runner cannot read fails the mark itself, which
+/// is a red gate before any law runs.
+fn reading(plan: &Injected, last: &Mark) -> Judgment {
     let Some(document) = document(&plan.text) else {
         // A config that will not load says nothing about whether the
         // three states agree, and it is the config's own report.
         return if plan.code == 1 {
-            Verdict::NotApplicable("the injected plan could not read the config".to_string())
+            Judgment::absent("the injected plan could not read the config".to_string())
         } else {
-            Verdict::Violated(format!(
-                "the injected plan exited {} and printed no document",
-                plan.code
-            ))
+            Judgment::read(
+                Verdict::Violated(format!(
+                    "the injected plan exited {} and printed no document",
+                    plan.code
+                )),
+                &["C03-04"],
+            )
         };
     };
     let mut disagreed = Vec::new();
@@ -389,26 +501,41 @@ fn reading(plan: &Injected, last: &Mark) -> Verdict {
             _ => {}
         }
     }
-    if disagreed.is_empty() {
-        Verdict::Judged
-    } else {
-        Verdict::Violated(disagreed.join(", "))
-    }
+    Judgment::read(
+        if disagreed.is_empty() {
+            Verdict::Judged
+        } else {
+            Verdict::Violated(disagreed.join(", "))
+        },
+        &["C03-04"],
+    )
 }
 
-/// L4. The injected plan laid no effect, and every plan the scenario
-/// ran told the apply that followed it what kind of run to expect.
-fn prediction(steps: &[Step], marks: &[Mark], last: &Mark, plan: Option<&Injected>) -> Verdict {
+/// L4. The injected plan laid no effect (C07-01), and every plan the
+/// scenario ran told the apply that followed it what kind of run to
+/// expect (C07-05).
+///
+/// The pending direction is read only where the plan promised a file
+/// or a link it would create. A plan pends on rendered content
+/// whenever the acknowledged spec drifted, even where the render
+/// makes the bytes already on disk (`src/plan.rs`), and an apply that
+/// writes those same bytes moves no mark. A create is the one pending
+/// item whose absence afterwards a mark can see.
+fn prediction(
+    steps: &[Step],
+    marks: &[Mark],
+    screens: &[Option<String>],
+    last: &Mark,
+    plan: Option<&Injected>,
+) -> Judgment {
     let mut broke = Vec::new();
-    // Both halves are read, and a law nothing was read for is not a
-    // law that held.
-    let mut read = plan.is_some();
     if let Some(plan) = plan {
         let suppressed = carve::kept(snapshot::diff(last, &plan.after));
         if !suppressed.is_empty() {
             broke.push(format!("the injected plan changed {}", spoken(&suppressed)));
         }
     }
+    let mut paired = false;
     for (first, second) in pairs(steps, planned, applied) {
         // Exit 2 is work pending and exit 0 is a machine already in
         // sync. A plan that failed predicted nothing.
@@ -422,8 +549,12 @@ fn prediction(steps: &[Step], marks: &[Mark], last: &Mark, plan: Option<&Injecte
         let Some(changes) = between(marks, second) else {
             continue;
         };
-        read = true;
-        if pending && changes.is_empty() {
+        paired = true;
+        let promised = screens
+            .get(first - 1)
+            .and_then(Option::as_ref)
+            .is_some_and(|screen| promises_a_path(screen));
+        if pending && changes.is_empty() && promised {
             broke.push(format!(
                 "the plan at step {first} found work pending, and the apply at step {second} changed nothing"
             ));
@@ -434,24 +565,60 @@ fn prediction(steps: &[Step], marks: &[Mark], last: &Mark, plan: Option<&Injecte
             ));
         }
     }
-    if !broke.is_empty() {
-        return Verdict::Violated(broke.join("; "));
+    // Both halves are read apart, and a law nothing was read for is
+    // not a law that held.
+    let rows: &'static [&'static str] = match (plan.is_some(), paired) {
+        (true, true) => &["C07-01", "C07-05"],
+        (true, false) => &["C07-01"],
+        (false, true) => &["C07-05"],
+        (false, false) => {
+            return Judgment::absent(
+                "no plan was injected, and no plan stands before an apply in the steps".to_string(),
+            );
+        }
+    };
+    Judgment::read(
+        if broke.is_empty() {
+            Verdict::Judged
+        } else {
+            Verdict::Violated(broke.join("; "))
+        },
+        rows,
+    )
+}
+
+/// Did this plan's screen promise a file or a link it would create?
+///
+/// Those are the creates a mark can see; a package's arrival is its
+/// own tool's ledger. `plan --json` prints the items, and the human
+/// screen prints one `+ ~/path` line for each.
+fn promises_a_path(screen: &str) -> bool {
+    if let Some(document) = document(screen) {
+        return document["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| {
+                item["action"].as_str() == Some("create")
+                    && item["identity"].as_str().is_some_and(|identity| {
+                        identity.starts_with("file:~/") || identity.starts_with("link:~/")
+                    })
+            });
     }
-    if read {
-        Verdict::Judged
-    } else {
-        Verdict::NotApplicable(
-            "no plan was injected, and no plan stands before an apply in the steps".to_string(),
-        )
-    }
+    screen
+        .lines()
+        .any(|line| line.trim_start().starts_with("+ ~/"))
 }
 
 /// What one step changed, outside the carve-outs. `marks[n]` is the
 /// machine as step n left it, so step n's own diff runs from `n - 1`.
+///
+/// Every step this is asked about is an apply, so the stamp is carved
+/// here too.
 fn between(marks: &[Mark], step: usize) -> Option<Vec<snapshot::Change>> {
     let before = marks.get(step - 1)?;
     let after = marks.get(step)?;
-    Some(carve::kept(snapshot::diff(before, after)))
+    Some(carve::across_an_apply(snapshot::diff(before, after)))
 }
 
 /// An apply the laws can measure: the whole config, and it finished.
@@ -547,7 +714,8 @@ fn exit_of(steps: &[Step], step: usize) -> Option<i32> {
 
 /// L5. The doctor the pass injects finds a healthy machine, and
 /// finding it changes nothing.
-fn health(plan: &Injected, doctor: &Injected) -> Verdict {
+fn health(plan: &Injected, doctor: &Injected) -> Judgment {
+    let rows: &'static [&'static str] = &["C09-19"];
     if doctor.code != 0 {
         let failed: Vec<&str> = doctor
             .text
@@ -555,18 +723,24 @@ fn health(plan: &Injected, doctor: &Injected) -> Verdict {
             .map(str::trim)
             .filter(|line| line.starts_with('✗'))
             .collect();
-        return Verdict::Violated(format!(
-            "niwa doctor exited {} · {}",
-            doctor.code,
-            failed.join(" · ")
-        ));
+        return Judgment::read(
+            Verdict::Violated(format!(
+                "niwa doctor exited {} · {}",
+                doctor.code,
+                failed.join(" · ")
+            )),
+            rows,
+        );
     }
     let moved = carve::kept(snapshot::diff(&plan.after, &doctor.after));
-    if moved.is_empty() {
-        Verdict::Judged
-    } else {
-        Verdict::Violated(format!("niwa doctor changed {}", spoken(&moved)))
-    }
+    Judgment::read(
+        if moved.is_empty() {
+            Verdict::Judged
+        } else {
+            Verdict::Violated(format!("niwa doctor changed {}", spoken(&moved)))
+        },
+        rows,
+    )
 }
 
 /// The one JSON document `plan --json` prints. It is one line, and
@@ -608,13 +782,14 @@ fn inject(sandbox: &Sandbox, argv: &[&str]) -> Result<Injected, Trouble> {
 
 /// One line per law, left on the machine a failure keeps. Each line
 /// names the rows the law is bound to, so a law that looks wrong is
-/// read against the words it comes from.
-pub fn verdicts(judged: &[(&'static Law, Verdict)]) -> String {
+/// read against the words it comes from. What one run read of them is
+/// the citation block's business, not this file's.
+pub fn verdicts(judged: &[(&'static Law, Judgment)]) -> String {
     use std::fmt::Write as _;
     let mut rendered = String::new();
-    for (law, verdict) in judged {
+    for (law, judgment) in judged {
         let rows = law.rows.join(", ");
-        let _ = match verdict {
+        let _ = match &judgment.verdict {
             Verdict::Judged => writeln!(rendered, "{} · judged · {rows} · {}", law.id, law.title),
             Verdict::NotApplicable(why) => {
                 writeln!(rendered, "{} · not applicable · {rows} · {why}", law.id)
@@ -731,12 +906,23 @@ mod tests {
         }
     }
 
-    fn violation(verdict: &Verdict) -> String {
-        match verdict {
+    fn violation(judgment: &Judgment) -> String {
+        match &judgment.verdict {
             Verdict::Violated(what) => what.clone(),
             Verdict::Judged => panic!("the law judged the machine lawful"),
             Verdict::NotApplicable(why) => panic!("the law did not apply: {why}"),
         }
+    }
+
+    /// Did the law hold, and on the rows it says it read? Every
+    /// judgment pins both: a citation is only as true as the row it
+    /// names.
+    fn judged(judgment: &Judgment, rows: &[&str]) -> bool {
+        matches!(judgment.verdict, Verdict::Judged) && judgment.rows == rows
+    }
+
+    fn absent(judgment: &Judgment) -> bool {
+        matches!(judgment.verdict, Verdict::NotApplicable(_)) && judgment.rows.is_empty()
     }
 
     /// The negative control: the second apply of a pair moved the
@@ -760,9 +946,9 @@ mod tests {
         let second = snapshot::take(root.path()).unwrap();
         lay(root.path(), ".local/state/niwa/archive/1/zshrc");
         let third = snapshot::take(root.path()).unwrap();
-        assert!(matches!(
-            idempotent(&[apply(0), apply(0)], &[first, second, third]),
-            Verdict::Judged
+        assert!(judged(
+            &idempotent(&[apply(0), apply(0)], &[first, second, third]),
+            &["C01-01"]
         ));
     }
 
@@ -790,10 +976,7 @@ mod tests {
     fn a_config_between_two_applies_parts_them() {
         let (_root, mark) = machine(&[]);
         let steps = [apply(0), Step::Config(String::new()), apply(0)];
-        assert!(matches!(
-            idempotent(&steps, std::slice::from_ref(&mark)),
-            Verdict::NotApplicable(_)
-        ));
+        assert!(absent(&idempotent(&steps, std::slice::from_ref(&mark))));
     }
 
     /// An interactive apply does part of the config by decision, so
@@ -805,10 +988,7 @@ mod tests {
             run(&["niwa", "apply", "--interactive"], 0),
             run(&["niwa", "apply", "--interactive"], 0),
         ];
-        assert!(matches!(
-            idempotent(&steps, std::slice::from_ref(&mark)),
-            Verdict::NotApplicable(_)
-        ));
+        assert!(absent(&idempotent(&steps, std::slice::from_ref(&mark))));
     }
 
     /// An apply the scenario expected to fail applied only what it
@@ -816,10 +996,10 @@ mod tests {
     #[test]
     fn an_apply_that_failed_is_no_pair() {
         let (_root, mark) = machine(&[]);
-        assert!(matches!(
-            idempotent(&[apply(1), apply(0)], std::slice::from_ref(&mark)),
-            Verdict::NotApplicable(_)
-        ));
+        assert!(absent(&idempotent(
+            &[apply(1), apply(0)],
+            std::slice::from_ref(&mark)
+        )));
     }
 
     /// The negative control: the undo gave back one of the two files
@@ -843,19 +1023,16 @@ mod tests {
         let second = snapshot::take(root.path()).unwrap();
         std::fs::remove_file(root.path().join("home/.written-by-the-apply")).unwrap();
         let third = snapshot::take(root.path()).unwrap();
-        assert!(matches!(
-            restored(&[apply(0), undo()], &[first, second, third]),
-            Verdict::Judged
+        assert!(judged(
+            &restored(&[apply(0), undo()], &[first, second, third]),
+            &["C09-03"]
         ));
     }
 
     #[test]
     fn an_undo_with_no_apply_before_it_does_not_apply() {
         let (_root, mark) = machine(&[]);
-        assert!(matches!(
-            restored(&[undo()], std::slice::from_ref(&mark)),
-            Verdict::NotApplicable(_)
-        ));
+        assert!(absent(&restored(&[undo()], std::slice::from_ref(&mark))));
     }
 
     /// The negative control: uninstall is the one verb that takes the
@@ -917,10 +1094,63 @@ mod tests {
         std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
         std::fs::remove_dir_all(root.path().join("home/.local/share/niwa")).unwrap();
         let after = snapshot::take(root.path()).unwrap();
-        assert!(matches!(
-            uninstalled(&[apply(0), uninstall()], &[first, before, after]),
-            Verdict::Judged
+        assert!(judged(
+            &uninstalled(&[apply(0), uninstall()], &[first, before, after]),
+            &["C11-04", "C13-02"]
         ));
+    }
+
+    /// A directory whose name only begins with niwa's is another
+    /// tool's, and uninstall taking it would be a violation.
+    #[test]
+    fn a_name_that_only_begins_with_niwas_is_not_niwas() {
+        assert!(under("~/.local/share/niwa", "~/.local/share/niwa"));
+        assert!(under(
+            "~/.local/share/niwa/types.luau",
+            "~/.local/share/niwa"
+        ));
+        assert!(!under("~/.local/share/niwa-extra", "~/.local/share/niwa"));
+    }
+
+    /// The watcher's plist is niwa's; the directory holding it is
+    /// where every agent on a Mac lives.
+    #[test]
+    fn an_uninstall_that_left_the_watcher_violates_l6() {
+        let (root, first) = lived_in();
+        lay(root.path(), "Library/LaunchAgents/rs.niwa.watcher.plist");
+        let before = snapshot::take(root.path()).unwrap();
+        std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
+        let after = snapshot::take(root.path()).unwrap();
+        assert_eq!(
+            violation(&uninstalled(
+                &[apply(0), uninstall()],
+                &[first, before, after]
+            )),
+            "~/Library/LaunchAgents/rs.niwa.watcher.plist is still there"
+        );
+    }
+
+    /// C13-02 again: an agent the scenario declared is the machine's,
+    /// and it stands in the directory niwa's own watcher stands in.
+    #[test]
+    fn an_uninstall_that_took_another_agent_violates_l6() {
+        let (root, first) = lived_in();
+        lay(root.path(), "Library/LaunchAgents/com.example.backup.plist");
+        let before = snapshot::take(root.path()).unwrap();
+        std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
+        std::fs::remove_file(
+            root.path()
+                .join("home/Library/LaunchAgents/com.example.backup.plist"),
+        )
+        .unwrap();
+        let after = snapshot::take(root.path()).unwrap();
+        assert_eq!(
+            violation(&uninstalled(
+                &[apply(0), uninstall()],
+                &[first, before, after]
+            )),
+            "~/Library/LaunchAgents/com.example.backup.plist went with it"
+        );
     }
 
     /// `--purge` is the one way to ask for the journal too, and a
@@ -941,12 +1171,20 @@ mod tests {
     #[test]
     fn a_scenario_with_no_uninstall_does_not_apply() {
         let (_root, mark) = machine(&[]);
-        assert!(matches!(
-            uninstalled(&[apply(0)], std::slice::from_ref(&mark)),
-            Verdict::NotApplicable(_)
-        ));
+        assert!(absent(&uninstalled(
+            &[apply(0)],
+            std::slice::from_ref(&mark)
+        )));
     }
 
+    /// What a plan step printed, for a pair the law reads. The screen
+    /// belongs to step one, and the apply at step two prints its own.
+    fn screens(plan: &str) -> [Option<String>; 2] {
+        [Some(plan.to_string()), None]
+    }
+
+    /// The negative control: the plan said it would create a file,
+    /// and the apply after it laid nothing down.
     #[test]
     fn a_pending_plan_whose_apply_changed_nothing_violates_l4() {
         let (root, first) = machine(&[".zshrc"]);
@@ -958,11 +1196,35 @@ mod tests {
             violation(&prediction(
                 &[planning(2), apply(0)],
                 &[first, second, third],
+                &screens("+ ~/.hushlogin\n~ 1 checked · 1 would change\n"),
                 &last,
                 Some(&plan)
             )),
             "the plan at step 1 found work pending, and the apply at step 2 changed nothing"
         );
+    }
+
+    /// A rendered file pends whenever the acknowledged spec drifted,
+    /// and the apply that rewrites the bytes already on disk moves no
+    /// mark. Only a create the apply never laid is a broken
+    /// prediction.
+    #[test]
+    fn a_pending_plan_promising_no_path_is_judged_when_nothing_moved() {
+        let (root, first) = machine(&[".netrc"]);
+        let second = snapshot::take(root.path()).unwrap();
+        let third = snapshot::take(root.path()).unwrap();
+        let last = snapshot::take(root.path()).unwrap();
+        let plan = injected(2, "", snapshot::take(root.path()).unwrap());
+        assert!(judged(
+            &prediction(
+                &[planning(2), apply(0)],
+                &[first, second, third],
+                &screens("~ ~/.netrc · rendered content\n~ 1 checked · 1 would change\n"),
+                &last,
+                Some(&plan)
+            ),
+            &["C07-01", "C07-05"]
+        ));
     }
 
     #[test]
@@ -977,6 +1239,7 @@ mod tests {
             violation(&prediction(
                 &[planning(0), apply(0)],
                 &[first, second, third],
+                &screens("✓ 1 resource · nothing to do\n"),
                 &last,
                 Some(&plan)
             )),
@@ -992,15 +1255,32 @@ mod tests {
         let third = snapshot::take(root.path()).unwrap();
         let last = snapshot::take(root.path()).unwrap();
         let plan = injected(2, "", snapshot::take(root.path()).unwrap());
-        assert!(matches!(
-            prediction(
+        assert!(judged(
+            &prediction(
                 &[planning(2), apply(0)],
                 &[first, second, third],
+                &screens("+ ~/.hushlogin\n~ 1 checked · 1 would change\n"),
                 &last,
                 Some(&plan)
             ),
-            Verdict::Judged
+            &["C07-01", "C07-05"]
         ));
+    }
+
+    /// A `--json` plan prints the items instead of the screen, and a
+    /// create of a file reads the same from either.
+    #[test]
+    fn a_json_plans_create_is_a_promise_too() {
+        assert!(promises_a_path(&document(&item("file:~/.zshrc", "create"))));
+        assert!(promises_a_path(&document(&item("link:~/.vimrc", "create"))));
+        assert!(!promises_a_path(&document(&item(
+            "brew.formula:hello",
+            "create"
+        ))));
+        assert!(!promises_a_path(&document(&item(
+            "file:~/.zshrc",
+            "change"
+        ))));
     }
 
     #[test]
@@ -1012,7 +1292,7 @@ mod tests {
             item("file:~/.hushlogin", "create")
         ));
         let plan = injected(2, &text, Mark::new());
-        assert!(matches!(reading(&plan, &mark), Verdict::Judged));
+        assert!(judged(&reading(&plan, &mark), &["C03-04"]));
     }
 
     /// The negative control: a plan calling a file in sync when the
@@ -1048,7 +1328,7 @@ mod tests {
             item("file:~/.zshrc", "unchecked")
         ));
         let plan = injected(0, &text, Mark::new());
-        assert!(matches!(reading(&plan, &mark), Verdict::Judged));
+        assert!(judged(&reading(&plan, &mark), &["C03-04"]));
     }
 
     #[test]
@@ -1067,7 +1347,7 @@ mod tests {
     fn a_plan_that_could_not_read_the_config_does_not_apply() {
         let (_root, mark) = machine(&[]);
         let plan = injected(1, "✗ loading the config\n", Mark::new());
-        assert!(matches!(reading(&plan, &mark), Verdict::NotApplicable(_)));
+        assert!(absent(&reading(&plan, &mark)));
     }
 
     #[test]
@@ -1076,7 +1356,7 @@ mod tests {
         lay(root.path(), ".hushlogin");
         let plan = injected(2, "", snapshot::take(root.path()).unwrap());
         assert_eq!(
-            violation(&prediction(&[], &[], &before, Some(&plan))),
+            violation(&prediction(&[], &[], &[], &before, Some(&plan))),
             "the injected plan changed + ~/.hushlogin"
         );
     }
@@ -1088,9 +1368,9 @@ mod tests {
         let (root, before) = machine(&[".zshrc", ".local/state/niwa/journal.json"]);
         lay(root.path(), ".local/state/niwa/digest.json");
         let plan = injected(2, "", snapshot::take(root.path()).unwrap());
-        assert!(matches!(
-            prediction(&[], &[], &before, Some(&plan)),
-            Verdict::Judged
+        assert!(judged(
+            &prediction(&[], &[], &[], &before, Some(&plan)),
+            &["C07-01"]
         ));
     }
 
@@ -1119,7 +1399,10 @@ mod tests {
 
     #[test]
     fn a_verdict_line_names_the_rows_the_law_comes_from() {
-        let rendered = verdicts(&[(&READING, Verdict::Violated("nothing agrees".to_string()))]);
+        let rendered = verdicts(&[(
+            &READING,
+            Judgment::read(Verdict::Violated("nothing agrees".to_string()), &["C03-04"]),
+        )]);
         assert_eq!(rendered, "L3 · violated · C03-04 · nothing agrees\n");
     }
 

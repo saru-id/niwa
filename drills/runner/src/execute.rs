@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::contract::Contracts;
 use crate::inventory::{Behaving, Call, Violation};
 use crate::laws::snapshot::{self, Mark};
-use crate::laws::{Law, Verdict};
+use crate::laws::{Cited, Judgment, Law};
 use crate::pty;
 use crate::report::{Failure, Trouble};
 use crate::sandbox::Sandbox;
@@ -14,12 +14,15 @@ use crate::scenario::{RunOptions, Scenario, Step};
 /// Run every step in order, on a machine of this scenario's own. A
 /// scenario that fails keeps its machine, so the state that produced
 /// the failure is still there to read.
+///
+/// What comes back is every law that judged the machine, each with
+/// the rows that judgment read.
 pub fn scenario(
     scenario: &Scenario,
     source: &Path,
     niwa: &Path,
     contracts: &Contracts,
-) -> Result<Vec<&'static Law>, String> {
+) -> Result<Vec<Cited>, String> {
     let unbuilt = |happened: String| {
         Failure {
             id: scenario.id.clone(),
@@ -50,39 +53,38 @@ pub fn scenario(
     }
     let behaviors = contracts.behaviors(&scenario.world).map_err(unbuilt)?;
     let declared = behaviors.clone();
-    let sandbox = Sandbox::new(
-        &scenario.id,
-        contracts,
-        behaviors,
-        niwa,
-        scenario.steps.iter().any(removes_the_binary),
-    )
-    .map_err(unbuilt)?;
+    let sandbox = Sandbox::new(&scenario.id, contracts, behaviors, niwa).map_err(unbuilt)?;
     // One mark per step, and one before the first. Every law is a
     // diff between two of them, and `marks[n]` is the machine as step
     // n left it.
     let mut marks = vec![snapshot::take(sandbox.root()).map_err(unbuilt)?];
+    // What each step printed, for the laws that read a verb's own
+    // screen. `screens[n]` belongs to step n + 1, and a step that
+    // printed nothing holds nothing.
+    let mut screens: Vec<Option<String>> = Vec::new();
     for (index, step) in scenario.steps.iter().enumerate() {
         let outcome = sandbox
             .at_step(index + 1)
             .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
             .and_then(|()| perform(step, &sandbox, &scenario.id));
         let taken = snapshot::take(sandbox.root());
+        let (printed, refused) = match outcome {
+            Ok(printed) => (printed, None),
+            Err(trouble) => (None, Some(trouble)),
+        };
         // A refusal comes first: a step that failed because a tool
         // answered nothing would otherwise report the exit code and
         // bury the reason for it.
-        let trouble = violated(&sandbox.control())
-            .or_else(|| outcome.err())
-            .or_else(|| {
-                taken.as_ref().err().map(|happened| {
-                    Trouble::plain(
-                        happened.clone(),
-                        "the machine can be read after every step".to_string(),
-                    )
-                })
-            });
+        let trouble = violated(&sandbox.control()).or(refused).or_else(|| {
+            taken.as_ref().err().map(|happened| {
+                Trouble::plain(
+                    happened.clone(),
+                    "the machine can be read after every step".to_string(),
+                )
+            })
+        });
         if let Some(trouble) = trouble {
-            record(&sandbox, &marks, taken.as_ref().ok(), None);
+            record(&sandbox, &marks, taken.as_ref().ok(), &[], None);
             return Err(Failure {
                 id: scenario.id.clone(),
                 doing: format!("step {} · {}", index + 1, spoken(step)),
@@ -92,6 +94,7 @@ pub fn scenario(
             }
             .render());
         }
+        screens.push(printed);
         if let Ok(after) = taken {
             marks.push(after);
         }
@@ -99,7 +102,7 @@ pub fn scenario(
     // A world that wounded nothing is a scenario proving whatever it
     // would have proved anyway, and saying so on a green line.
     if let Some(trouble) = unfired(&sandbox.control(), &declared) {
-        record(&sandbox, &marks, None, None);
+        record(&sandbox, &marks, None, &[], None);
         return Err(Failure {
             id: scenario.id.clone(),
             doing: "the world this scenario declared".to_string(),
@@ -109,13 +112,7 @@ pub fn scenario(
         }
         .render());
     }
-    lawful(scenario, source, sandbox, &marks)
-}
-
-/// Does this step take the binary off the machine?
-fn removes_the_binary(step: &Step) -> bool {
-    matches!(step, Step::Run { command, .. }
-        if command.get(1).is_some_and(|verb| verb == "uninstall"))
+    lawful(scenario, source, sandbox, &marks, &screens)
 }
 
 /// The first query whose pattern names no tool the machines answer
@@ -136,7 +133,8 @@ fn lawful(
     source: &Path,
     sandbox: Sandbox,
     marks: &[Mark],
-) -> Result<Vec<&'static Law>, String> {
+    screens: &[Option<String>],
+) -> Result<Vec<Cited>, String> {
     let broke = |trouble: Trouble, machine: PathBuf| {
         Failure {
             id: scenario.id.clone(),
@@ -147,29 +145,31 @@ fn lawful(
         }
         .render()
     };
-    let judged = match crate::laws::judge(&sandbox, &scenario.steps, marks) {
+    let judged = match crate::laws::judge(&sandbox, &scenario.steps, marks, screens) {
         Ok(judged) => judged,
         Err(trouble) => {
-            record(&sandbox, marks, None, None);
+            record(&sandbox, marks, None, &[], None);
             return Err(broke(trouble, sandbox.keep()));
         }
     };
     let violated: Vec<String> = judged
+        .laws
         .iter()
-        .filter_map(|(law, verdict)| match verdict {
+        .filter_map(|(law, judgment)| match &judgment.verdict {
             crate::laws::Verdict::Violated(what) => Some(format!("{} · {what}", law.id)),
             _ => None,
         })
         .collect();
     if violated.is_empty() {
         return Ok(judged
+            .laws
             .iter()
-            .filter(|(_, verdict)| matches!(verdict, crate::laws::Verdict::Judged))
-            .map(|(law, _)| *law)
+            .filter(|(_, judgment)| matches!(judgment.verdict, crate::laws::Verdict::Judged))
+            .map(|(law, judgment)| (*law, judgment.rows))
             .collect());
     }
     let read = format!("read {}", sandbox.control().join("laws").display());
-    record(&sandbox, marks, None, Some(&judged));
+    record(&sandbox, marks, None, &judged.injected, Some(&judged.laws));
     Err(broke(
         Trouble {
             happened: violated.join("; "),
@@ -191,21 +191,35 @@ fn lawful(
 /// `also` is the mark of a step that failed, which is not in `marks`
 /// because the step never finished. `judged` is there when the laws
 /// ran, and never when a step is what failed.
+///
+/// `injected` is what the law pass's own verbs left behind, in the
+/// order it ran them. Each one is diffed from the machine before it,
+/// so a law an injected verb violated has its cause in this file and
+/// not only in the one line the report gives it.
 fn record(
     sandbox: &Sandbox,
     marks: &[Mark],
     also: Option<&Mark>,
-    judged: Option<&[(&'static Law, Verdict)]>,
+    injected: &[(&'static str, Mark)],
+    judged: Option<&[(&'static Law, Judgment)]>,
 ) {
+    use std::fmt::Write as _;
     let laws = sandbox.control().join("laws");
     if std::fs::create_dir_all(&laws).is_err() {
         return;
     }
-    if let (Some(first), Some(last)) = (marks.first(), also.or_else(|| marks.last())) {
-        let _ = std::fs::write(
-            laws.join("diff.txt"),
-            snapshot::render(&snapshot::diff(first, last)),
-        );
+    if let (Some(first), Some(ending)) = (marks.first(), also.or_else(|| marks.last())) {
+        let mut rendered = snapshot::render(&snapshot::diff(first, ending));
+        let mut previous = ending;
+        for (verb, after) in injected {
+            let _ = write!(
+                rendered,
+                "· then {verb}\n{}",
+                snapshot::render(&snapshot::diff(previous, after))
+            );
+            previous = after;
+        }
+        let _ = std::fs::write(laws.join("diff.txt"), rendered);
     }
     if let Some(judged) = judged {
         let _ = std::fs::write(laws.join("verdict.txt"), crate::laws::verdicts(judged));
@@ -315,13 +329,14 @@ fn spoken(step: &Step) -> String {
     }
 }
 
-fn perform(step: &Step, sandbox: &Sandbox, id: &str) -> Result<(), Trouble> {
+/// One step, and what it printed. Only a run prints.
+fn perform(step: &Step, sandbox: &Sandbox, id: &str) -> Result<Option<String>, Trouble> {
     match step {
-        Step::Config(source) => write_config(sandbox, source),
-        Step::Run { command, options } => run(sandbox, command, options, id),
-        Step::File { path, present } => assert_file(sandbox, path, *present),
+        Step::Config(source) => write_config(sandbox, source).map(|()| None),
+        Step::Run { command, options } => run(sandbox, command, options, id).map(Some),
+        Step::File { path, present } => assert_file(sandbox, path, *present).map(|()| None),
         Step::Calls { pattern, check } => {
-            crate::calls::assert(&sandbox.control(), pattern.as_deref(), check)
+            crate::calls::assert(&sandbox.control(), pattern.as_deref(), check).map(|()| None)
         }
     }
 }
@@ -340,7 +355,7 @@ fn run(
     command: &[String],
     options: &RunOptions,
     id: &str,
-) -> Result<(), Trouble> {
+) -> Result<String, Trouble> {
     let mut spawned = sandbox.command();
     spawned.args(&command[1..]);
     let transcript = pty::converse(spawned, &options.tty, options.deadline)?;
@@ -348,7 +363,7 @@ fn run(
         compare(id, name, sandbox, &transcript.text)?;
     }
     if transcript.code == options.exit {
-        return Ok(());
+        return Ok(transcript.text);
     }
     Err(Trouble {
         happened: format!("it exited {}", transcript.code),

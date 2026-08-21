@@ -27,16 +27,11 @@ pub struct Sandbox {
 impl Sandbox {
     /// A home, a bin holding the tools the contracts cover, and the
     /// directories niwa's environment variables point at.
-    ///
-    /// `removed` says the scenario runs a verb that takes the binary
-    /// off the machine, which decides what happens when the machine
-    /// and the binary cannot share an inode.
     pub fn new(
         id: &str,
         contracts: &Contracts,
         behaviors: Vec<Behaving>,
         niwa: &Path,
-        removed: bool,
     ) -> Result<Self, String> {
         let root = tempfile::Builder::new()
             .prefix(&format!("drill-{id}-"))
@@ -53,7 +48,7 @@ impl Sandbox {
                 .map_err(|error| format!("the sandbox was not built: {error}"))?;
         }
         contracts.plant(root.path(), behaviors)?;
-        let niwa = stand_in(&root.path().join("bin"), niwa, removed)?;
+        let niwa = stand_in(&root.path().join("bin"), niwa)?;
         Ok(Self {
             root,
             home,
@@ -148,16 +143,13 @@ impl Sandbox {
 /// `niwa uninstall` removes the file `current_exe()` names, and the
 /// developer's build is not a drill's to delete. A hard link costs
 /// nothing and shares one inode, so it is what every machine gets. A
-/// binary on another filesystem cannot be linked to: a scenario that
-/// removes it is given a copy, and one that does not runs the binary
-/// where it stands.
-fn stand_in(bin: &Path, niwa: &Path, removed: bool) -> Result<PathBuf, String> {
+/// binary on another filesystem cannot be linked to, and that machine
+/// gets a copy: no scenario ever runs the binary where the developer
+/// built it.
+fn stand_in(bin: &Path, niwa: &Path) -> Result<PathBuf, String> {
     let stood = bin.join("niwa");
     if std::fs::hard_link(niwa, &stood).is_ok() {
         return Ok(stood);
-    }
-    if !removed {
-        return Ok(niwa.to_path_buf());
     }
     std::fs::copy(niwa, &stood)
         .map_err(|error| format!("the binary was not put on the machine: {error}"))?;

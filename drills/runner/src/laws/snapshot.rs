@@ -109,13 +109,26 @@ fn walk(place: &Path, shown: &str, mark: &mut Mark) -> Result<(), String> {
         let path = found.path();
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
-        let name = format!("{shown}/{}", found.file_name().to_string_lossy());
+        // A name a mark could only spell lossily would collapse two
+        // paths into one key, and a law would then read a change that
+        // never happened. Nothing niwa writes is named outside UTF-8,
+        // so meeting one is a surprise worth a red gate.
+        let Some(name) = found
+            .file_name()
+            .to_str()
+            .map(|name| format!("{shown}/{name}"))
+        else {
+            return Err(format!("{} is not named in UTF-8", path.display()));
+        };
         let mode = meta.permissions().mode() & 0o7777;
         let held = if meta.is_symlink() {
             let target = std::fs::read_link(&path)
                 .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
+            let Some(target) = target.to_str() else {
+                return Err(format!("{} points outside UTF-8", path.display()));
+            };
             Held::Link {
-                target: target.to_string_lossy().into_owned(),
+                target: target.to_string(),
             }
         } else if meta.is_dir() {
             walk(&path, &name, mark)?;
@@ -174,14 +187,13 @@ fn how(was: &Entry, now: &Entry) -> String {
     if was.mode != now.mode {
         told.push(format!("mode {:o} → {:o}", was.mode, now.mode));
     }
-    match (&was.held, &now.held) {
-        (Held::File { .. }, Held::File { .. }) if was.held != now.held => {
-            told.push("content".to_string());
-        }
-        (Held::Link { .. }, Held::Link { .. }) if was.held != now.held => {
-            told.push("target".to_string());
-        }
-        _ => {}
+    // The kinds are the same by here, so what differs is what the
+    // kind holds: a file's bytes, or a link's target.
+    if was.held != now.held {
+        told.push(match now.held {
+            Held::Link { .. } => "target".to_string(),
+            Held::Dir | Held::File { .. } => "content".to_string(),
+        });
     }
     told.join(" · ")
 }

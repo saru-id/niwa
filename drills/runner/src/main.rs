@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use contract::Contracts;
-use laws::Law;
+use laws::Cited;
 
 mod calls;
 mod contract;
@@ -153,8 +153,8 @@ fn run(scenarios: &[PathBuf], whole: bool) -> ExitCode {
             .collect::<Vec<_>>()
     });
     let wall = started.elapsed();
-    // Which scenarios each law judged, for the citation block.
-    let mut cited: std::collections::BTreeMap<&str, (&Law, Vec<String>)> =
+    // Which scenarios answered for each row, for the citation block.
+    let mut cited: std::collections::BTreeMap<&str, (&str, Vec<String>)> =
         std::collections::BTreeMap::new();
     for (path, verdict) in scenarios.iter().zip(verdicts) {
         match verdict {
@@ -162,14 +162,16 @@ fn run(scenarios: &[PathBuf], whole: bool) -> ExitCode {
             // line: a scenario nothing judged would read the same as
             // one every law held for.
             Ok((Ok((id, judged)), elapsed)) => {
-                let named: Vec<&str> = judged.iter().map(|law| law.id).collect();
+                let named: Vec<&str> = judged.iter().map(|(law, _)| law.id).collect();
                 println!("✓ {id} · {} · {}", spelled(elapsed), named.join(" "));
-                for law in judged {
-                    cited
-                        .entry(law.id)
-                        .or_insert((law, Vec::new()))
-                        .1
-                        .push(id.clone());
+                for (law, rows) in judged {
+                    for row in rows {
+                        cited
+                            .entry(row)
+                            .or_insert((law.id, Vec::new()))
+                            .1
+                            .push(id.clone());
+                    }
                 }
             }
             Ok((Err(report), _)) => {
@@ -198,33 +200,35 @@ fn run(scenarios: &[PathBuf], whole: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     if whole {
-        citations(&cited);
+        print!("{}", citations(&cited));
     }
     ExitCode::SUCCESS
 }
 
-/// The lines the claims matrix takes, one per law: what it is bound
-/// to, and every scenario it judged.
+/// The lines the claims matrix takes, one per row: the row, the law
+/// that read it, and every scenario that answered for it.
 ///
-/// It is printed only after a whole green run. A law's tokens are a
-/// claim about the suite, and half a suite cannot make one.
-fn citations(cited: &std::collections::BTreeMap<&str, (&Law, Vec<String>)>) {
-    println!();
-    println!("matrix-ready citations");
-    for (id, (law, judged)) in cited {
+/// A row a law is bound to but read nothing of is not here. L1 cites
+/// C01-01 and never C05-30, because no scenario can declare a `once`
+/// for the second apply to leave alone, and a matrix row that named
+/// these scenarios would be claiming something nothing tried.
+///
+/// It is printed only after a whole green run. The tokens are a claim
+/// about the suite, and half a suite cannot make one.
+fn citations(cited: &std::collections::BTreeMap<&str, (&str, Vec<String>)>) -> String {
+    use std::fmt::Write as _;
+    let mut rendered = "\nmatrix-ready citations\n".to_string();
+    for (row, (law, judged)) in cited {
         let mut judged: Vec<String> = judged.iter().map(|id| format!("drill:{id}")).collect();
         judged.sort();
-        println!("  {id} · {} · {}", law.rows.join(", "), judged.join(", "));
+        let _ = writeln!(rendered, "  {row} · {law} · {}", judged.join(", "));
     }
+    rendered
 }
 
 /// One scenario, from file to verdict: its id, and the laws that
-/// judged the machine it left.
-fn one(
-    path: &Path,
-    niwa: &Path,
-    contracts: &Contracts,
-) -> Result<(String, Vec<&'static Law>), String> {
+/// judged the machine it left, each with the rows it read.
+fn one(path: &Path, niwa: &Path, contracts: &Contracts) -> Result<(String, Vec<Cited>), String> {
     let named = shown(path);
     let scenario = scenario::load(path).map_err(|detail| report::unreadable(&named, &detail))?;
     let judged = execute::scenario(&scenario, &named, niwa, contracts)?;
@@ -366,5 +370,30 @@ mod tests {
     #[test]
     fn without_a_filter_every_scenario_is_found() {
         assert!(!discover(&scenarios(), None).unwrap().is_empty());
+    }
+
+    /// The block a person pastes into the claims matrix. One line per
+    /// row, and a row is cited by the scenarios that answered for it
+    /// and by no others: L4 read C07-01 on both machines below and
+    /// C07-05 only on the one that ran a plan before an apply.
+    #[test]
+    fn the_citation_block_names_the_scenarios_each_row_was_read_on() {
+        let mut cited = std::collections::BTreeMap::new();
+        cited.insert(
+            "C03-04",
+            ("L3", vec!["second".to_string(), "first".to_string()]),
+        );
+        cited.insert(
+            "C07-01",
+            ("L4", vec!["first".to_string(), "second".to_string()]),
+        );
+        cited.insert("C07-05", ("L4", vec!["second".to_string()]));
+        assert_eq!(
+            citations(&cited),
+            "\nmatrix-ready citations\n  \
+             C03-04 · L3 · drill:first, drill:second\n  \
+             C07-01 · L4 · drill:first, drill:second\n  \
+             C07-05 · L4 · drill:second\n"
+        );
     }
 }
