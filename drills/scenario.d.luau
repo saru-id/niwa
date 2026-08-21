@@ -18,7 +18,8 @@ export type Turn = { kind: string }
 -- plain pipes instead, for a scenario about what a run with no
 -- terminal prints. `contains` and `lacks` hold the screen to text a
 -- snapshot cannot: two hundred progress lines, each with a clock in
--- it.
+-- it. `~/` inside a needle is the machine's own home, which is a
+-- fresh temporary directory no scenario can spell.
 export type RunOptions = {
 	exit: number?,
 	deadline: string?,
@@ -28,8 +29,10 @@ export type RunOptions = {
 	lacks: { string }?,
 }
 
--- Assertions about one path. `~` resolves inside the scenario's home.
--- `contains` and `lacks` read the file's own text.
+-- Assertions about one path. `~` resolves inside the scenario's home,
+-- in the path and in a needle alike. `contains` and `lacks` read the
+-- file's own text, which is where an expanded path lands: niwa writes
+-- one wherever launchd has to run it.
 export type FileAssertion = {
 	exists: (self: FileAssertion) -> Step,
 	absent: (self: FileAssertion) -> Step,

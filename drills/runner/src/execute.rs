@@ -458,7 +458,12 @@ fn run(
     if let Some(name) = &options.snapshot {
         compare(id, name, sandbox, &transcript.text)?;
     }
-    showed(&transcript.text, &options.contains, &options.lacks)?;
+    showed(
+        sandbox.home(),
+        &transcript.text,
+        &options.contains,
+        &options.lacks,
+    )?;
     if transcript.code == options.exit {
         return Ok(transcript.text);
     }
@@ -470,14 +475,25 @@ fn run(
     })
 }
 
+/// A needle with the machine's own home written into it.
+///
+/// niwa expands `~` before it writes a path anywhere a person reads or
+/// launchd runs, and the home is a fresh temporary directory no
+/// scenario can spell. So a scenario writes `~/` and the machine's
+/// home is what it is held against.
+fn needle(home: &Path, text: &str) -> String {
+    text.replace("~/", &format!("{}/", home.display()))
+}
+
 /// What the run's screen must show, and what it must not.
 ///
 /// A snapshot holds a whole screen and is the right tool for one a
 /// person reads. These are for a screen no snapshot can hold: two
 /// hundred progress lines, each carrying a clock.
-fn showed(text: &str, contains: &[String], lacks: &[String]) -> Result<(), Trouble> {
+fn showed(home: &Path, text: &str, contains: &[String], lacks: &[String]) -> Result<(), Trouble> {
     for (needles, wanted) in [(contains, true), (lacks, false)] {
-        for needle in needles {
+        for spelled in needles {
+            let needle = &needle(home, spelled);
             if text.contains(needle.as_str()) == wanted {
                 continue;
             }
@@ -575,8 +591,9 @@ fn assert_file(sandbox: &Sandbox, path: &str, present: bool) -> Result<(), Troub
 /// A file that cannot be read answers neither way, and says which of
 /// the two it failed at. Bytes that are not UTF-8 are read lossily:
 /// the needle is text, and text is what it is held against.
-fn assert_text(sandbox: &Sandbox, path: &str, needle: &str, held: bool) -> Result<(), Trouble> {
+fn assert_text(sandbox: &Sandbox, path: &str, spelled: &str, held: bool) -> Result<(), Trouble> {
     let resolved = resolve(sandbox.home(), path)?;
+    let needle = &needle(sandbox.home(), spelled);
     let text = std::fs::read(&resolved)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .map_err(|error| {
@@ -585,7 +602,7 @@ fn assert_text(sandbox: &Sandbox, path: &str, needle: &str, held: bool) -> Resul
                 "the scenario asks what that file holds".to_string(),
             )
         })?;
-    if text.contains(needle) == held {
+    if text.contains(needle.as_str()) == held {
         return Ok(());
     }
     Err(Trouble {
@@ -639,6 +656,22 @@ mod tests {
              \"entry\":\"{entry}\",\"behavior\":\"{behavior}\",\
              \"step\":{step},\"ms\":0,\"truncated\":false}}\n"
         )
+    }
+
+    /// A plist launchd runs carries the home spelled out, because
+    /// launchd expands nothing. The needle is spelled the way the
+    /// declaration was and expanded the way niwa expanded it.
+    #[test]
+    fn a_needle_carries_the_machines_own_home() {
+        let home = Path::new("/tmp/drill-x/home");
+        assert_eq!(
+            needle(home, "~/.local/bin/sync-notes"),
+            "/tmp/drill-x/home/.local/bin/sync-notes"
+        );
+        assert_eq!(
+            needle(home, "<integer>900</integer>"),
+            "<integer>900</integer>"
+        );
     }
 
     #[test]

@@ -235,6 +235,11 @@ are for a screen no snapshot can hold: two hundred progress lines,
 each carrying a clock. A screen a person reads gets a snapshot
 instead.
 
+`~/` inside a needle is the machine's own home. niwa expands `~`
+before it writes a path anywhere launchd runs it or a person reads it,
+and the home is a fresh temporary directory the scenario cannot spell,
+so the needle is expanded the same way before the search.
+
 `tty = false` runs the verb on plain pipes, so niwa takes the path it
 takes in CI. Everything else runs on a real pseudo-terminal, which is
 what a person has.
