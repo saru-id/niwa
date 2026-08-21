@@ -126,6 +126,10 @@ enum Verb {
         /// read again from nothing
         #[arg(long)]
         unseeded: bool,
+        /// Fill the window with the catalog, rather than leaving the
+        /// machine alone
+        #[arg(long)]
+        busy: bool,
     },
     /// Report which of a shell drill's checks the scenarios have
     /// taken over
@@ -289,6 +293,7 @@ fn main() -> ExitCode {
             reap,
             churn,
             unseeded,
+            busy,
         } => doctor::verb(
             Path::new(REPO),
             &doctor::Asked {
@@ -297,6 +302,7 @@ fn main() -> ExitCode {
                 reap,
                 churn,
                 unseeded,
+                busy,
             },
         ),
         Verb::Retire { drill, all } => retire(drill.as_deref(), all),

@@ -116,6 +116,29 @@ pub fn hosted(repo: &Path, marked: &crate::hosted::Marked) -> Result<Vec<String>
     Ok(moves)
 }
 
+/// How far the runner image has moved past the list, when it has.
+///
+/// This is the other half of the boundary the laws draw. A path that
+/// moved and no list names is a miss: the machine did something nobody
+/// wrote down, and that is a red no second attempt may overturn. A
+/// build that moved past the one the list was harvested on is a drift:
+/// every path the list names still holds, and what changed is a number
+/// in a header. A drift is a note, because a runner image is rebuilt
+/// every few days and a list nobody could keep up with would be a
+/// nightly that reds for a reason nobody can fix.
+pub fn drift(repo: &Path, marked: &crate::hosted::Marked) -> Option<String> {
+    let file = runner(&marked.image_os);
+    let source = std::fs::read_to_string(repo.join(DIRECTORY).join(format!("{file}.luau"))).ok()?;
+    let (harvested, _) = read(&source).ok()?;
+    if harvested.at == marked.image_version {
+        return None;
+    }
+    Some(format!(
+        "{file}.luau was harvested on {} {} and this runner is {}",
+        harvested.image, harvested.at, marked.image_version
+    ))
+}
+
 /// The list a harvest starts from.
 ///
 /// An image with none yet has an empty one, because the harvest is
@@ -343,6 +366,74 @@ mod tests {
         )
         .unwrap();
         assert!(refused.contains("harvest it again"), "{refused}");
+    }
+
+    /// A list names the image's digest or the runner image's version,
+    /// and it names one of the two. A header naming both could be read
+    /// against whichever the reader looked at first, and one naming
+    /// neither ties the list to no machine at all.
+    #[test]
+    fn a_harvest_names_one_pin_and_only_one() {
+        let header =
+            |named: &str| format!("return churn {{\n\tharvested = harvested {{ {named} }},\n}}\n");
+        assert!(read(&header("image = \"macos15\", version = \"20260801.1\"")).is_ok());
+        for named in [
+            "image = \"macos15\"",
+            "image = \"macos15\", digest = \"sha256:00\", version = \"20260801.1\"",
+        ] {
+            let refused = read(&header(named)).err().unwrap();
+            assert!(refused.contains("names one of the two"), "{refused}");
+        }
+    }
+
+    /// The two halves of the boundary. A runner image at a build past
+    /// the one the list was harvested on is a drift, which is a note.
+    /// A path the list does not name is a miss, and the laws are where
+    /// that stays red.
+    #[test]
+    fn a_build_past_the_header_is_a_note_and_a_path_nobody_named_is_not() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join(DIRECTORY)).unwrap();
+        std::fs::write(
+            repo.path().join(DIRECTORY).join("runner-macos15.luau"),
+            "return churn {\n\tharvested = harvested { image = \"macos15\", version = \
+             \"20260801.1\" },\n\tmoves { path = \"~/.zsh_sessions\", why = \"zsh writes one \
+             per login\" },\n}\n",
+        )
+        .unwrap();
+        let marked = |version: &str| crate::hosted::Marked {
+            by: String::new(),
+            temp: std::path::PathBuf::new(),
+            home: std::path::PathBuf::from(crate::hosted::HOME),
+            image_os: "macos15".to_string(),
+            image_version: version.to_string(),
+        };
+        assert!(drift(repo.path(), &marked("20260801.1")).is_none());
+        let noted = drift(repo.path(), &marked("20260815.2")).unwrap();
+        assert!(noted.contains("this runner is 20260815.2"), "{noted}");
+        // The list still reads back and still holds its paths: a
+        // drift moves a number in a header and nothing else.
+        let held = hosted(repo.path(), &marked("20260815.2")).unwrap();
+        assert_eq!(held, ["~/.zsh_sessions"]);
+        assert!(!covers(&held, "~/Library/Caches/com.apple.helpd"));
+    }
+
+    /// An operating system nobody has harvested a list for is refused
+    /// exactly as an image with no list is: everything the machine
+    /// writes on its own would otherwise read as niwa's work.
+    #[test]
+    fn a_runner_with_no_list_for_its_image_is_refused() {
+        let repo = tempfile::tempdir().unwrap();
+        let marked = crate::hosted::Marked {
+            by: String::new(),
+            temp: std::path::PathBuf::new(),
+            home: std::path::PathBuf::from(crate::hosted::HOME),
+            image_os: "macos15".to_string(),
+            image_version: "20260801.1".to_string(),
+        };
+        let refused = hosted(repo.path(), &marked).err().unwrap();
+        assert!(refused.contains("drills doctor --churn"), "{refused}");
+        assert_eq!(runner("macos15"), "runner-macos15");
     }
 
     /// A path with no mechanism behind it is a law being widened

@@ -169,6 +169,29 @@ pub fn spoken(image_os: &str, image_version: &str) -> String {
     }
 }
 
+/// Write one line where the job's own summary shows it.
+///
+/// A drift is a note and not a red, so it must land somewhere a person
+/// reads without opening a log. Off a runner there is nowhere to put
+/// it and nothing is written: this is the one place the adapter
+/// touches a file the workflow owns.
+pub fn summarised(line: &str) {
+    use std::io::Write as _;
+    let Some(at) = std::env::var_os(SUMMARY) else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(at)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// The file a job writes its own summary into.
+const SUMMARY: &str = "GITHUB_STEP_SUMMARY";
+
 /// The four questions. Nothing has been built when this is read: the
 /// facts are the first thing the tier asks for.
 fn unmarked(happened: &str) -> String {

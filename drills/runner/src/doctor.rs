@@ -35,6 +35,10 @@ enum Found {
 }
 
 /// What the person asked `drills doctor` for.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each one is a flag the command line carries, and one shape of the verb reads it"
+)]
 pub struct Asked {
     /// Print one derived image's stamp, and make no other check.
     pub stamp: Option<String>,
@@ -47,6 +51,9 @@ pub struct Asked {
     /// Harvest against no frozen list at all, so the window is read
     /// from nothing rather than added to.
     pub unseeded: bool,
+    /// Fill the window with the catalog rather than leaving the
+    /// machine alone.
+    pub busy: bool,
 }
 
 /// `drills doctor`, in the one of its four shapes that was asked for.
@@ -55,7 +62,7 @@ pub fn verb(repo: &Path, asked: &Asked) -> ExitCode {
         return stamp(repo, state);
     }
     if let Some(state) = &asked.churn {
-        return churn(repo, state, asked.unseeded);
+        return churn(repo, state, asked.unseeded, asked.busy);
     }
     if asked.reap {
         return reap(repo);
@@ -779,8 +786,13 @@ fn ran(argv: &[String]) -> Result<(), String> {
 /// only added to, which is what a list that has grown too wide needs:
 /// a blanket entry hides every path under it, and a harvest seeded
 /// with that entry would never name one of them again.
-fn churn(repo: &Path, state: &str, unseeded: bool) -> ExitCode {
-    match harvested(repo, state, unseeded) {
+fn churn(repo: &Path, state: &str, unseeded: bool, busy: bool) -> ExitCode {
+    let harvest = if state == RUNNER {
+        here(repo, unseeded, busy)
+    } else {
+        harvested(repo, state, unseeded, busy)
+    };
+    match harvest {
         Ok(report) => {
             print!("{report}");
             ExitCode::SUCCESS
@@ -799,7 +811,12 @@ fn churn(repo: &Path, state: &str, unseeded: bool) -> ExitCode {
 /// inside one.
 const WINDOW: Duration = Duration::from_mins(5);
 
-fn harvested(repo: &Path, state: &str, unseeded: bool) -> Result<String, String> {
+/// The word that says the machine to harvest is the one this process
+/// is on. Nothing is booted: a hosted runner is already the machine,
+/// and what its image moves on its own can only be read there.
+const RUNNER: &str = "runner";
+
+fn harvested(repo: &Path, state: &str, unseeded: bool, busy: bool) -> Result<String, String> {
     use std::fmt::Write as _;
     let unharvested = |detail: &str| {
         refusal(
@@ -836,7 +853,7 @@ fn harvested(repo: &Path, state: &str, unseeded: bool) -> Result<String, String>
         file: image.churn.clone(),
         paths: crate::churn::seed(repo, &images, image, unseeded)?,
     };
-    let held = read_the_window(&contracts, &niwa, &running, &image.user, &host, churn);
+    let held = read_the_window(&contracts, &niwa, &running, &image.user, &host, churn, busy);
     running.taken(false);
     let moved = held?;
     let against = if unseeded {
@@ -844,16 +861,7 @@ fn harvested(repo: &Path, state: &str, unseeded: bool) -> Result<String, String>
     } else {
         format!("{}/{}.luau", crate::churn::DIRECTORY, image.churn)
     };
-    let mut report = format!(
-        "{} path{} moved on {state} in {} minutes that {against} does not already name, with \
-         niwa absent\n",
-        moved.len(),
-        if moved.len() == 1 { "" } else { "s" },
-        WINDOW.as_secs() / 60,
-    );
-    for line in &moved {
-        let _ = writeln!(report, "  {line}");
-    }
+    let mut report = told(state, &moved, &against, busy);
     let _ = writeln!(
         report,
         "freeze what is the operating system's in {}/{}.luau, each path with the mechanism that \
@@ -864,6 +872,142 @@ fn harvested(repo: &Path, state: &str, unseeded: bool) -> Result<String, String>
     Ok(report)
 }
 
+/// What one harvest found, in the words of the window it read.
+///
+/// An idle window is the machine alone, so everything in it is the
+/// operating system's. A busy window ran the catalog, so it also holds
+/// what the cases themselves did, and the line says so: what goes in
+/// the list is what the operating system moved, and a person is the
+/// one who decides which is which.
+fn told(state: &str, moved: &[String], against: &str, busy: bool) -> String {
+    use std::fmt::Write as _;
+    let window = if busy {
+        "while the catalog ran".to_string()
+    } else {
+        format!("in {} minutes with niwa absent", WINDOW.as_secs() / 60)
+    };
+    let mut report = format!(
+        "{} path{} moved on {state} {window} that {against} does not already name\n",
+        moved.len(),
+        if moved.len() == 1 { "" } else { "s" },
+    );
+    for line in moved {
+        let _ = writeln!(report, "  {line}");
+    }
+    if busy {
+        let _ = writeln!(
+            report,
+            "a busy window holds what the cases did as well as what the machine did, so read \
+             every line before freezing it"
+        );
+    }
+    report
+}
+
+/// Harvest the machine this process is on.
+///
+/// A hosted runner is not cloned and not booted: it is already the
+/// machine, and the four facts `hosted.rs` reads are what say it may
+/// be treated as one. The marks are taken through a slot, so what is
+/// read is exactly what a case's own laws read and nothing else.
+fn here(repo: &Path, unseeded: bool, busy: bool) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let marked = crate::hosted::marked(&crate::hosted::environment(), &|path| path.is_dir())?;
+    let file = crate::churn::runner(&marked.image_os);
+    let (niwa, contracts) = crate::equipment()?;
+    let seeded = if unseeded || !crate::churn::frozen(repo, &file) {
+        Vec::new()
+    } else {
+        crate::churn::hosted(repo, &marked)?
+    };
+    let slot = |case: &str| {
+        crate::machine::Standing::Slot(crate::machine::Slot {
+            case: case.to_string(),
+            temp: marked.temp.clone(),
+            under: marked.home.clone(),
+            by: marked.by.clone(),
+            churn: crate::machine::Churn {
+                file: file.clone(),
+                paths: seeded.clone(),
+            },
+            release: None,
+        })
+    };
+    let machine = crate::machine::Machine::new(
+        "churn",
+        &contracts,
+        Vec::new(),
+        &niwa,
+        &[],
+        crate::machine::World::Real,
+        slot("churn"),
+    )?;
+    let before = machine.mark()?;
+    window(&niwa, &contracts, busy, &|case| slot(case), None)?;
+    let after = machine.mark()?;
+    let moved: Vec<String> = crate::laws::snapshot::diff(&before.held, &after.held)
+        .iter()
+        .map(crate::laws::snapshot::Change::spoken)
+        .collect();
+    let against = if seeded.is_empty() {
+        "no frozen list at all".to_string()
+    } else {
+        format!("{}/{file}.luau", crate::churn::DIRECTORY)
+    };
+    let mut report = told(&marked.image_os, &moved, &against, busy);
+    let _ = writeln!(
+        report,
+        "freeze what is the operating system's in {}/{file}.luau, under harvested {{ image = \
+         \"{}\", version = \"{}\" }}, each path with the mechanism that moves it",
+        crate::churn::DIRECTORY,
+        marked.image_os,
+        marked.image_version
+    );
+    Ok(report)
+}
+
+/// What fills the window between the two marks.
+///
+/// An idle window is the machine left alone with one login shell
+/// opened and closed, which is the smallest thing that stands for a
+/// person using it. A busy window is the real-world catalog run on
+/// that machine: what an image moves while work is happening is not
+/// what it moves while nothing is, and the machines this tier judges
+/// are always working. The verdicts are thrown away — a harvest is a
+/// load and never a gate.
+fn window(
+    niwa: &Path,
+    contracts: &crate::contract::Contracts,
+    busy: bool,
+    standing: &dyn Fn(&str) -> crate::machine::Standing,
+    idle: Option<&dyn Fn() -> Result<(), String>>,
+) -> Result<(), String> {
+    if !busy {
+        std::thread::sleep(WINDOW / 2);
+        if let Some(idle) = idle {
+            idle()?;
+        }
+        std::thread::sleep(WINDOW / 2);
+        return Ok(());
+    }
+    for path in crate::discover(&Path::new(crate::REPO).join("drills/scenarios"), None)? {
+        let scenario = crate::scenario::load(&path)?;
+        if scenario.only != crate::machine::World::Real {
+            continue;
+        }
+        let standing = standing(&scenario.id);
+        let _ = crate::execute::scenario(
+            &scenario,
+            &path,
+            niwa,
+            contracts,
+            crate::machine::World::Real,
+            standing,
+        );
+    }
+    Ok(())
+}
+
 /// The two marks, five minutes apart, and what moved between them.
 fn read_the_window(
     contracts: &crate::contract::Contracts,
@@ -872,6 +1016,7 @@ fn read_the_window(
     user: &str,
     host: &str,
     churn: crate::machine::Churn,
+    busy: bool,
 ) -> Result<Vec<String>, String> {
     let guest = crate::machine::Guest {
         vm: running.name.clone(),
@@ -891,16 +1036,16 @@ fn read_the_window(
         niwa,
         &[],
         crate::machine::World::Real,
-        crate::machine::Standing::Guest(guest),
+        crate::machine::Standing::Guest(guest.clone()),
     )?;
     let before = machine.mark()?;
-    // A person logs in and out of a machine, and a shell that opened
-    // and closed is the smallest thing that stands for it. Anything
-    // more would be the harness moving the machine rather than the
-    // machine moving itself.
-    std::thread::sleep(WINDOW / 2);
-    vm::drive::asked(host, &running.key, "zsh -lc true")?;
-    std::thread::sleep(WINDOW / 2);
+    window(
+        niwa,
+        contracts,
+        busy,
+        &|_| crate::machine::Standing::Guest(guest.clone()),
+        Some(&|| vm::drive::asked(host, &running.key, "zsh -lc true").map(|_| ())),
+    )?;
     let after = machine.mark()?;
     Ok(crate::laws::snapshot::diff(&before.held, &after.held)
         .iter()

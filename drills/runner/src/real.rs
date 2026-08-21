@@ -59,6 +59,10 @@ pub struct Run {
     /// a property of this computer and every guest of this run was
     /// booted by it.
     tart: String,
+    /// How far the runner image has moved past the list this batch is
+    /// held to. It is read once and recorded on every line, because it
+    /// is a property of the machine and not of a case.
+    drift: Option<String>,
     /// The runner this batch stands on. A run with none clones a
     /// machine per case; a run with one has the machine already, and
     /// every case is a corner of it.
@@ -141,6 +145,7 @@ impl Run {
             keys: under.join("keys"),
             release: None,
             tart: String::new(),
+            drift: None,
             marked: None,
             churn: None,
             nonce: AtomicU64::new(0),
@@ -162,6 +167,13 @@ impl Run {
                 paths: crate::churn::hosted(Path::new(crate::REPO), &marked)?,
             });
             held.release = Some(crate::release::Serving::open(&under, niwa)?);
+            // A drift is said once, where the job's own summary shows
+            // it. Saying it per case would be one line per case about
+            // one machine.
+            held.drift = crate::churn::drift(Path::new(crate::REPO), &marked);
+            if let Some(drift) = &held.drift {
+                crate::hosted::summarised(&format!("\u{26a0} churn drift \u{b7} {drift}"));
+            }
             held.marked = Some(marked);
             return Ok(held);
         }
@@ -333,6 +345,7 @@ impl Run {
                 "green": green,
                 "image": marked.image_os,
                 "version": marked.image_version,
+                "drift": self.drift,
                 "niwa": niwa,
                 "seconds": seconds,
             }),
@@ -690,6 +703,7 @@ mod tests {
             keys: PathBuf::new(),
             release: None,
             tart: String::new(),
+            drift: None,
             marked: None,
             churn: None,
             nonce: AtomicU64::new(0),

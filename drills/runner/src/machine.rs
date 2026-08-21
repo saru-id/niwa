@@ -163,6 +163,7 @@ const REACH: Duration = Duration::from_mins(1);
 /// Everything here is read off a guest that is already up: the clone
 /// it is, the address it answered on, the key it took, and the share
 /// the payload arrived through.
+#[derive(Clone)]
 pub struct Guest {
     pub vm: String,
     /// `user@address`, as ssh takes it.
