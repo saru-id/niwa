@@ -3,9 +3,8 @@
 -- fails the scenario that produced it.
 --
 -- A real install writes under mise's own installs directory, and niwa
--- reads that directory rather than mise's exit code. Contract effects
--- are not built at this version, so these entries answer and change
--- nothing.
+-- reads that directory rather than mise's exit code. These entries
+-- answer and change nothing.
 return contract {
 	tool = "mise",
 

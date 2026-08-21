@@ -29,5 +29,15 @@ return contract {
 			argv = { "uninstall", "-g", "{package}" },
 			respond = { exit = 0 },
 		},
+
+		-- Does the registry still know this package? Exit 0 is yes,
+		-- and the drill world keeps every declared package alive so
+		-- nothing reads as gone upstream by accident.
+		entry {
+			name = "view-version",
+			cite = "src/npm.rs:exists_upstream",
+			argv = { "view", "{package}", "version" },
+			respond = { exit = 0, stdout = "1.0.0\n" },
+		},
 	},
 }

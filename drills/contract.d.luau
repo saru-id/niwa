@@ -8,6 +8,10 @@
 
 -- What a tool says and what it exits with. `exit` defaults to 0 and
 -- both streams default to empty.
+--
+-- A stream may name a fact about the machine it runs on: `{uid}` is
+-- the user id that owns the home, which is the number niwa itself
+-- derives launchd targets from.
 export type Respond = {
 	exit: number?,
 	stdout: string?,
@@ -24,8 +28,9 @@ export type Respond = {
 --
 -- `types` gives a placeholder's kind by label. A label with no entry
 -- binds "any", one word whatever it says. "name" is a package name:
--- no slash, no whitespace, no leading dash. A word a kind refuses is
--- a word the entry does not hold, so another entry may hold it.
+-- no whitespace and no leading dash, so it may still be qualified,
+-- as a tap or a backend qualifies one. A word a kind refuses is a
+-- word the entry does not hold, so another entry may hold it.
 export type Entry = {
 	name: string,
 	cite: string,

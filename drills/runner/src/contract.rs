@@ -121,11 +121,26 @@ fn read(header: &Table, id: &str) -> Result<Tool, String> {
     let listed: Table = header
         .get("entries")
         .map_err(|error| luau::broke(id, &format!("the contract has no entries: {error}")))?;
-    let mut entries = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
     for entry in listed.sequence_values::<Table>() {
         let entry = entry
             .map_err(|error| luau::broke(id, &format!("an entry is not an entry: {error}")))?;
-        entries.push(entry_of(&entry, id)?);
+        let entry = entry_of(&entry, id)?;
+        // A report points at one entry by its name, so two entries
+        // sharing one name leave a refusal naming a line that could
+        // be either of them.
+        if let Some(held) = entries.iter().find(|held| held.name == entry.name) {
+            return Err(luau::broke(
+                id,
+                &format!(
+                    "two entries are named {}: `{}` and `{}`",
+                    entry.name,
+                    spelled(held),
+                    spelled(&entry)
+                ),
+            ));
+        }
+        entries.push(entry);
     }
     Ok(Tool { name, entries })
 }
@@ -424,6 +439,23 @@ mod tests {
         );
         assert!(
             refusal(&source).contains("exits 300, and an exit code is 0 to 255"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    #[test]
+    fn two_entries_may_not_share_one_name() {
+        let source = header(
+            "\tentries = {\n\
+             \t\tentry { name = \"x\", cite = \"src/brew.rs:install\",\n\
+             \t\t\targv = { \"install\" }, respond = { exit = 0 } },\n\
+             \t\tentry { name = \"x\", cite = \"src/brew.rs:uninstall\",\n\
+             \t\t\targv = { \"uninstall\" }, respond = { exit = 0 } },\n\
+             \t},",
+        );
+        assert!(
+            refusal(&source).contains("two entries are named x: `install` and `uninstall`"),
             "{}",
             refusal(&source)
         );

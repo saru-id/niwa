@@ -63,13 +63,25 @@ fn main() -> ExitCode {
         .flat_map(|held| &held.entries)
         .filter(|entry| entry.holds(&args))
         .collect();
+    let Some(uid) = uid(&control) else {
+        return refuse(
+            &tool,
+            &args,
+            "the machine's own user id could not be read",
+            Some(&control),
+        );
+    };
     match matched.as_slice() {
         [entry] => {
+            // The ledger is written for a reader other than the
+            // runner, so a line carries the whole call rather than
+            // the part the runner happens to read back. It is the one
+            // record in this directory nothing here reads.
             append(
                 &control.join("calls.log"),
                 &call(&tool, &args, Some(&entry.name)),
             );
-            reply(&entry.respond)
+            reply(&entry.respond, uid)
         }
         [] => refuse(
             &tool,
@@ -224,7 +236,16 @@ fn populate(bin: &Path, shim: &Path, path: &OsStr) -> std::io::Result<()> {
 /// as themselves and the `mkdir` and `echo` inside them are not
 /// mistaken for calls niwa made.
 fn pass(bin: &Path, tool: &str, args: &[String]) -> ExitCode {
-    let path = without(bin, std::env::var_os("PATH").unwrap_or_default());
+    let path = match without(bin, &std::env::var_os("PATH").unwrap_or_default()) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("✗ handing {tool} back to the drill's own tools");
+            eprintln!("  the PATH without the shim directory did not join up: {error}");
+            eprintln!("  take the directory holding a colon off the PATH, then harvest again");
+            eprintln!("  nothing was done: {tool} answered nothing and exited {REFUSED}");
+            return ExitCode::from(REFUSED);
+        }
+    };
     let Some(real) = resolve(tool, &path) else {
         eprintln!("{tool}: command not found");
         // What a shell answers for a name it cannot resolve, so a
@@ -238,12 +259,17 @@ fn pass(bin: &Path, tool: &str, args: &[String]) -> ExitCode {
 
 /// The PATH with the shim directory taken out, compared by resolved
 /// path so a spelling of the same directory cannot slip through.
-fn without(bin: &Path, path: OsString) -> OsString {
+///
+/// A list that will not join back into a PATH is a refusal rather
+/// than the PATH as it came in: that one still leads with the shim
+/// directory, and handing it back would send the tool straight into
+/// the shim it was standing aside for.
+fn without(bin: &Path, path: &OsStr) -> Result<OsString, std::env::JoinPathsError> {
     let ours = bin.canonicalize().unwrap_or_else(|_| bin.to_path_buf());
-    let kept: Vec<PathBuf> = std::env::split_paths(&path)
+    let kept: Vec<PathBuf> = std::env::split_paths(path)
         .filter(|held| held.canonicalize().unwrap_or_else(|_| held.clone()) != ours)
         .collect();
-    std::env::join_paths(kept).unwrap_or(path)
+    std::env::join_paths(kept)
 }
 
 /// Find a program the way a shell would, and only that way. The same
@@ -259,12 +285,39 @@ fn resolve(program: &str, path: &OsStr) -> Option<PathBuf> {
         })
 }
 
-/// What the entry says, on the streams the caller reads.
-fn reply(respond: &Respond) -> ExitCode {
-    print!("{}", respond.stdout);
-    eprint!("{}", respond.stderr);
+/// The machine's user id, read as the owner of the home directory.
+/// That is how `src/services.rs:gui_target` reads it, so `id -u` and
+/// the launchd target a scenario sees name the same number on any
+/// machine. The control directory answers when there is no home:
+/// the runner builds it as the same user.
+fn uid(control: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt as _;
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|home| std::fs::metadata(home).ok())
+        .or_else(|| std::fs::metadata(control).ok())
+        .map(|owned| owned.uid())
+}
+
+/// What the entry says, on the streams the caller reads, with this
+/// machine's own facts in place of the words that name them.
+fn reply(respond: &Respond, uid: u32) -> ExitCode {
+    print!("{}", filled(&respond.stdout, uid));
+    eprint!("{}", filled(&respond.stderr, uid));
     let _ = std::io::stdout().flush();
     ExitCode::from(respond.exit)
+}
+
+/// One line of a response with the machine's facts in it. `{uid}` is
+/// the only fact so far, and it is here because a canned number would
+/// be true on one computer: an entry that names it reads the same for
+/// everybody who runs the drills.
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "the braces are a contract's own spelling of a fact"
+)]
+fn filled(text: &str, uid: u32) -> String {
+    text.replace("{uid}", &uid.to_string())
 }
 
 /// The four questions, in order, and a durable copy of them.
@@ -285,7 +338,6 @@ fn refuse(tool: &str, args: &[String], happened: &str, control: Option<&Path>) -
                 tool: tool.to_string(),
                 argv: args.to_vec(),
                 happened: happened.to_string(),
-                ms: now(),
             }),
         );
     }
@@ -393,6 +445,15 @@ mod tests {
         let line = call("brew", &long, Some("install-formulae"));
         assert!(line.len() <= LINE_LIMIT, "{} bytes", line.len());
         assert!(line.contains("\"truncated\":true"), "{line}");
+    }
+
+    #[test]
+    fn a_response_carries_the_machines_own_user_id() {
+        assert_eq!(filled("{uid}\n", 502), "502\n");
+        assert_eq!(
+            filled("gui/{uid}/rs.niwa.watcher", 0),
+            "gui/0/rs.niwa.watcher"
+        );
     }
 
     #[test]

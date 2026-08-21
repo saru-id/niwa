@@ -29,7 +29,6 @@ pub struct Violation {
     pub tool: String,
     pub argv: Vec<String>,
     pub happened: String,
-    pub ms: u128,
 }
 
 /// Every tool a machine answers for.
@@ -77,9 +76,12 @@ pub enum Word {
 pub enum Kind {
     /// One word, whatever it says.
     Any,
-    /// A package name. It never holds a slash or whitespace and never
-    /// leads with a dash, which is what tells `brew install {names}`
-    /// apart from `brew install --cask {names}`.
+    /// A package name. It never leads with a dash, which is what
+    /// tells `brew install {names}` apart from `brew install --cask
+    /// {names}`, and it holds no whitespace, because one word of an
+    /// argv is one package. A slash is a name's own business: a
+    /// tap qualifies a formula as `homebrew/core/jq`, and mise names
+    /// a backend release as `ubi:owner/repo`.
     Name,
 }
 
@@ -88,10 +90,7 @@ impl Kind {
         match self {
             Self::Any => true,
             Self::Name => {
-                !word.is_empty()
-                    && !word.starts_with('-')
-                    && !word.contains('/')
-                    && !word.chars().any(char::is_whitespace)
+                !word.is_empty() && !word.starts_with('-') && !word.chars().any(char::is_whitespace)
             }
         }
     }
@@ -134,4 +133,50 @@ pub struct Respond {
     pub exit: u8,
     pub stdout: String,
     pub stderr: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn install(kind: Kind) -> Entry {
+        Entry {
+            name: "install-formulae".to_string(),
+            cite: "src/brew.rs:install".to_string(),
+            argv: vec![
+                Word::Literal("install".to_string()),
+                Word::Rest {
+                    label: "formulae".to_string(),
+                    kind,
+                },
+            ],
+            respond: Respond {
+                exit: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+        }
+    }
+
+    fn words(spelled: &[&str]) -> Vec<String> {
+        spelled.iter().map(ToString::to_string).collect()
+    }
+
+    /// A tap qualifies a formula, and a mise request names a backend
+    /// and a repository. Both are names, and both hold a slash.
+    #[test]
+    fn a_name_may_be_qualified() {
+        let entry = install(Kind::Name);
+        assert!(entry.holds(&words(&["install", "homebrew/core/jq"])));
+        assert!(entry.holds(&words(&["install", "ubi:owner/repo"])));
+    }
+
+    /// The leading dash is the whole job of the kind: it is what tells
+    /// `brew install {names}` from `brew install --cask {names}`.
+    #[test]
+    fn a_name_never_leads_with_a_dash() {
+        let entry = install(Kind::Name);
+        assert!(!entry.holds(&words(&["install", "--cask", "ghostty"])));
+        assert!(entry.holds(&words(&["install", "ghostty"])));
+    }
 }

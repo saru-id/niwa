@@ -3,10 +3,9 @@
 -- here fails the scenario that produced it.
 --
 -- A real install lays a receipt under the Cellar, and niwa reads that
--- receipt rather than brew's exit code. Contract effects are not
--- built at this version, so these entries answer and change nothing:
--- a scenario that needs a receipt belongs in the shell tier until
--- they are.
+-- receipt rather than brew's exit code. These entries answer and
+-- change nothing, so a scenario that needs a receipt belongs in the
+-- shell tier.
 return contract {
 	tool = "brew",
 
@@ -38,6 +37,14 @@ return contract {
 			respond = { exit = 0 },
 		},
 
+		entry {
+			name = "uninstall-cask",
+			cite = "src/brew.rs:uninstall",
+			argv = { "uninstall", "--cask", "{cask}" },
+			types = { cask = "name" },
+			respond = { exit = 0 },
+		},
+
 		-- Everything the config declares exists upstream. The drill
 		-- world has no network, so this is a fixture, not an answer
 		-- from Homebrew.
@@ -45,6 +52,16 @@ return contract {
 			name = "info-formulae",
 			cite = "src/brew.rs:exists_upstream",
 			argv = { "info", "--formula", "{names...}" },
+			types = { names = "name" },
+			respond = { exit = 0 },
+		},
+
+		-- The same question about casks. niwa asks it once per kind,
+		-- and the flag is the only thing that differs.
+		entry {
+			name = "info-casks",
+			cite = "src/brew.rs:exists_upstream",
+			argv = { "info", "--cask", "{names...}" },
 			types = { names = "name" },
 			respond = { exit = 0 },
 		},

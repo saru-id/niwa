@@ -16,11 +16,24 @@ return contract {
 			respond = { exit = 0, stdout = "" },
 		},
 
+		-- src/modules.rs:resolve makes the same call, word for word,
+		-- to pin a module checkout.
 		entry {
 			name = "head-commit",
 			cite = "src/stamp.rs:config_commit",
 			argv = { "-C", "{repo}", "rev-parse", "--short", "HEAD" },
 			respond = { exit = 0, stdout = "1a2b3c4\n" },
+		},
+
+		-- Where a half-finished merge would leave its head. niwa asks
+		-- git rather than guessing, because a worktree keeps it
+		-- somewhere other than .git. The path below is never there,
+		-- so the config reads as a checkout mid-nothing.
+		entry {
+			name = "merge-head-path",
+			cite = "src/verbs/mod.rs:refuse_mid_merge",
+			argv = { "-C", "{repo}", "rev-parse", "--git-path", "MERGE_HEAD" },
+			respond = { exit = 0, stdout = ".git/MERGE_HEAD\n" },
 		},
 
 		entry {
