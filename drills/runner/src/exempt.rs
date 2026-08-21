@@ -123,6 +123,8 @@ pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Opti
         | Step::Sh(_)
         | Step::File { .. }
         | Step::Text { .. }
+        | Step::Tree { .. }
+        | Step::Mode { .. }
         | Step::Calls { .. } => None,
     })
 }

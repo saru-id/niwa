@@ -640,6 +640,8 @@ fn applied(step: &Step) -> bool {
         | Step::Sh(_)
         | Step::File { .. }
         | Step::Text { .. }
+        | Step::Tree { .. }
+        | Step::Mode { .. }
         | Step::Calls { .. } => false,
     }
 }
@@ -672,7 +674,11 @@ fn purged(steps: &[Step], step: usize) -> bool {
 /// machine.
 fn inert(step: &Step) -> bool {
     match step {
-        Step::File { .. } | Step::Text { .. } | Step::Calls { .. } => true,
+        Step::File { .. }
+        | Step::Text { .. }
+        | Step::Tree { .. }
+        | Step::Mode { .. }
+        | Step::Calls { .. } => true,
         Step::Run { command, .. } => {
             matches!(command.get(1).map(String::as_str), Some("plan" | "check"))
         }
@@ -718,6 +724,8 @@ fn exit_of(steps: &[Step], step: usize) -> Option<i32> {
         | Step::Sh(_)
         | Step::File { .. }
         | Step::Text { .. }
+        | Step::Tree { .. }
+        | Step::Mode { .. }
         | Step::Calls { .. } => None,
     }
 }
@@ -862,6 +870,7 @@ mod tests {
             deadline: Duration::from_secs(1),
             snapshot: None,
             screen: crate::scenario::Screen::Terminal(Vec::new()),
+            stdin: None,
             contains: Vec::new(),
             lacks: Vec::new(),
         }

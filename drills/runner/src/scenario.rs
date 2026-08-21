@@ -69,6 +69,16 @@ pub enum Step {
         needle: String,
         held: bool,
     },
+    /// The permission bits a path wears, as a scenario spells them.
+    Mode { path: String, mode: String },
+    /// Text somewhere under a directory, or nowhere under it. An
+    /// archive names its files by the digest of what is in them, so
+    /// the path is not something a scenario can spell.
+    Tree {
+        path: String,
+        needle: String,
+        held: bool,
+    },
     /// A question about the call ledger as it stands at this step.
     Calls {
         /// Nothing means every call.
@@ -82,6 +92,10 @@ pub struct RunOptions {
     pub deadline: Duration,
     pub snapshot: Option<String>,
     pub screen: Screen,
+    /// What the run reads on its own input. A verb that seals a secret
+    /// takes the value there, because an argument would put it in the
+    /// process list.
+    pub stdin: Option<String>,
     /// Text the screen must show, and text it must not.
     pub contains: Vec<String>,
     pub lacks: Vec<String>,
@@ -273,8 +287,8 @@ fn behavior_word(lua: &Lua) -> mlua::Result<Table> {
     Ok(behavior)
 }
 
-/// `expect "text"` is a turn; `expect.file(path)` and
-/// `expect.calls(pattern)` open assertions.
+/// `expect "text"` is a turn; `expect.file(path)`, `expect.tree(dir)`
+/// and `expect.calls(pattern)` open assertions.
 fn expect_word(lua: &Lua) -> mlua::Result<Table> {
     let expect = lua.create_table()?;
     expect.set("calls", calls_word(lua)?)?;
@@ -292,18 +306,33 @@ fn expect_word(lua: &Lua) -> mlua::Result<Table> {
                 "absent",
                 lua.create_function(|lua, this: Table| file_step(lua, &this, false))?,
             )?;
+            methods.set(
+                "mode",
+                lua.create_function(|lua, (this, mode): (Table, String)| {
+                    let step = lua.create_table()?;
+                    step.set("kind", "mode")?;
+                    step.set("path", this.get::<String>("path")?)?;
+                    step.set("mode", mode)?;
+                    Ok(step)
+                })?,
+            )?;
             for (word, held) in [("contains", true), ("lacks", false)] {
-                methods.set(
-                    word,
-                    lua.create_function(move |lua, (this, needle): (Table, String)| {
-                        let step = lua.create_table()?;
-                        step.set("kind", "text")?;
-                        step.set("path", this.get::<String>("path")?)?;
-                        step.set("needle", needle)?;
-                        step.set("held", held)?;
-                        Ok(step)
-                    })?,
-                )?;
+                methods.set(word, holding(lua, "text", held)?)?;
+            }
+            let meta = lua.create_table()?;
+            meta.set("__index", methods)?;
+            assertion.set_metatable(Some(meta))?;
+            Ok(assertion)
+        })?,
+    )?;
+    expect.set(
+        "tree",
+        lua.create_function(|lua, path: String| {
+            let assertion = lua.create_table()?;
+            assertion.set("path", path)?;
+            let methods = lua.create_table()?;
+            for (word, held) in [("holds", true), ("lacks", false)] {
+                methods.set(word, holding(lua, "tree", held)?)?;
             }
             let meta = lua.create_table()?;
             meta.set("__index", methods)?;
@@ -372,6 +401,19 @@ fn calls_step(lua: &Lua, query: &Table, check: &str) -> mlua::Result<Table> {
     step.set("pattern", query.get::<Option<String>>("pattern")?)?;
     step.set("check", check)?;
     Ok(step)
+}
+
+/// One assertion about text, closing over the kind of place it looks
+/// in and whether the text has to be there.
+fn holding(lua: &Lua, kind: &'static str, held: bool) -> mlua::Result<mlua::Function> {
+    lua.create_function(move |lua, (this, needle): (Table, String)| {
+        let step = lua.create_table()?;
+        step.set("kind", kind)?;
+        step.set("path", this.get::<String>("path")?)?;
+        step.set("needle", needle)?;
+        step.set("held", held)?;
+        Ok(step)
+    })
 }
 
 fn file_step(lua: &Lua, assertion: &Table, present: bool) -> mlua::Result<Table> {
@@ -698,6 +740,17 @@ fn step_of(step: &Table, id: &str) -> Result<Step, String> {
                 .get("held")
                 .map_err(|error| broke(id, &format!("a text assertion: {error}")))?,
         }),
+        "tree" => Ok(Step::Tree {
+            path: text(step, "path", "a tree assertion", id)?,
+            needle: text(step, "needle", "a tree assertion", id)?,
+            held: step
+                .get("held")
+                .map_err(|error| broke(id, &format!("a tree assertion: {error}")))?,
+        }),
+        "mode" => Ok(Step::Mode {
+            path: text(step, "path", "a mode assertion", id)?,
+            mode: text(step, "mode", "a mode assertion", id)?,
+        }),
         "file" => Ok(Step::File {
             path: text(step, "path", "a file assertion", id)?,
             present: step
@@ -774,6 +827,7 @@ fn run_of(step: &Table, id: &str) -> Result<Step, String> {
             deadline: DEFAULT_DEADLINE,
             snapshot: None,
             screen: Screen::Terminal(Vec::new()),
+            stdin: None,
             contains: Vec::new(),
             lacks: Vec::new(),
         },
@@ -808,7 +862,9 @@ fn command_of(command: &str, id: &str) -> Result<Vec<String>, String> {
 fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
     only(
         options,
-        &["exit", "deadline", "snapshot", "tty", "contains", "lacks"],
+        &[
+            "exit", "deadline", "snapshot", "tty", "stdin", "contains", "lacks",
+        ],
         "a run step",
         id,
     )?;
@@ -826,11 +882,33 @@ fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
         Some(spelled) => duration_of(&spelled, id)?,
         None => DEFAULT_DEADLINE,
     };
+    let stdin = options
+        .get::<Option<String>>("stdin")
+        .map_err(|error| broke(id, &format!("stdin: {error}")))?;
+    // A run reads a terminal or it reads what the scenario hands it,
+    // never both: niwa asks whether stdin is a terminal before it
+    // decides how to read a passphrase, so a run that named both would
+    // prove one path while looking like the other. Handing it input is
+    // what says which, and it says so on its own.
+    let named = options
+        .contains_key("tty")
+        .map_err(|error| broke(id, &format!("tty: {error}")))?;
+    let screen = match (stdin.is_some(), named) {
+        (true, true) => {
+            return Err(broke(
+                id,
+                "the run reads what the scenario hands it, so it has no terminal; take the tty out",
+            ));
+        }
+        (true, false) => Screen::Piped,
+        (false, _) => screen_of(options, id)?,
+    };
     Ok(RunOptions {
         exit,
         deadline,
         snapshot,
-        screen: screen_of(options, id)?,
+        screen,
+        stdin,
         contains: needles(options, "contains", id)?,
         lacks: needles(options, "lacks", id)?,
     })
@@ -1036,6 +1114,58 @@ mod tests {
             "{}",
             refusal(&source)
         );
+    }
+
+    /// A secret goes in on the run's own input, because an argument
+    /// would put it in the process list. Handing a run input is what
+    /// says it has no terminal.
+    #[test]
+    fn a_run_that_reads_its_input_takes_the_piped_path() {
+        let source =
+            header("\tsteps = { run \"niwa add secret github-token\" { stdin = [[hunter2]] } },");
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Run { options, .. } = &scenario.steps[0] else {
+            panic!("the step is the run");
+        };
+        assert!(matches!(options.screen, Screen::Piped));
+        assert_eq!(options.stdin.as_deref(), Some("hunter2"));
+    }
+
+    /// niwa asks whether its input is a terminal before it decides how
+    /// to read a passphrase, so a run is one or the other.
+    #[test]
+    fn a_run_that_reads_its_input_may_not_name_a_terminal() {
+        let source =
+            header("\tsteps = { run \"niwa seal-key backup\" { stdin = [[x]], tty = false } },");
+        assert!(
+            refusal(&source).contains("so it has no terminal"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    /// An archive names its files by the digest of what is in them, so
+    /// a scenario asks the tree rather than a path it cannot spell.
+    #[test]
+    fn a_tree_assertion_and_a_mode_read_into_their_steps() {
+        let source = header(
+            "\tsteps = {\n\
+             \t\texpect.tree(\"~/.local/state/niwa/archive\"):lacks(\"hunter2\"),\n\
+             \t\texpect.file(\"~/.netrc\"):mode(\"600\"),\n\
+             \t},",
+        );
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Tree { path, needle, held } = &scenario.steps[0] else {
+            panic!("the first step asks what the tree holds");
+        };
+        assert_eq!(path, "~/.local/state/niwa/archive");
+        assert_eq!(needle, "hunter2");
+        assert!(!held);
+        let Step::Mode { path, mode } = &scenario.steps[1] else {
+            panic!("the second step asks what the file wears");
+        };
+        assert_eq!(path, "~/.netrc");
+        assert_eq!(mode, "600");
     }
 
     #[test]

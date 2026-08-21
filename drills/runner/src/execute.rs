@@ -166,7 +166,9 @@ fn unmatchable(steps: &[Step], contracts: &Contracts) -> Option<String> {
         | Step::Run { .. }
         | Step::Sh(_)
         | Step::File { .. }
-        | Step::Text { .. } => None,
+        | Step::Text { .. }
+        | Step::Tree { .. }
+        | Step::Mode { .. } => None,
     })
 }
 
@@ -375,6 +377,11 @@ fn spoken(step: &Step) -> String {
             "expect.file(\"{path}\"):{}(\"{needle}\")",
             if *held { "contains" } else { "lacks" }
         ),
+        Step::Tree { path, needle, held } => format!(
+            "expect.tree(\"{path}\"):{}(\"{needle}\")",
+            if *held { "holds" } else { "lacks" }
+        ),
+        Step::Mode { path, mode } => format!("expect.file(\"{path}\"):mode(\"{mode}\")"),
         Step::Calls { pattern, check } => check.spoken(pattern.as_deref()),
     }
 }
@@ -394,6 +401,10 @@ fn perform(
         Step::Text { path, needle, held } => {
             assert_text(sandbox, path, needle, *held).map(|()| None)
         }
+        Step::Tree { path, needle, held } => {
+            assert_tree(sandbox, path, needle, *held).map(|()| None)
+        }
+        Step::Mode { path, mode } => assert_mode(sandbox, path, mode).map(|()| None),
         Step::Calls { pattern, check } => {
             crate::calls::assert(&sandbox.control(), pattern.as_deref(), check).map(|()| None)
         }
@@ -410,7 +421,7 @@ const HAND: Duration = Duration::from_secs(10);
 /// would hold the whole scenario until its deadline, and no step of a
 /// scenario is there to be answered.
 fn hand(sandbox: &Sandbox, command: &str, inventoried: &[&str]) -> Result<(), Trouble> {
-    let transcript = spawn::piped(sandbox.shell(command), HAND)?;
+    let transcript = spawn::piped(sandbox.shell(command), None, HAND)?;
     if transcript.code != 0 {
         return Err(Trouble {
             happened: format!("it exited {}", transcript.code),
@@ -453,7 +464,7 @@ fn run(
     spawned.args(&command[1..]);
     let transcript = match &options.screen {
         Screen::Terminal(turns) => spawn::converse(spawned, turns, options.deadline)?,
-        Screen::Piped => spawn::piped(spawned, options.deadline)?,
+        Screen::Piped => spawn::piped(spawned, options.stdin.as_deref(), options.deadline)?,
     };
     if let Some(name) = &options.snapshot {
         compare(id, name, sandbox, &transcript.text)?;
@@ -618,6 +629,89 @@ fn assert_text(sandbox: &Sandbox, path: &str, spelled: &str, held: bool) -> Resu
         seen: Some(text),
         next: None,
     })
+}
+
+/// The permission bits a path wears, as `ls` and `stat` spell them.
+///
+/// A rendered secret is the reason this exists: the mode is part of
+/// what the declaration asked for, and a file holding a token with the
+/// wrong bits on it is a leak whatever the bytes say.
+fn assert_mode(sandbox: &Sandbox, path: &str, wanted: &str) -> Result<(), Trouble> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let resolved = resolve(sandbox.home(), path)?;
+    let held = std::fs::symlink_metadata(&resolved).map_err(|error| {
+        Trouble::plain(
+            format!("{path} could not be read: {error}"),
+            "the scenario asks what bits that path wears".to_string(),
+        )
+    })?;
+    let worn = format!("{:o}", held.permissions().mode() & 0o7777);
+    if worn == wanted {
+        return Ok(());
+    }
+    Err(Trouble::plain(
+        format!("{path} wears {worn}"),
+        format!("the scenario expects {wanted}"),
+    ))
+}
+
+/// Text somewhere under a directory, or nowhere under it.
+///
+/// An archive names its files by the digest of what is in them, so no
+/// scenario can spell the path. What it can say is that the plaintext
+/// is nowhere in the tree, which is the claim a sealed archive makes.
+fn assert_tree(sandbox: &Sandbox, path: &str, spelled: &str, held: bool) -> Result<(), Trouble> {
+    let resolved = resolve(sandbox.home(), path)?;
+    let needle = needle(sandbox.home(), spelled);
+    let found = holder(&resolved, &needle).map_err(|happened| {
+        Trouble::plain(
+            happened,
+            "the scenario asks what that tree holds".to_string(),
+        )
+    })?;
+    match (held, found) {
+        (true, Some(_)) | (false, None) => Ok(()),
+        (true, None) => Err(Trouble::plain(
+            format!("nothing under {path} holds it"),
+            format!("the scenario expects some file under {path} to hold \"{needle}\""),
+        )),
+        (false, Some(found)) => Err(Trouble::plain(
+            format!("{} holds it", found.display()),
+            format!("the scenario expects nothing under {path} to hold \"{needle}\""),
+        )),
+    }
+}
+
+/// The first file under this directory holding the needle.
+///
+/// A directory that is not there holds nothing, which is the honest
+/// answer for a machine that archived nothing yet. Bytes that are not
+/// UTF-8 are read lossily: the needle is text.
+fn holder(place: &Path, needle: &str) -> Result<Option<PathBuf>, String> {
+    let listed = match std::fs::read_dir(place) {
+        Ok(listed) => listed,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{} could not be read: {error}", place.display())),
+    };
+    for found in listed {
+        let path = found
+            .map_err(|error| format!("{} could not be read: {error}", place.display()))?
+            .path();
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
+        if meta.is_dir() {
+            if let Some(held) = holder(&path, needle)? {
+                return Ok(Some(held));
+            }
+        } else if meta.is_file() {
+            let bytes = std::fs::read(&path)
+                .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
+            if String::from_utf8_lossy(&bytes).contains(needle) {
+                return Ok(Some(path));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Only paths inside the scenario's home are assertable. An absolute

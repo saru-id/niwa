@@ -225,10 +225,19 @@ so a query never answers from a file a race tore.
 
 ## What a scenario asserts
 
-`expect.file(path)` answers four questions: `exists`, `absent`,
-`contains(text)` and `lacks(text)`. The last two read the file's own
-bytes, so a scenario can hold a preference file to the value it was
-drifted to, or a journal to the name it recorded.
+`expect.file(path)` answers five questions: `exists`, `absent`,
+`mode(bits)`, `contains(text)` and `lacks(text)`. The last two read the
+file's own bytes, so a scenario can hold a preference file to the value
+it was drifted to, or a journal to the name it recorded. `mode` is the
+permission bits as `stat` spells them, which is part of what a
+declaration asked for: a rendered secret with the wrong bits on it is a
+leak whatever the bytes say.
+
+`expect.tree(dir)` asks the same of everything under a directory:
+`holds(text)` when some file in it does, `lacks(text)` when none does.
+An archive names its files by the digest of what is in them, so no
+scenario can spell the path, and "the plaintext is nowhere in this
+tree" is the claim a sealed archive makes.
 
 A run step asks the same two of its screen. `contains` and `lacks`
 are for a screen no snapshot can hold: two hundred progress lines,
@@ -243,6 +252,13 @@ so the needle is expanded the same way before the search.
 `tty = false` runs the verb on plain pipes, so niwa takes the path it
 takes in CI. Everything else runs on a real pseudo-terminal, which is
 what a person has.
+
+`stdin = [[value]]` hands the run its own input. `niwa add secret`
+reads the value there rather than from an argument, because an argument
+goes into the process list, and `seal-key` reads a passphrase the same
+way. A run reads its input or a terminal and never both: niwa asks
+whether stdin is a terminal before it decides how to read a passphrase,
+so a run naming both would prove one path while looking like the other.
 
 ## The scenario's own hand
 

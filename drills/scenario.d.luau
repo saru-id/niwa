@@ -19,12 +19,16 @@ export type Turn = { kind: string }
 -- terminal prints. `contains` and `lacks` hold the screen to text a
 -- snapshot cannot: two hundred progress lines, each with a clock in
 -- it. `~/` inside a needle is the machine's own home, which is a
--- fresh temporary directory no scenario can spell.
+-- fresh temporary directory no scenario can spell. `stdin` is what the
+-- run reads on its own input, for a verb that takes a secret there
+-- rather than in an argument; a run reads that or a terminal, never
+-- both.
 export type RunOptions = {
 	exit: number?,
 	deadline: string?,
 	snapshot: string?,
 	tty: ({ Turn } | boolean)?,
+	stdin: string?,
 	contains: { string }?,
 	lacks: { string }?,
 }
@@ -32,12 +36,22 @@ export type RunOptions = {
 -- Assertions about one path. `~` resolves inside the scenario's home,
 -- in the path and in a needle alike. `contains` and `lacks` read the
 -- file's own text, which is where an expanded path lands: niwa writes
--- one wherever launchd has to run it.
+-- one wherever launchd has to run it. `mode` is the permission bits,
+-- spelled the way `stat` spells them.
 export type FileAssertion = {
 	exists: (self: FileAssertion) -> Step,
 	absent: (self: FileAssertion) -> Step,
+	mode: (self: FileAssertion, mode: string) -> Step,
 	contains: (self: FileAssertion, needle: string) -> Step,
 	lacks: (self: FileAssertion, needle: string) -> Step,
+}
+
+-- Assertions about everything under one directory. An archive names
+-- its files by the digest of what is in them, so a scenario asks the
+-- tree rather than a path it cannot spell.
+export type TreeAssertion = {
+	holds: (self: TreeAssertion, needle: string) -> Step,
+	lacks: (self: TreeAssertion, needle: string) -> Step,
 }
 
 -- One question about the ordered call ledger, answered from the
@@ -141,6 +155,7 @@ declare function send(keys: string): Turn
 -- Wait for text on the pty, and assert about paths and calls.
 declare expect: ((text: string) -> Turn) & {
 	file: (path: string) -> FileAssertion,
+	tree: (path: string) -> TreeAssertion,
 	calls: (pattern: string?) -> CallAssertion,
 }
 

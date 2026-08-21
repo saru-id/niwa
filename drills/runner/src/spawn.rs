@@ -5,6 +5,7 @@
 //! turns there. A command the scenario runs by its own hand answers
 //! no prompts, so it runs on plain pipes.
 
+use std::io::Write as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -122,17 +123,26 @@ pub fn converse(
 /// Run the command with no terminal at all, and hand back everything
 /// it wrote.
 ///
-/// A command the scenario runs by its own hand takes this path. It
-/// answers no prompts, so it needs no terminal, and it reads nothing
-/// on the one it would be given.
+/// A command the scenario runs by its own hand takes this path, and so
+/// does a verb that reads its input rather than a prompt: sealing a
+/// secret takes the value on stdin, because an argument would put it
+/// in the process list.
 ///
-/// A thread of its own reads each of the two pipes, so a command that
-/// fills one while the runner waits on the other cannot stall. What
-/// comes back is stdout and then stderr, because two pipes read at
-/// once carry no order between them.
-pub fn piped(mut command: Command, deadline: Duration) -> Result<Transcript, Trouble> {
+/// A thread of its own reads each of the two pipes and writes the
+/// input, so a command that fills one while the runner waits on
+/// another cannot stall. What comes back is stdout and then stderr,
+/// because two pipes read at once carry no order between them.
+pub fn piped(
+    mut command: Command,
+    input: Option<&str>,
+    deadline: Duration,
+) -> Result<Transcript, Trouble> {
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -142,6 +152,15 @@ pub fn piped(mut command: Command, deadline: Duration) -> Result<Transcript, Tro
                 "the step runs a command on the machine".to_string(),
             )
         })?;
+    // The handle is dropped once the input is written, which is the
+    // end of file a verb reading to the end waits for.
+    let fed = child.stdin.take().zip(input.map(ToString::to_string)).map(
+        |(mut pipe, held)| -> std::thread::JoinHandle<()> {
+            std::thread::spawn(move || {
+                let _ = pipe.write_all(held.as_bytes());
+            })
+        },
+    );
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
     let budget = Instant::now() + deadline;
@@ -160,6 +179,9 @@ pub fn piped(mut command: Command, deadline: Duration) -> Result<Transcript, Tro
             Ok(None) => std::thread::sleep(Duration::from_millis(STATUS_POLL_MS)),
         }
     };
+    if let Some(fed) = fed {
+        let _ = fed.join();
+    }
     let mut text = out.map_or_else(String::new, |held| held.join().unwrap_or_default());
     if let Some(held) = err {
         text.push_str(&held.join().unwrap_or_default());
@@ -348,7 +370,7 @@ mod tests {
     fn a_piped_command_hands_back_both_streams_and_its_code() {
         let mut command = Command::new("/bin/sh");
         command.arg("-c").arg("echo out; echo err >&2; exit 3");
-        let transcript = piped(command, Duration::from_secs(5)).ok().unwrap();
+        let transcript = piped(command, None, Duration::from_secs(5)).ok().unwrap();
         assert_eq!(transcript.code, 3);
         assert_eq!(transcript.text, "out\nerr\n");
     }
@@ -361,16 +383,31 @@ mod tests {
         command
             .arg("-c")
             .arg("i=0; while [ $i -lt 4000 ]; do echo 0123456789; i=$((i+1)); done");
-        let transcript = piped(command, Duration::from_secs(20)).ok().unwrap();
+        let transcript = piped(command, None, Duration::from_secs(20)).ok().unwrap();
         assert_eq!(transcript.code, 0);
         assert_eq!(transcript.text.lines().count(), 4000);
+    }
+
+    /// A verb that seals a secret reads the value to the end of its
+    /// input, so the handle has to close once the value is written.
+    #[test]
+    fn a_piped_command_reads_what_the_scenario_hands_it() {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg("cat");
+        let transcript = piped(command, Some("hunter2\n"), Duration::from_secs(5))
+            .ok()
+            .unwrap();
+        assert_eq!(transcript.code, 0);
+        assert_eq!(transcript.text, "hunter2\n");
     }
 
     #[test]
     fn a_piped_command_past_its_deadline_is_killed() {
         let mut command = Command::new("/bin/sh");
         command.arg("-c").arg("sleep 30");
-        let trouble = piped(command, Duration::from_millis(300)).err().unwrap();
+        let trouble = piped(command, None, Duration::from_millis(300))
+            .err()
+            .unwrap();
         assert!(
             trouble.happened.contains("was killed"),
             "{}",
