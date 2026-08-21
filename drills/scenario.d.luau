@@ -136,11 +136,25 @@ export type Residue = {
 	why: string,
 }
 
+-- What a scenario needs of the machine it runs on.
+--
+-- `dirty-ok` says it holds on a machine somebody else has already
+-- lived on, which is what a hosted runner is. `pristine` is what a
+-- scenario that names nothing gets: a clone of a pinned image.
+-- `macos-26` and `macos-15` narrow which runner a `dirty-ok` scenario
+-- goes to; naming one without `dirty-ok` changes nothing.
+-- `intel` sends it to the Intel runner and nowhere else.
+-- `multi-machine` needs more than one machine at once, which no
+-- runner offers.
+export type Need =
+	"dirty-ok" | "pristine" | "macos-26" | "macos-15" | "intel" | "multi-machine"
+
 export type Header = {
 	name: string,
 	cites: { string },
 	base: string,
 	only: ("stub" | "real")?,
+	needs: { Need }?,
 	knobs: Knobs?,
 	world: World?,
 	retires: { string }?,
@@ -158,6 +172,10 @@ export type Header = {
 -- A scenario that names no `only` is the stub world's. What a
 -- scenario proves on a real machine has to be said out loud, because
 -- a real machine costs a boot.
+--
+-- `needs` is what the scenario asks of that machine. A scenario that
+-- names nothing runs where every scenario has always run, so putting
+-- one on a machine somebody else has lived on is said out loud too.
 declare function scenario(header: Header): Header
 
 -- The machine the scenarios run against. Naming it is what pins the

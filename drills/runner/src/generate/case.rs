@@ -124,6 +124,17 @@ impl Case {
         format!("{:03}-{}", self.index, verbs.join("-"))
     }
 
+    /// Can this case be proved on a machine somebody else has lived
+    /// on?
+    ///
+    /// Only if everything it declares stays inside its own home. The
+    /// runner's Homebrew prefix is the job's and comes with formulae
+    /// already in it, so a case that declares one would be judged
+    /// against work it did not do.
+    pub fn home_only(&self) -> bool {
+        self.declarations.iter().all(|held| held.home_only)
+    }
+
     /// The directories a machine already living with these
     /// declarations has, each named once and in one order.
     pub fn rooms(&self) -> BTreeSet<&'static str> {

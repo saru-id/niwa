@@ -108,8 +108,16 @@ fn ending(green: bool) -> Vec<Ending> {
     vec![Ending::Pull, Ending::Take]
 }
 
-/// Where the tier keeps what it makes, from the repository root.
+/// Where the real-world tier keeps what it makes, from the repository
+/// root.
 pub const UNDER: &str = "target/drills/real";
+
+/// Where the stub world keeps its own ledger.
+///
+/// The two worlds write one file each and neither may write over the
+/// other's: the join afterwards is what says which world diverged, and
+/// a join of a file with itself says nothing.
+const STUB: &str = "target/drills/stub";
 
 impl Run {
     /// Read what a real-world run needs before any scenario starts.
@@ -137,12 +145,15 @@ impl Run {
             churn: None,
             nonce: AtomicU64::new(0),
         };
+        // The ledger is this run's own. A line left by the run before
+        // it would read as a scenario this one judged.
+        let ledger = Path::new(crate::REPO).join(held.under());
+        std::fs::create_dir_all(&ledger)
+            .map_err(|error| unlaid(&format!("{} was not made: {error}", ledger.display())))?;
+        let _ = std::fs::remove_file(ledger.join(RAN));
         if tier.world == World::Stub {
             return Ok(held);
         }
-        // The ledger is this run's own. A line left by the run before
-        // it would read as a scenario this one proved.
-        let _ = std::fs::remove_file(under.join(RAN));
         if tier.runner {
             let marked =
                 crate::hosted::marked(&crate::hosted::environment(), &|path| path.is_dir())?;
@@ -172,6 +183,23 @@ impl Run {
             })?;
         }
         Ok(held)
+    }
+
+    /// Where this world keeps what it makes, from the repository root.
+    pub const fn under(&self) -> &'static str {
+        match self.world {
+            World::Stub => STUB,
+            World::Real => UNDER,
+        }
+    }
+
+    /// Do the cases of this run go one after another?
+    ///
+    /// A batch is a slot on one machine, and two cases at once there
+    /// would read each other's work. Every other run gives each
+    /// scenario a machine of its own, so they go at once.
+    pub const fn sequential(&self) -> bool {
+        self.marked.is_some()
     }
 
     /// The directory every guest mounts read-only.
@@ -234,20 +262,19 @@ impl Run {
         niwa: &Path,
         contracts: &Contracts,
     ) -> (Verdict, Again) {
-        if self.world == World::Stub {
-            return (
-                crate::execute::scenario(
-                    scenario,
-                    source,
-                    niwa,
-                    contracts,
-                    self.world,
-                    crate::machine::Standing::Own,
-                ),
-                Again::None,
-            );
-        }
         let started = Instant::now();
+        if self.world == World::Stub {
+            let verdict = crate::execute::scenario(
+                scenario,
+                source,
+                niwa,
+                contracts,
+                self.world,
+                crate::machine::Standing::Own,
+            );
+            self.ran(scenario, started.elapsed(), &verdict);
+            return (verdict, Again::None);
+        }
         // The first machine of a scenario that may be judged again
         // keeps nothing: the report a person reads after a retry is
         // the second machine's, so the second machine is the one that
@@ -265,61 +292,73 @@ impl Run {
                 otherwise @ Verdict::Red(_) => (otherwise, Again::Failed),
             }
         });
-        if matches!(verdict, Verdict::Green(_)) {
-            self.ran(scenario, started.elapsed());
-        }
+        self.ran(scenario, started.elapsed(), &verdict);
         (verdict, again)
     }
 
-    /// One line for one scenario this run proved, in the tier's own
+    /// One line for one scenario this run judged, in the world's own
     /// ledger.
     ///
-    /// A green real-world line on a screen scrolls away. What it was
-    /// proved on does not: the machine, the niwa that was installed,
-    /// and what it cost in wall clock. It is written best effort,
-    /// because a ledger that could not be written must never stand in
-    /// for the run that earned it.
+    /// A line on a screen scrolls away. What a scenario was judged on
+    /// does not: the machine, the niwa that was installed, what it
+    /// cost in wall clock, and whether it held. It is written best
+    /// effort, because a ledger that could not be written must never
+    /// stand in for the run that earned it.
     ///
-    /// The two tiers pin their machines differently and each line says
-    /// how its own was pinned. A clone is an image and the digest
-    /// under it; a runner has no image to pin, so what it records is
-    /// what the runner image says it is.
-    fn ran(&self, scenario: &Scenario, took: Duration) {
+    /// Both worlds write one, and each world writes its own file. What
+    /// they are for is the join afterwards: one scenario green in the
+    /// stub world and red in the real one is the real world diverging,
+    /// and the other way round is a shim or a contract lying. Neither
+    /// question can be asked of a ledger only the winners are in.
+    ///
+    /// The two real-world tiers pin their machines differently and each
+    /// line says how its own was pinned. A clone is an image and the
+    /// digest under it; a runner has no image to pin, so what it
+    /// records is what the runner image says it is.
+    fn ran(&self, scenario: &Scenario, took: Duration, verdict: &Verdict) {
         use std::io::Write as _;
         let niwa = self.release.as_ref().map(crate::release::Serving::version);
         let seconds = format!("{:.1}", took.as_secs_f64());
-        let line = self.marked.as_ref().map_or_else(
-            || {
+        let green = matches!(verdict, Verdict::Green(_));
+        let line = match (self.world, self.marked.as_ref()) {
+            // A stub machine is a temporary directory that is already
+            // gone. There is nothing to pin and nothing to name.
+            (World::Stub, _) => serde_json::json!({
+                "scenario": scenario.id,
+                "green": green,
+                "seconds": seconds,
+            }),
+            (World::Real, Some(marked)) => serde_json::json!({
+                "scenario": scenario.id,
+                "green": green,
+                "image": marked.image_os,
+                "version": marked.image_version,
+                "niwa": niwa,
+                "seconds": seconds,
+            }),
+            (World::Real, None) => {
                 let held = self
                     .images
                     .as_ref()
                     .and_then(|images| Some((images, images.state(&scenario.base)?)));
                 let image = held.map_or_else(|| scenario.base.clone(), |(_, image)| image.name());
-                // A derived image carries no digest of its own, and what
-                // pins the operating system inside it is the base it was
-                // built from. That is the digest a reader of this line
-                // wants.
+                // A derived image carries no digest of its own, and
+                // what pins the operating system inside it is the base
+                // it was built from. That is the digest a reader of
+                // this line wants.
                 let digest = held.and_then(|(images, image)| images.pinning(image));
                 serde_json::json!({
                     "scenario": scenario.id,
+                    "green": green,
                     "image": image,
                     "digest": digest,
                     "tart": self.tart,
                     "niwa": niwa,
                     "seconds": seconds,
                 })
-            },
-            |marked| {
-                serde_json::json!({
-                    "scenario": scenario.id,
-                    "image": marked.image_os,
-                    "version": marked.image_version,
-                    "niwa": niwa,
-                    "seconds": seconds,
-                })
-            },
-        );
-        let at = Path::new(crate::REPO).join(UNDER).join(RAN);
+            }
+        };
+        let at = Path::new(crate::REPO).join(self.under()).join(RAN);
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -678,6 +717,7 @@ mod tests {
             only: World::Stub,
             world: Vec::new(),
             cites: Vec::new(),
+            needs: Vec::new(),
             knobs: Vec::new(),
             retires: Vec::new(),
             residue: Vec::new(),

@@ -48,6 +48,13 @@ pub fn render(case: &Case, seed: &str, version: u32, count: usize, named: Option
     let _ = writeln!(file, "\tname = \"{}\",", case.name());
     let _ = writeln!(file, "\tcites = {{}},");
     let _ = writeln!(file, "\tbase = \"lived-in\",");
+    // A case that only ever writes inside its own home holds on a
+    // machine somebody else has lived on, which is what a hosted
+    // runner is. One that declares a formula does not: what it would
+    // find already installed there is not what it declared.
+    if case.home_only() {
+        let _ = writeln!(file, "\tneeds = {{ \"dirty-ok\" }},");
+    }
     let _ = writeln!(file, "\n\tsteps = {{");
     let _ = writeln!(file, "\t\tgiven.config [[");
     let _ = writeln!(file, "{INDENT}local niwa = require(\"@niwa\")");
@@ -87,6 +94,8 @@ fn step(verb: Verb) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+
     use super::*;
     use crate::generate::case::draw;
 
@@ -121,6 +130,32 @@ mod tests {
             file.contains("-- regenerate: drills generate --seed niwa --count 8 --into /tmp/batch"),
             "{file}"
         );
+    }
+
+    /// A case that stays inside its own home says so, and one that
+    /// declares a formula says nothing: the runner's Homebrew prefix
+    /// is the job's, and what a case would find installed there is not
+    /// what it declared.
+    #[test]
+    fn a_case_that_stays_in_its_own_home_says_it_holds_on_a_lived_in_machine() {
+        let homely = Case {
+            index: 0,
+            declarations: vec![&crate::generate::pool::POOL[0]],
+            verbs: vec![crate::generate::case::Verb::Apply],
+        };
+        assert!(render(&homely, "niwa", 1, 1, None).contains("needs = { \"dirty-ok\" },"));
+        let brewed = Case {
+            index: 0,
+            declarations: vec![
+                &crate::generate::pool::POOL[0],
+                crate::generate::pool::POOL
+                    .iter()
+                    .find(|held| !held.home_only)
+                    .unwrap(),
+            ],
+            verbs: vec![crate::generate::case::Verb::Apply],
+        };
+        assert!(!render(&brewed, "niwa", 1, 1, None).contains("needs ="));
     }
 
     /// A machine with no rooms to make gets no hand step at all.

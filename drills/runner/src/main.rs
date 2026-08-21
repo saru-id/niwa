@@ -30,6 +30,7 @@ mod inventory;
 mod laws;
 mod luau;
 mod machine;
+mod matrix;
 mod probe;
 mod real;
 mod release;
@@ -54,31 +55,19 @@ struct Cli {
 #[derive(Subcommand)]
 enum Verb {
     /// Run every scenario whose id contains the filter
-    Run {
-        /// Part of a scenario id; without one every scenario runs
-        filter: Option<String>,
-        /// The machine the scenarios run against
-        #[arg(long, value_enum, default_value_t = World::Stub)]
-        world: World,
-        /// How many guests may run at once in the real world
-        #[arg(long, default_value_t = vm::drive::PERMITS)]
-        vms: usize,
-        /// Keep every failed machine, not only the first
-        #[arg(long)]
-        keep: bool,
-        /// Print the citations as a document another tool reads
-        #[arg(long, value_enum)]
-        citations: Option<Citations>,
-        /// Run a generated batch instead of the written scenarios
+    Run(Asked),
+    /// Print the jobs a set of scenarios becomes, for a workflow to
+    /// expand
+    Matrix {
+        /// The tier the jobs are for
+        #[arg(long = "for", value_enum)]
+        tier: Tiered,
+        /// Read a generated batch instead of the written scenarios
         #[arg(long)]
         generated: bool,
-        /// Which batch to run; without one, the batch generated last
+        /// Which batch to read; without one, the batch generated last
         #[arg(long)]
         seed: Option<String>,
-        /// Run the cases on the machine this job holds, rather than on
-        /// a clone of a pinned image
-        #[arg(long)]
-        runner: bool,
     },
     /// Run one scenario file by path
     Replay {
@@ -149,69 +138,138 @@ enum Verb {
     },
 }
 
+/// What a run was asked for on the command line.
+#[derive(clap::Args)]
+struct Asked {
+    /// Part of a scenario id; without one every scenario runs
+    filter: Option<String>,
+    /// The machine the scenarios run against
+    #[arg(long, value_enum, default_value_t = World::Stub)]
+    world: World,
+    /// How many guests may run at once in the real world
+    #[arg(long, default_value_t = vm::drive::PERMITS)]
+    vms: usize,
+    /// Keep every failed machine, not only the first
+    #[arg(long)]
+    keep: bool,
+    /// Print the citations as a document another tool reads
+    #[arg(long, value_enum)]
+    citations: Option<Citations>,
+    /// Run a generated batch instead of the written scenarios
+    #[arg(long)]
+    generated: bool,
+    /// Which batch to run; without one, the batch generated last
+    #[arg(long)]
+    seed: Option<String>,
+    /// Run the cases on the machine this job holds, rather than on
+    /// a clone of a pinned image
+    #[arg(long)]
+    runner: bool,
+    /// Which runner's cases to run, as `drills matrix` names it
+    #[arg(long)]
+    label: Option<String>,
+    /// Which of that runner's slots this job is
+    #[arg(long, default_value_t = 0)]
+    slot: usize,
+    /// How many slots that runner has
+    #[arg(long, default_value_t = 1)]
+    slots: usize,
+    /// Start no case once the run has been going this many minutes
+    #[arg(long, value_name = "MINUTES")]
+    deadline: Option<u64>,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum Citations {
     Json,
 }
 
-fn main() -> ExitCode {
-    match Cli::parse().verb {
-        Verb::Run {
-            filter,
-            world,
-            vms,
-            keep,
-            citations,
-            generated,
-            seed,
-            runner,
-        } => {
-            if filter.is_some() && citations.is_some() {
-                refuse_filtered_citations();
-                return ExitCode::FAILURE;
-            }
-            if generated && citations.is_some() {
-                refuse_generated_citations();
-                return ExitCode::FAILURE;
-            }
-            if seed.is_some() && !generated {
-                refuse_a_seed_without_a_batch();
-                return ExitCode::FAILURE;
-            }
-            if runner && world == World::Stub {
-                refuse_a_runner_in_the_stub_world();
-                return ExitCode::FAILURE;
-            }
-            let from = if generated {
-                batch(seed.as_deref())
-            } else {
-                Ok(Path::new(REPO).join("drills/scenarios"))
-            };
-            match from.and_then(|from| discover(&from, filter.as_deref())) {
-                // A filtered run judges some of the scenarios, and a
-                // citation block from it would be a claim about all
-                // of them. A generated run prints none either: what a
-                // batch reads is a bug hunt, never evidence.
-                Ok(scenarios) => run(
-                    &scenarios,
-                    !generated && filter.is_none(),
-                    citations,
-                    &real::Tier {
-                        world,
-                        vms,
-                        keep,
-                        runner,
-                    },
-                ),
-                Err(refusal) => {
-                    eprintln!("{refusal}");
-                    ExitCode::FAILURE
-                }
+/// The tier a matrix is for. There is one: the machine under the desk
+/// runs every scenario in one place and has nothing to spread.
+#[derive(Clone, Copy, ValueEnum)]
+enum Tiered {
+    Runner,
+}
+
+impl Asked {
+    /// The refusals a run is read for, and then the run.
+    ///
+    /// They are all here rather than spread through what follows,
+    /// because every one of them is about the command line and none
+    /// of them is about a scenario: a person who asked for something
+    /// that cannot be done hears it before anything is discovered,
+    /// built or booted.
+    fn walk(self) -> ExitCode {
+        if self.filter.is_some() && self.citations.is_some() {
+            refuse_filtered_citations();
+            return ExitCode::FAILURE;
+        }
+        if self.generated && self.citations.is_some() {
+            refuse_generated_citations();
+            return ExitCode::FAILURE;
+        }
+        if self.seed.is_some() && !self.generated {
+            refuse_a_seed_without_a_batch();
+            return ExitCode::FAILURE;
+        }
+        if self.runner && self.world == World::Stub {
+            refuse_a_runner_in_the_stub_world();
+            return ExitCode::FAILURE;
+        }
+        if !self.runner && (self.label.is_some() || self.deadline.is_some()) {
+            refuse_a_batch_outside_the_batch_tier();
+            return ExitCode::FAILURE;
+        }
+        let from = if self.generated {
+            batch(self.seed.as_deref())
+        } else {
+            Ok(Path::new(REPO).join("drills/scenarios"))
+        };
+        let taken = from
+            .and_then(|from| discover(&from, self.filter.as_deref()))
+            .and_then(|scenarios| {
+                self.label.as_deref().map_or_else(
+                    || Ok(scenarios.clone()),
+                    |label| slotted(&scenarios, label, self.slot, self.slots),
+                )
+            });
+        match taken {
+            // A filtered run judges some of the scenarios, and a
+            // citation block from it would be a claim about all of
+            // them. A generated run prints none either: what a batch
+            // reads is a bug hunt, never evidence.
+            Ok(scenarios) => run(
+                &scenarios,
+                !self.generated && self.filter.is_none(),
+                self.citations,
+                self.deadline.map(Duration::from_mins),
+                &real::Tier {
+                    world: self.world,
+                    vms: self.vms,
+                    keep: self.keep,
+                    runner: self.runner,
+                },
+            ),
+            Err(refusal) => {
+                eprintln!("{refusal}");
+                ExitCode::FAILURE
             }
         }
+    }
+}
+
+fn main() -> ExitCode {
+    match Cli::parse().verb {
+        Verb::Run(asked) => asked.walk(),
+        Verb::Matrix {
+            tier: Tiered::Runner,
+            generated,
+            seed,
+        } => matrix(generated, seed.as_deref()),
         Verb::Replay { file, world, keep } => run(
             &[file],
             false,
+            None,
             None,
             &real::Tier {
                 world,
@@ -293,6 +351,81 @@ fn unbatched(detail: &str) -> String {
          run drills generate --seed <word>, then run the batch\n  \
          nothing was touched"
     )
+}
+
+/// Print the jobs a set of scenarios becomes.
+///
+/// It reads the files and writes JSON, and it runs nothing. The
+/// workflow expands what it prints, so which case goes where is
+/// decided here and never in YAML.
+fn matrix(generated: bool, seed: Option<&str>) -> ExitCode {
+    let from = if generated {
+        batch(seed)
+    } else {
+        Ok(Path::new(REPO).join("drills/scenarios"))
+    };
+    let jobs = from
+        .and_then(|from| discover(&from, None))
+        .and_then(|scenarios| needing(&scenarios))
+        .and_then(|held| {
+            serde_json::to_string(&matrix::jobs(&held))
+                .map_err(|error| format!("the jobs did not render: {error}"))
+        });
+    match jobs {
+        Ok(rendered) => {
+            println!("{rendered}");
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Every scenario and what it needs of its machine, in id order.
+fn needing(scenarios: &[PathBuf]) -> Result<Vec<(String, Vec<matrix::Need>)>, String> {
+    scenarios
+        .iter()
+        .map(|path| {
+            scenario::load(path)
+                .map(|scenario| (scenario.id, scenario.needs))
+                .map_err(|detail| {
+                    format!(
+                        "\u{2717} reading what the scenarios need\n  \
+                         {detail}\n  \
+                         fix that scenario, then ask for the jobs again\n  \
+                         nothing was touched"
+                    )
+                })
+        })
+        .collect()
+}
+
+/// The files one job's slot runs, out of the ones discovered.
+///
+/// The matrix put them there and this reads the same answer, so a job
+/// runs the cases the matrix said it would even though the workflow
+/// passes it a label and a number rather than a list of names.
+fn slotted(
+    scenarios: &[PathBuf],
+    label: &str,
+    slot: usize,
+    slots: usize,
+) -> Result<Vec<PathBuf>, String> {
+    let taken = matrix::slotted(&needing(scenarios)?, label, slot, slots);
+    Ok(scenarios
+        .iter()
+        .filter(|path| taken.contains(&named(path)))
+        .cloned()
+        .collect())
+}
+
+/// A scenario's id, which is the stem of its file.
+fn named(path: &Path) -> String {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Write a batch and say where it went. Nothing is run: a generated
@@ -411,7 +544,13 @@ fn harvest(into: Option<&Path>, check: bool) -> ExitCode {
     }
 }
 
-fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>, tier: &Tier) -> ExitCode {
+fn run(
+    scenarios: &[PathBuf],
+    whole: bool,
+    citations: Option<Citations>,
+    deadline: Option<Duration>,
+    tier: &Tier,
+) -> ExitCode {
     let (niwa, contracts) = match equipment() {
         Ok(held) => held,
         Err(refusal) => {
@@ -434,20 +573,38 @@ fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>, tier: &
     // its own scenario instead of the run.
     let mut failed = 0usize;
     let started = Instant::now();
-    let verdicts = std::thread::scope(|scope| {
-        // Every scenario starts before any of them is waited on.
-        let mut workers = Vec::new();
-        for path in scenarios {
-            workers.push(scope.spawn(|| {
-                let started = Instant::now();
-                (one(path, &niwa, &contracts, &tier), started.elapsed())
-            }));
-        }
-        workers
-            .into_iter()
-            .map(std::thread::ScopedJoinHandle::join)
+    let judged = |path: &Path| {
+        let started = Instant::now();
+        (one(path, &niwa, &contracts, &tier), started.elapsed())
+    };
+    let verdicts = if tier.sequential() {
+        // The cases of a slot share one machine, so they run one
+        // after another, and the clock is read between them: a case
+        // started past the deadline would run its whole length past
+        // it. Each still owns a thread, so a panicking assertion
+        // takes down its own case.
+        scenarios
+            .iter()
+            .map(|path| {
+                if deadline.is_some_and(|deadline| started.elapsed() > deadline) {
+                    return Ok((Answered::Unstarted { id: named(path) }, Duration::ZERO));
+                }
+                std::thread::scope(|scope| scope.spawn(|| judged(path)).join())
+            })
             .collect::<Vec<_>>()
-    });
+    } else {
+        std::thread::scope(|scope| {
+            // Every scenario starts before any of them is waited on.
+            let mut workers = Vec::new();
+            for path in scenarios {
+                workers.push(scope.spawn(|| judged(path)));
+            }
+            workers
+                .into_iter()
+                .map(std::thread::ScopedJoinHandle::join)
+                .collect::<Vec<_>>()
+        })
+    };
     let wall = started.elapsed();
     // Which scenarios answered for each row, for the citation block.
     let mut cited: std::collections::BTreeMap<&str, (&str, Vec<String>)> =
@@ -548,6 +705,8 @@ struct Counted {
     failed: usize,
     /// Scenarios that belong to the other world.
     skipped: usize,
+    /// Cases the deadline stopped before they started.
+    unstarted: usize,
     /// Scenarios a second machine passed.
     retried: usize,
     /// Scenarios a second machine failed too. They cost a guest and
@@ -567,6 +726,13 @@ impl Counted {
         let mut also = String::new();
         if self.skipped > 0 {
             let _ = write!(also, " · {} skipped", self.skipped);
+        }
+        if self.unstarted > 0 {
+            let _ = write!(
+                also,
+                " · {} not started before the deadline",
+                self.unstarted
+            );
         }
         if self.retried > 0 {
             let _ = write!(also, " · {} passed on a second machine", self.retried);
@@ -597,6 +763,13 @@ fn told<'a>(
         Ok((Answered::Skipped { id, why }, _)) => {
             counted.skipped += 1;
             say(aside, &format!("⊘ {id} · {why}"));
+        }
+        Ok((Answered::Unstarted { id }, _)) => {
+            counted.unstarted += 1;
+            say(
+                aside,
+                &format!("⊘ {id} · the deadline passed before this case started"),
+            );
         }
         // The laws that judged the machine are named on the green
         // line: a scenario nothing judged would read the same as one
@@ -691,6 +864,12 @@ enum Answered {
     Skipped {
         id: String,
         why: String,
+    },
+    /// The run's deadline passed before this case started. It is not
+    /// a skip and it is not a red: nothing was proved and nothing was
+    /// disproved, and the run says how many it left.
+    Unstarted {
+        id: String,
     },
     Red {
         report: String,
@@ -863,6 +1042,18 @@ fn refuse_a_runner_in_the_stub_world() {
         "  --runner runs the real world on the machine this job holds, and this run is the stub world"
     );
     eprintln!("  run drills run --world real --runner, or drop --runner");
+    eprintln!("  nothing was touched");
+}
+
+/// A label and a deadline are what a job's own batch is told, and a
+/// run that is not one has neither a runner to name nor a clock to
+/// stop starting cases at.
+fn refuse_a_batch_outside_the_batch_tier() {
+    eprintln!("\u{2717} running the scenarios");
+    eprintln!(
+        "  --label and --deadline are what one job's batch is told, and this run is not on a runner"
+    );
+    eprintln!("  run drills run --world real --runner, or drop them");
     eprintln!("  nothing was touched");
 }
 

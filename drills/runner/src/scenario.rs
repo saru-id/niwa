@@ -23,6 +23,10 @@ pub struct Scenario {
     pub world: Vec<Binding>,
     /// The claims matrix rows this scenario answers for by itself.
     pub cites: Vec<String>,
+    /// What this scenario needs of the machine it runs on. A scenario
+    /// that names nothing needs what every scenario has always needed:
+    /// a machine nothing else has touched.
+    pub needs: Vec<crate::matrix::Need>,
     /// The environment variables this scenario's machine sets on top
     /// of the ones every machine sets, in name order.
     pub knobs: Vec<(String, String)>,
@@ -522,7 +526,8 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     only(
         header,
         &[
-            "name", "cites", "base", "only", "knobs", "retires", "residue", "world", "steps",
+            "name", "cites", "base", "only", "needs", "knobs", "retires", "residue", "world",
+            "steps",
         ],
         "the scenario",
         id,
@@ -546,6 +551,7 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     let only = only_of(header, id)?;
 
     let cites = cites(header, id)?;
+    let needs = needs_of(header, id)?;
     let retires = retires_of(header, id)?;
     let residue = residue_of(header, id)?;
 
@@ -563,6 +569,7 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
         only,
         world: world_of(header, steps.len(), id)?,
         cites,
+        needs,
         knobs: knobs_of(header, id)?,
         retires,
         residue,
@@ -800,6 +807,35 @@ fn words(
         held.push(word);
     }
     Ok(held)
+}
+
+/// `needs = { "dirty-ok", "macos-15" }`: what this scenario asks of
+/// the machine it runs on.
+///
+/// The words are closed and a word nothing knows is refused. Absence
+/// is not a default that might change: a scenario that names nothing
+/// runs where every scenario has always run, and putting one on a
+/// machine somebody else has lived on is a thing that is said out
+/// loud.
+fn needs_of(header: &Table, id: &str) -> Result<Vec<crate::matrix::Need>, String> {
+    let Some(listed) = header
+        .get::<Option<Table>>("needs")
+        .map_err(|error| broke(id, &format!("needs: {error}")))?
+    else {
+        return Ok(Vec::new());
+    };
+    let spelled = words(&listed, "needs", id, |word| {
+        crate::matrix::Need::read(word).is_none().then(|| {
+            format!(
+                "needs \"{word}\", and a scenario needs one of {}",
+                crate::matrix::Need::WORDS.join(", ")
+            )
+        })
+    })?;
+    Ok(spelled
+        .iter()
+        .filter_map(|word| crate::matrix::Need::read(word))
+        .collect())
 }
 
 fn cites(header: &Table, id: &str) -> Result<Vec<String>, String> {
@@ -1236,6 +1272,30 @@ mod tests {
 
     fn refusal(source: &str) -> String {
         evaluate(source, "walk").err().unwrap()
+    }
+
+    /// A scenario that says nothing about its machine needs what
+    /// every scenario has always needed. The words are closed, so one
+    /// nothing knows is a refusal and never a scenario sent somewhere
+    /// nobody chose.
+    #[test]
+    fn what_a_scenario_needs_is_a_closed_list_and_absence_is_todays_machine() {
+        let with = |needs: &str| {
+            header(&format!(
+                "\tneeds = {needs},\n\tsteps = {{ run \"niwa plan\" }},"
+            ))
+        };
+        let held = evaluate(&with("{ \"dirty-ok\", \"macos-15\" }"), "walk").unwrap();
+        assert_eq!(
+            crate::matrix::labels(&held.needs),
+            ["macos-15"],
+            "a lived-in scenario goes to the runner it named"
+        );
+        let bare = evaluate(&header("\tsteps = { run \"niwa plan\" },"), "walk").unwrap();
+        assert!(bare.needs.is_empty());
+        let refused = refusal(&with("{ \"macos-14\" }"));
+        assert!(refused.contains("needs \"macos-14\""), "{refused}");
+        assert!(refused.contains("multi-machine"), "{refused}");
     }
 
     #[test]

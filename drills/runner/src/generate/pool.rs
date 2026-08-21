@@ -9,6 +9,10 @@
 
 /// One declaration a case may draw, and everything the emitter needs
 /// to write it down.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each one is a separate question about what this declaration does"
+)]
 pub struct Declaration {
     /// The word a case's shape line and file name use for it.
     pub shape: &'static str,
@@ -50,6 +54,15 @@ pub struct Declaration {
     /// different from one run to the next. A case that declares one
     /// is never killed.
     pub racy: bool,
+    /// Does making this true move anything outside the machine's own
+    /// home?
+    ///
+    /// A hosted runner's Homebrew prefix is the job's, shared by every
+    /// case in the slot and lived in before any of them started. A
+    /// case that only ever writes inside its own home can be proved
+    /// there; one that installs a formula cannot, because what it
+    /// finds already installed is not what it declared.
+    pub home_only: bool,
     /// One command that breaks this declaration on a machine where it
     /// had converged, or nothing when the kinds this world answers for
     /// give no honest way to.
@@ -79,6 +92,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: false,
         reads: 0,
         racy: false,
+        home_only: true,
         drift: Some("printf 'drifted by hand\\n' >$HOME/.drill-file"),
     },
     Declaration {
@@ -92,6 +106,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: false,
         reads: 0,
         racy: false,
+        home_only: true,
         drift: Some("rm -f $HOME/.drill-rendered"),
     },
     // A link points into the config repo, so the machine has the
@@ -104,6 +119,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: false,
         reads: 0,
         racy: false,
+        home_only: true,
         drift: Some("rm -f $HOME/.drill-link"),
     },
     Declaration {
@@ -114,6 +130,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: false,
         reads: 0,
         racy: false,
+        home_only: true,
         drift: Some("rm -f $HOME/Library/Preferences/dev.drill.settings.plist"),
     },
     Declaration {
@@ -124,6 +141,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: true,
         reads: 0,
         racy: false,
+        home_only: false,
         drift: Some("brew uninstall hello"),
     },
     Declaration {
@@ -134,6 +152,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: true,
         reads: 0,
         racy: false,
+        home_only: false,
         drift: Some("brew uninstall tree"),
     },
     Declaration {
@@ -144,6 +163,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: true,
         reads: 0,
         racy: false,
+        home_only: false,
         drift: Some("rm -rf \"$HOMEBREW_PREFIX/Caskroom/font-jetbrains-mono\""),
     },
     // Declaring the service declares the formula behind it, so the
@@ -156,6 +176,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: true,
         reads: 0,
         racy: false,
+        home_only: false,
         drift: Some("rm -f $HOME/Library/LaunchAgents/homebrew.mxcl.redis.plist"),
     },
     Declaration {
@@ -166,6 +187,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: true,
         reads: 1,
         racy: false,
+        home_only: true,
         drift: Some("rm -rf $HOME/.npm-global/lib/node_modules/json"),
     },
     Declaration {
@@ -176,6 +198,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: true,
         reads: 0,
         racy: false,
+        home_only: true,
         drift: Some("rm -rf $HOME/.local/share/mise/installs/jq"),
     },
     Declaration {
@@ -190,6 +213,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: true,
         reads: 0,
         racy: false,
+        home_only: true,
         drift: Some("rm -f $HOME/Library/LaunchAgents/dev.drill.agent.plist"),
     },
     // A machine that lives with a release binary has the directory
@@ -205,6 +229,7 @@ pub const POOL: [Declaration; 12] = [
         tooled: true,
         reads: 0,
         racy: true,
+        home_only: true,
         drift: Some("rm -f $HOME/.local/bin/fd"),
     },
 ];
