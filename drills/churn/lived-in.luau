@@ -96,6 +96,7 @@ return churn {
 	moves { path = "~/Library/Metadata/CoreSpotlight/", why = "the Spotlight index the guest builds after its first boot" },
 	moves { path = "~/Library/Finance/", why = "the Apple Pay ledger financed keeps, SQLite in write-ahead mode" },
 	moves { path = "~/Library/Passes/", why = "the Wallet pass store and the activities scheduled against it" },
+	moves { path = "~/Library/PrivateCloudCompute/", why = "the private cloud compute daemon makes its own store the first time it wakes" },
 	moves { path = "~/Library/Safari/", why = "the password breach store Safari refreshes" },
 	moves { path = "~/Library/Shortcuts/", why = "the Shortcuts toolkit refreshes its catalogue of actions" },
 	moves { path = "~/Library/StatusKit/", why = "the status daemon keeps its own database" },
