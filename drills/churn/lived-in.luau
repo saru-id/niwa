@@ -15,14 +15,12 @@
 -- read a hundred and eighty-five paths, all of them macOS's own, and
 -- the window after it read none.
 --
--- Nine paths were read later, and they are seven entries here. Six of
--- them came from a window taken while the launchd scenarios were
--- being written. The other three, the Focus daemon's, the knowledge
--- agent's and Find My's, moved under a scenario's own step, which is
--- the other way a path arrives here: macOS wakes its background
--- activities on their own timers, so a window sees some of them and
--- not others, and a daemon that writes a minute after login can miss
--- every window and still meet a run. All seven are in the
+-- Eleven entries were added later. Six paths came from a window taken
+-- while the launchd scenarios were being written; the rest moved
+-- under a scenario's own steps, which is the other way a path arrives
+-- here. macOS wakes its background activities on their own timers, a
+-- window sees some of them and not others, and a working guest wakes
+-- more of them than an idle one ever does. All eleven are in the
 -- factory-new list too, and the reason is at the top of that file.
 --
 -- The rest of what drills/churn/factory-new.luau says applies here
@@ -53,6 +51,7 @@ return churn {
 	-- entry would hide them from every law.
 	moves { path = "~/Library/Caches/CloudKit/", why = "cloudd keeps its own record of the containers it syncs" },
 	moves { path = "~/Library/Caches/com.apple.CloudTelemetry/", why = "the telemetry service keeps what it has sent" },
+	moves { path = "~/Library/Caches/com.apple.AppleMediaServices/", why = "the App Store daemon keeps its metrics store, SQLite in write-ahead mode" },
 	moves { path = "~/Library/Caches/com.apple.dataaccess.dataaccessd/", why = "the account data daemon keeps a URL cache" },
 	moves { path = "~/Library/Caches/com.apple.feedbacklogger/", why = "the feedback logger keeps the logging configuration it fetched, and Siri's telemetry store beside it" },
 	moves { path = "~/Library/Caches/com.apple.helpd/", why = "helpd reindexes the installed help books after a login" },
@@ -69,6 +68,7 @@ return churn {
 	-- it. A rotated log is named for the minute it was opened, so
 	-- each of these adds a file rather than rewriting one.
 	moves { path = "~/Library/Logs/com.apple.CloudTelemetry/", why = "the telemetry service opens a log named for the minute it started" },
+	moves { path = "~/Library/Logs/DiagnosticReports/", why = "the operating system files its own diagnostic reports there, and tightens the directory when it does" },
 	moves { path = "~/Library/Logs/PrivacyPreservingMeasurement/", why = "the private measurement daemon writes its own log" },
 
 	-- The databases the system's own agents keep. Every one of these
@@ -82,6 +82,7 @@ return churn {
 	moves { path = "~/Library/Application Support/com.apple.TCC/", why = "the privacy database records what each app was asked for" },
 	moves { path = "~/Library/Application Support/com.apple.spotlight/", why = "Spotlight's list of the applications it indexes" },
 	moves { path = "~/Library/Application Support/locationaccessstored/", why = "the location access daemon builds its store of which app asked for a location" },
+	moves { path = "~/Library/Application Support/networkserviceproxy/", why = "the network service proxy keeps a Core Data store, SQLite in write-ahead mode" },
 	moves { path = "~/Library/Assistant/", why = "the Siri vocabulary donor writes its log per wake" },
 	moves { path = "~/Library/Biome/", why = "biomesyncd streams the system's own events to disk" },
 	moves { path = "~/Library/com.apple.icloud.searchpartyd/", why = "the Find My agent keeps its cloud storage record, SQLite in write-ahead mode" },

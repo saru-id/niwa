@@ -17,14 +17,22 @@
 -- unseeded one read five hundred and fifty-nine paths, the next read
 -- six, and the third read none.
 --
--- Seven entries were added afterwards, all of them daemons that woke
--- during a scenario rather than during a window: the Tips cache, the
--- location access store and its domain, Find My's cloud record, the
--- Focus daemon's heartbeat, the knowledge agent's domain and the
--- notification daemon's. Six of them were read on the lived-in image,
--- which is this image with software added, so the operating system
--- underneath is the same one and the daemons are the same daemons.
--- The seventh, the knowledge agent's, was read here.
+-- Eleven entries were added afterwards, and how they arrived is worth
+-- knowing. A window watches an idle guest, and an idle guest wakes
+-- fewer daemons than a working one: every one of these was read under
+-- a scenario that was installing, converging or asking launchd for
+-- something, never in a window. They are the Tips cache, the location
+-- access store and its domain, Find My's cloud record, the Focus
+-- daemon's heartbeat, the knowledge agent's domain, the notification
+-- daemon's, the private compute store, the App Store's metrics, the
+-- system's own diagnostic reports and the network service proxy's
+-- store. Most were read on the lived-in image, which is this image
+-- with software added, so the operating system underneath is the same
+-- one and the daemons are the same daemons.
+--
+-- The list is closing rather than closed. A window that reads nothing
+-- new says the idle machine is accounted for; the busy machine is
+-- accounted for one full run of the catalog at a time.
 --
 -- This is not the carve list. `drills/runner/src/laws/carve.rs` names
 -- what niwa is allowed to leave behind and cites a claims matrix row
@@ -66,6 +74,7 @@ return churn {
 	-- entry would hide them from every law.
 	moves { path = "~/Library/Caches/CloudKit/", why = "cloudd keeps its own record of the containers it syncs" },
 	moves { path = "~/Library/Caches/com.apple.CloudTelemetry/", why = "the telemetry service keeps what it has sent" },
+	moves { path = "~/Library/Caches/com.apple.AppleMediaServices/", why = "the App Store daemon keeps its metrics store, SQLite in write-ahead mode" },
 	moves { path = "~/Library/Caches/com.apple.dataaccess.dataaccessd/", why = "the account data daemon keeps a URL cache" },
 	moves { path = "~/Library/Caches/com.apple.feedbacklogger/", why = "the feedback logger keeps the logging configuration it fetched, and Siri's telemetry store beside it" },
 	moves { path = "~/Library/Caches/com.apple.helpd/", why = "helpd reindexes the installed help books after a login" },
@@ -82,6 +91,7 @@ return churn {
 	-- it. A rotated log is named for the minute it was opened, so
 	-- each of these adds a file rather than rewriting one.
 	moves { path = "~/Library/Logs/com.apple.CloudTelemetry/", why = "the telemetry service opens a log named for the minute it started" },
+	moves { path = "~/Library/Logs/DiagnosticReports/", why = "the operating system files its own diagnostic reports there, and tightens the directory when it does" },
 	moves { path = "~/Library/Logs/PrivacyPreservingMeasurement/", why = "the private measurement daemon writes its own log" },
 
 	-- The databases the system's own agents keep. Every one of these
@@ -95,6 +105,7 @@ return churn {
 	moves { path = "~/Library/Application Support/com.apple.TCC/", why = "the privacy database records what each app was asked for" },
 	moves { path = "~/Library/Application Support/com.apple.spotlight/", why = "Spotlight's list of the applications it indexes" },
 	moves { path = "~/Library/Application Support/locationaccessstored/", why = "the location access daemon builds its store of which app asked for a location" },
+	moves { path = "~/Library/Application Support/networkserviceproxy/", why = "the network service proxy keeps a Core Data store, SQLite in write-ahead mode" },
 	moves { path = "~/Library/Assistant/", why = "the Siri vocabulary donor writes its log per wake" },
 	moves { path = "~/Library/Biome/", why = "biomesyncd streams the system's own events to disk" },
 	moves { path = "~/Library/com.apple.icloud.searchpartyd/", why = "the Find My agent keeps its cloud storage record, SQLite in write-ahead mode" },
