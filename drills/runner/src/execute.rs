@@ -84,7 +84,7 @@ pub fn scenario(
     niwa: &Path,
     contracts: &Contracts,
     world: World,
-    guest: Option<crate::machine::Guest>,
+    standing: crate::machine::Standing,
 ) -> Verdict {
     let unbuilt = |happened: String| {
         Failure {
@@ -123,7 +123,7 @@ pub fn scenario(
         niwa,
         &scenario.knobs,
         world,
-        guest,
+        standing,
     ) {
         Ok(machine) => machine,
         Err(happened) => return Verdict::red(unbuilt(happened)),
@@ -1423,7 +1423,7 @@ mod tests {
             &repo.join("target/debug/niwa"),
             &[],
             World::Stub,
-            None,
+            crate::machine::Standing::Own,
         )
         .unwrap()
     }

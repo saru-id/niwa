@@ -24,6 +24,7 @@ mod execute;
 mod exempt;
 mod generate;
 mod harvest;
+mod hosted;
 mod images;
 mod inventory;
 mod laws;
@@ -74,6 +75,10 @@ enum Verb {
         /// Which batch to run; without one, the batch generated last
         #[arg(long)]
         seed: Option<String>,
+        /// Run the cases on the machine this job holds, rather than on
+        /// a clone of a pinned image
+        #[arg(long)]
+        runner: bool,
     },
     /// Run one scenario file by path
     Replay {
@@ -159,6 +164,7 @@ fn main() -> ExitCode {
             citations,
             generated,
             seed,
+            runner,
         } => {
             if filter.is_some() && citations.is_some() {
                 refuse_filtered_citations();
@@ -170,6 +176,10 @@ fn main() -> ExitCode {
             }
             if seed.is_some() && !generated {
                 refuse_a_seed_without_a_batch();
+                return ExitCode::FAILURE;
+            }
+            if runner && world == World::Stub {
+                refuse_a_runner_in_the_stub_world();
                 return ExitCode::FAILURE;
             }
             let from = if generated {
@@ -186,7 +196,12 @@ fn main() -> ExitCode {
                     &scenarios,
                     !generated && filter.is_none(),
                     citations,
-                    &real::Tier { world, vms, keep },
+                    &real::Tier {
+                        world,
+                        vms,
+                        keep,
+                        runner,
+                    },
                 ),
                 Err(refusal) => {
                     eprintln!("{refusal}");
@@ -202,6 +217,10 @@ fn main() -> ExitCode {
                 world,
                 vms: vm::drive::PERMITS,
                 keep,
+                // A replay is one scenario a person is reading, and
+                // the machine it runs on is named the same way every
+                // other run names it.
+                runner: false,
             },
         ),
         Verb::Generate { seed, count, into } => generate(&seed, count, into.as_deref()),
@@ -438,7 +457,15 @@ fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>, tier: &
     let mut green: Vec<Green> = Vec::new();
     let mut counted = Counted::default();
     for (path, verdict) in scenarios.iter().zip(verdicts) {
-        told(aside, path, verdict, &mut counted, &mut cited, &mut green);
+        told(
+            aside,
+            path,
+            verdict,
+            &tier,
+            &mut counted,
+            &mut cited,
+            &mut green,
+        );
     }
     say(aside, &counted.line(scenarios.len(), wall));
     failed += counted.failed;
@@ -561,6 +588,7 @@ fn told<'a>(
     aside: bool,
     path: &Path,
     verdict: std::thread::Result<(Answered, Duration)>,
+    tier: &real::Run,
     counted: &mut Counted,
     cited: &mut std::collections::BTreeMap<&'a str, (&'a str, Vec<String>)>,
     green: &mut Vec<Green>,
@@ -584,12 +612,12 @@ fn told<'a>(
                     named.join(" ")
                 ),
             );
-            // A pass on a second machine is a pass, and it is not the
+            // A pass on a second attempt is a pass, and it is not the
             // same pass. A person reading the line has to see that the
-            // first machine said something else.
-            if answered.retried {
+            // first attempt said something else.
+            if let Some(line) = tier.again(answered.retried) {
                 counted.retried += 1;
-                say(aside, "  ⚠ passed on the second machine");
+                say(aside, line);
             }
             for (law, rows) in &answered.judged {
                 for row in *rows {
@@ -605,9 +633,9 @@ fn told<'a>(
         Ok((Answered::Red { report, again }, _)) => {
             say(aside, &report);
             counted.failed += 1;
-            if again == real::Again::Failed {
+            if let Some(line) = tier.again(again) {
                 counted.spent += 1;
-                say(aside, "  ⚠ the second machine failed too");
+                say(aside, line);
             }
         }
         Err(_) => {
@@ -679,8 +707,9 @@ struct Green {
     retires: Vec<String>,
     residue: Vec<scenario::Residue>,
     judged: Vec<Cited>,
-    /// Whether the first machine said something else.
-    retried: bool,
+    /// Whether a second attempt is what judged it, and what that
+    /// attempt cost.
+    retried: real::Again,
 }
 
 /// One scenario, from file to verdict.
@@ -709,7 +738,7 @@ fn one(path: &Path, niwa: &Path, contracts: &Contracts, tier: &real::Run) -> Ans
             retires: scenario.retires,
             residue: scenario.residue,
             judged,
-            retried: again == real::Again::Passed,
+            retried: again,
         }),
         execute::Verdict::Red(red) => Answered::Red {
             report: red.rendered,
@@ -822,6 +851,18 @@ fn refuse_generated_citations() {
     eprintln!("✗ rendering the citations");
     eprintln!("  a generated case cites nothing, so a batch has no citations to render");
     eprintln!("  run drills run --citations json over the written scenarios");
+    eprintln!("  nothing was touched");
+}
+
+/// The batch tier runs the real world on the machine the job holds.
+/// A stub scenario builds a directory and throws it away, and it needs
+/// nothing marked to do that.
+fn refuse_a_runner_in_the_stub_world() {
+    eprintln!("\u{2717} running the scenarios");
+    eprintln!(
+        "  --runner runs the real world on the machine this job holds, and this run is the stub world"
+    );
+    eprintln!("  run drills run --world real --runner, or drop --runner");
     eprintln!("  nothing was touched");
 }
 

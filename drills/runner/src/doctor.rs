@@ -818,6 +818,8 @@ fn harvested(repo: &Path, state: &str, unseeded: bool) -> Result<String, String>
             world: crate::machine::World::Real,
             vms: 1,
             keep: false,
+            // A harvest reads one pinned image on a guest of its own.
+            runner: false,
         },
         &niwa,
     )?;
@@ -889,7 +891,7 @@ fn read_the_window(
         niwa,
         &[],
         crate::machine::World::Real,
-        Some(guest),
+        crate::machine::Standing::Guest(guest),
     )?;
     let before = machine.mark()?;
     // A person logs in and out of a machine, and a shell that opened

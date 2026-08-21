@@ -26,6 +26,12 @@ pub struct Tier {
     pub vms: usize,
     /// Keep every failed machine, not only the first.
     pub keep: bool,
+    /// Run the cases on the machine this job holds rather than on
+    /// clones of a pinned image. It is asked for out loud: the facts
+    /// that mark a machine disposable are consulted here and nowhere
+    /// else, and a real-world run that named none still demands a
+    /// clone.
+    pub runner: bool,
 }
 
 /// Everything a real-world run shares.
@@ -53,6 +59,14 @@ pub struct Run {
     /// a property of this computer and every guest of this run was
     /// booted by it.
     tart: String,
+    /// The runner this batch stands on. A run with none clones a
+    /// machine per case; a run with one has the machine already, and
+    /// every case is a corner of it.
+    marked: Option<crate::hosted::Marked>,
+    /// What the runner image moves while nothing else is running. It
+    /// is read once at the top of the run: every case of a batch is
+    /// held to one list, because every case is on one machine.
+    churn: Option<crate::machine::Churn>,
     /// No two clones of one run share a number, and a scenario judged
     /// on a second machine has two clones alive at once.
     nonce: AtomicU64,
@@ -108,24 +122,41 @@ impl Run {
         let mut held = Self {
             world: tier.world,
             keep: tier.keep,
-            permits: Permits::new(tier.vms),
+            // Two cases at once on a runner would share one Homebrew
+            // prefix and one set of managed preferences, and each
+            // one's laws would read the other's work. A slot is a
+            // sequence, so the batch tier takes one place.
+            permits: Permits::new(if tier.runner { 1 } else { tier.vms }),
             kept: Mutex::new(false),
             images: None,
             payload: under.join("payload"),
             keys: under.join("keys"),
             release: None,
             tart: String::new(),
+            marked: None,
+            churn: None,
             nonce: AtomicU64::new(0),
         };
         if tier.world == World::Stub {
             return Ok(held);
         }
-        held.images = Some(Images::load(Path::new(crate::REPO))?);
-        held.release = Some(crate::release::Serving::open(&under, niwa)?);
-        held.tart = tart()?;
         // The ledger is this run's own. A line left by the run before
         // it would read as a scenario this one proved.
         let _ = std::fs::remove_file(under.join(RAN));
+        if tier.runner {
+            let marked =
+                crate::hosted::marked(&crate::hosted::environment(), &|path| path.is_dir())?;
+            held.churn = Some(crate::machine::Churn {
+                file: crate::churn::runner(&marked.image_os),
+                paths: crate::churn::hosted(Path::new(crate::REPO), &marked)?,
+            });
+            held.release = Some(crate::release::Serving::open(&under, niwa)?);
+            held.marked = Some(marked);
+            return Ok(held);
+        }
+        held.images = Some(Images::load(Path::new(crate::REPO))?);
+        held.release = Some(crate::release::Serving::open(&under, niwa)?);
+        held.tart = tart()?;
         // The payload is laid once and mounted read-only by every
         // guest, so two scenarios cannot be running different builds.
         std::fs::create_dir_all(&held.payload).map_err(|error| {
@@ -151,6 +182,22 @@ impl Run {
     /// Where a guest's key pair stands.
     pub fn keys(&self) -> &Path {
         &self.keys
+    }
+
+    /// What the run says out loud when a second attempt answered.
+    ///
+    /// The two tiers spend different things on one: a guest is a
+    /// second machine, and a runner is a fresh home on the one machine
+    /// the job holds. A line that said "machine" on a runner would be
+    /// naming something that never happened.
+    pub const fn again(&self, again: Again) -> Option<&'static str> {
+        match (self.marked.is_some(), again) {
+            (_, Again::None) => None,
+            (false, Again::Passed) => Some("  \u{26a0} passed on the second machine"),
+            (false, Again::Failed) => Some("  \u{26a0} the second machine failed too"),
+            (true, Again::Passed) => Some("  \u{26a0} passed in a fresh home on the same machine"),
+            (true, Again::Failed) => Some("  \u{26a0} a fresh home on the same machine failed too"),
+        }
     }
 
     /// Why this scenario is not this run's, if it is not.
@@ -189,7 +236,14 @@ impl Run {
     ) -> (Verdict, Again) {
         if self.world == World::Stub {
             return (
-                crate::execute::scenario(scenario, source, niwa, contracts, self.world, None),
+                crate::execute::scenario(
+                    scenario,
+                    source,
+                    niwa,
+                    contracts,
+                    self.world,
+                    crate::machine::Standing::Own,
+                ),
                 Again::None,
             );
         }
@@ -221,29 +275,50 @@ impl Run {
     /// ledger.
     ///
     /// A green real-world line on a screen scrolls away. What it was
-    /// proved on does not: the image, the tart that booted it, the
-    /// niwa that was installed, and what it cost in wall clock. It is
-    /// written best effort, because a ledger that could not be
-    /// written must never stand in for the run that earned it.
+    /// proved on does not: the machine, the niwa that was installed,
+    /// and what it cost in wall clock. It is written best effort,
+    /// because a ledger that could not be written must never stand in
+    /// for the run that earned it.
+    ///
+    /// The two tiers pin their machines differently and each line says
+    /// how its own was pinned. A clone is an image and the digest
+    /// under it; a runner has no image to pin, so what it records is
+    /// what the runner image says it is.
     fn ran(&self, scenario: &Scenario, took: Duration) {
         use std::io::Write as _;
-        let held = self
-            .images
-            .as_ref()
-            .and_then(|images| Some((images, images.state(&scenario.base)?)));
-        let image = held.map_or_else(|| scenario.base.clone(), |(_, image)| image.name());
-        // A derived image carries no digest of its own, and what pins
-        // the operating system inside it is the base it was built
-        // from. That is the digest a reader of this line wants.
-        let digest = held.and_then(|(images, image)| images.pinning(image));
-        let line = serde_json::json!({
-            "scenario": scenario.id,
-            "image": image,
-            "digest": digest,
-            "tart": self.tart,
-            "niwa": self.release.as_ref().map(crate::release::Serving::version),
-            "seconds": format!("{:.1}", took.as_secs_f64()),
-        });
+        let niwa = self.release.as_ref().map(crate::release::Serving::version);
+        let seconds = format!("{:.1}", took.as_secs_f64());
+        let line = self.marked.as_ref().map_or_else(
+            || {
+                let held = self
+                    .images
+                    .as_ref()
+                    .and_then(|images| Some((images, images.state(&scenario.base)?)));
+                let image = held.map_or_else(|| scenario.base.clone(), |(_, image)| image.name());
+                // A derived image carries no digest of its own, and what
+                // pins the operating system inside it is the base it was
+                // built from. That is the digest a reader of this line
+                // wants.
+                let digest = held.and_then(|(images, image)| images.pinning(image));
+                serde_json::json!({
+                    "scenario": scenario.id,
+                    "image": image,
+                    "digest": digest,
+                    "tart": self.tart,
+                    "niwa": niwa,
+                    "seconds": seconds,
+                })
+            },
+            |marked| {
+                serde_json::json!({
+                    "scenario": scenario.id,
+                    "image": marked.image_os,
+                    "version": marked.image_version,
+                    "niwa": niwa,
+                    "seconds": seconds,
+                })
+            },
+        );
         let at = Path::new(crate::REPO).join(UNDER).join(RAN);
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -264,6 +339,9 @@ impl Run {
         may_retry: bool,
     ) -> Verdict {
         let unbooted = |happened: String| Verdict::unbooted(&scenario.id, source, &happened);
+        if self.marked.is_some() {
+            return self.slotted(scenario, source, niwa, contracts);
+        }
         let Some(images) = &self.images else {
             return unbooted("the run read no images at all".to_string());
         };
@@ -323,8 +401,14 @@ impl Run {
             release,
         };
         let key = guest.key.clone();
-        let verdict =
-            crate::execute::scenario(scenario, source, niwa, contracts, self.world, Some(guest));
+        let verdict = crate::execute::scenario(
+            scenario,
+            source,
+            niwa,
+            contracts,
+            self.world,
+            crate::machine::Standing::Guest(guest),
+        );
         let green = matches!(verdict, Verdict::Green(_));
         let kept = self.keeps(
             green,
@@ -335,7 +419,7 @@ impl Run {
             match step {
                 Ending::Pull => {
                     let into = Path::new(crate::REPO).join(UNDER).join(&scenario.id);
-                    let places = artifacts(&home, &name);
+                    let places = artifacts(&home, &PathBuf::from(crate::machine::WORK).join(&name));
                     if let Err(happened) = crate::vm::drive::pull(&host, &key, &places, &into) {
                         eprintln!("  {happened}");
                     }
@@ -348,6 +432,72 @@ impl Run {
                     }
                 }
             }
+        }
+        verdict
+    }
+
+    /// One case in a slot, on the machine the job already holds.
+    ///
+    /// Nothing is cloned, booted or taken away: the job is the
+    /// machine. What a case gets of its own is a home and a corner,
+    /// and a case that failed leaves both where the job's own upload
+    /// finds them. The place is still taken, because the cases of a
+    /// slot run one after another.
+    fn slotted(
+        &self,
+        scenario: &Scenario,
+        source: &Path,
+        niwa: &Path,
+        contracts: &Contracts,
+    ) -> Verdict {
+        let unbuilt = |happened: String| Verdict::unbooted(&scenario.id, source, &happened);
+        let (Some(marked), Some(churn)) = (self.marked.as_ref(), self.churn.as_ref()) else {
+            return unbuilt("the run read no runner at all".to_string());
+        };
+        let _permit = self.permits.take();
+        // A case judged again gets a home no case has lived in, which
+        // is what the nonce is for: the second attempt is a fresh
+        // home on the same machine.
+        let case = format!(
+            "{}-{}",
+            scenario.id,
+            self.nonce.fetch_add(1, Ordering::Relaxed)
+        );
+        // The serving computer is this one, so a case reaches it at
+        // the loopback and the listener stands there and nowhere else.
+        let release = match self
+            .release
+            .as_ref()
+            .map(|serving| serving.reached(LOOPBACK))
+        {
+            None => None,
+            Some(Ok(release)) => Some(release),
+            Some(Err(happened)) => return unbuilt(happened),
+        };
+        let slot = crate::machine::Slot {
+            case,
+            temp: marked.temp.clone(),
+            under: marked.home.clone(),
+            by: marked.by.clone(),
+            churn: churn.clone(),
+            release,
+        };
+        let places = artifacts(&slot.home(), &slot.root());
+        let verdict = crate::execute::scenario(
+            scenario,
+            source,
+            niwa,
+            contracts,
+            self.world,
+            crate::machine::Standing::Slot(slot),
+        );
+        if matches!(verdict, Verdict::Red(_))
+            && let Err(happened) = copied(
+                &places,
+                &Path::new(crate::REPO).join(UNDER).join(&scenario.id),
+            )
+        {
+            eprintln!("  {happened}");
         }
         verdict
     }
@@ -377,16 +527,59 @@ impl Run {
 /// niwa's own state and journal, the config repository it was pointed
 /// at, and the runner's own corner, which holds the call ledger, the
 /// law diff and verdict and the scenario file itself.
-fn artifacts(home: &Path, vm: &str) -> Vec<String> {
+fn artifacts(home: &Path, root: &Path) -> Vec<String> {
     [
         home.join(".local/state/niwa"),
         home.join(".config/niwa"),
-        PathBuf::from(crate::machine::WORK).join(vm).join("drill"),
+        root.join("drill"),
     ]
     .iter()
     .map(|path| path.display().to_string())
     .collect()
 }
+
+/// Copy what a failure left on this machine into the tier's own
+/// directory, so the job that uploads the artifacts finds it in one
+/// place.
+///
+/// It is the batch tier's answer to `vm::drive::pull`: the same paths
+/// and the same full-path layout, with no connection in the middle. A
+/// path the scenario never made is not an error, and what it proves is
+/// that the verb never got that far.
+fn copied(places: &[String], into: &Path) -> Result<(), String> {
+    let uncopied = |detail: String| format!("the artifacts were not copied: {detail}");
+    let held: Vec<String> = places
+        .iter()
+        .filter(|place| Path::new(place).exists())
+        .map(|place| crate::machine::quoted(place))
+        .collect();
+    if held.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(into).map_err(|error| uncopied(error.to_string()))?;
+    let ended = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!(
+            "/usr/bin/tar cf - {} | /usr/bin/tar xf - -C {}",
+            held.join(" "),
+            crate::machine::quoted(&into.display().to_string())
+        ))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|error| uncopied(error.to_string()))?;
+    if ended.success() {
+        return Ok(());
+    }
+    Err(uncopied(format!("tar exited {ended}")))
+}
+
+/// The address a case on the runner reaches the serving computer at.
+/// The computer is the same one, and the listener stands on the
+/// loopback and nowhere else: a port on every interface would be a
+/// port on GitHub's network.
+const LOOPBACK: &str = "127.0.0.1";
 
 /// What the guest is asked for the address of the computer running
 /// the drills: the gateway of its own default route, which on tart's
@@ -458,6 +651,8 @@ mod tests {
             keys: PathBuf::new(),
             release: None,
             tart: String::new(),
+            marked: None,
+            churn: None,
             nonce: AtomicU64::new(0),
         }
     }
@@ -519,7 +714,10 @@ mod tests {
     /// and the runner's own corner, named where they stand on a guest.
     #[test]
     fn the_artifacts_are_named_where_they_stand_on_the_guest() {
-        let held = artifacts(Path::new("/Users/admin"), "drill-x-1");
+        let held = artifacts(
+            Path::new("/Users/admin"),
+            Path::new("/private/tmp/niwa-drill/drill-x-1"),
+        );
         assert_eq!(
             held,
             [

@@ -64,6 +64,58 @@ pub fn load(repo: &Path, images: &Images, image: &Image) -> Result<Vec<String>, 
     unpinned(images, image, &harvested).map_or(Ok(moves), Err)
 }
 
+/// The list a runner image is held to, by the name it lives under.
+///
+/// It is keyed by `ImageOS` and by nothing finer. The build of an
+/// image moves every few days and what the operating system writes on
+/// its own does not move with it, so a list keyed by the build would
+/// be a list nobody could keep harvested.
+pub fn runner(image_os: &str) -> String {
+    format!("runner-{image_os}")
+}
+
+/// The paths a hosted runner's image moves while nothing else is
+/// running.
+///
+/// The tier refuses an operating system nobody has harvested a list
+/// for, exactly as it refuses an image: with no list, everything the
+/// runner writes on its own reads as niwa's work and a law fails on
+/// the wrong machine's behavior.
+pub fn hosted(repo: &Path, marked: &crate::hosted::Marked) -> Result<Vec<String>, String> {
+    if marked.image_os.is_empty() {
+        return Err(luau::broke(
+            ID,
+            "the runner names no ImageOS, so there is no list to hold it to",
+        ));
+    }
+    let file = runner(&marked.image_os);
+    let path = repo.join(DIRECTORY).join(format!("{file}.luau"));
+    let source = std::fs::read_to_string(&path).map_err(|error| {
+        luau::broke(
+            ID,
+            &format!(
+                "{} could not be read: {error}; harvest one with drills doctor --churn {} --busy \
+                 on an idle runner",
+                path.display(),
+                marked.image_os
+            ),
+        )
+    })?;
+    let (harvested, moves) = read(&source)?;
+    if harvested.image != marked.image_os {
+        return Err(luau::broke(
+            ID,
+            &format!(
+                "{} was harvested on {} and this runner is {}",
+                path.display(),
+                harvested.image,
+                marked.image_os
+            ),
+        ));
+    }
+    Ok(moves)
+}
+
 /// The list a harvest starts from.
 ///
 /// An image with none yet has an empty one, because the harvest is
@@ -89,8 +141,13 @@ pub fn frozen(repo: &Path, image: &str) -> bool {
 
 /// What the harvest a list came from says it ran on.
 struct Harvested {
+    /// The image, as its own world names it: a registry reference for
+    /// a machine tart clones, an `ImageOS` for a hosted runner.
     image: String,
-    digest: String,
+    /// What pins the machine under that name: a digest, or a runner
+    /// image's version. A list names one of the two and never both,
+    /// because the two are different machines to go and read.
+    at: String,
 }
 
 /// Why this list is not this image's, if it is not.
@@ -100,7 +157,7 @@ struct Harvested {
 /// is a law being held to a machine nobody read.
 fn unpinned(images: &Images, image: &Image, harvested: &Harvested) -> Option<String> {
     let pinned = images.pinning(image)?;
-    if harvested.image == image.reference && harvested.digest == pinned {
+    if harvested.image == image.reference && harvested.at == pinned {
         return None;
     }
     Some(luau::broke(
@@ -109,7 +166,7 @@ fn unpinned(images: &Images, image: &Image, harvested: &Harvested) -> Option<Str
             "the list was harvested on {} {} and {} pins {} {pinned}; harvest it again with drills \
              doctor --churn {}",
             harvested.image,
-            harvested.digest,
+            harvested.at,
             crate::images::FILE,
             image.reference,
             image.state
@@ -167,10 +224,29 @@ fn read(source: &str) -> Result<(Harvested, Vec<String>), String> {
     let header: Table = listed
         .get("harvested")
         .map_err(|error| luau::broke(ID, &format!("harvested: {error}")))?;
-    luau::only(&header, &["image", "digest"], "the harvest", ID)?;
+    luau::only(&header, &["image", "digest", "version"], "the harvest", ID)?;
+    let named = |key: &str| {
+        header
+            .get::<Option<String>>(key)
+            .map_err(|error| luau::broke(ID, &format!("the harvest: {key}: {error}")))
+    };
+    let at = match (named("digest")?, named("version")?) {
+        (Some(digest), None) => digest,
+        (None, Some(version)) => version,
+        // A header naming both would let a list be read against
+        // whichever of the two the reader happened to look at, and one
+        // naming neither ties the list to no machine at all.
+        _ => {
+            return Err(luau::broke(
+                ID,
+                "the harvest names the image's digest or the runner image's version, and it names \
+                 one of the two",
+            ));
+        }
+    };
     let harvested = Harvested {
         image: luau::text(&header, "image", "the harvest", ID)?,
-        digest: luau::text(&header, "digest", "the harvest", ID)?,
+        at,
     };
     let mut held = Vec::new();
     for entry in listed.sequence_values::<Table>() {
@@ -221,7 +297,7 @@ mod tests {
             held,
             ["~/Library/Caches/com.apple.helpd/", "~/.zsh_sessions"]
         );
-        assert_eq!(harvested.digest, DIGEST);
+        assert_eq!(harvested.at, DIGEST);
     }
 
     /// A list is a reading of one image, so it says which one, and a
@@ -261,7 +337,7 @@ mod tests {
             image,
             &Harvested {
                 image: image.reference.clone(),
-                digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+                at: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
                     .to_string(),
             },
         )

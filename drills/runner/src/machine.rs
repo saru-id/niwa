@@ -92,6 +92,14 @@ pub enum Disposal {
         /// person's own `tart` finds it.
         reached: String,
     },
+    /// The job's own machine, which the facts `hosted.rs` reads mark
+    /// as GitHub's to throw away.
+    Marked {
+        /// What a report says in place of a command. A kept clone
+        /// stands and answers; this machine is gone by the time
+        /// anybody reads the report.
+        by: String,
+    },
     /// Nothing attests it.
     None,
 }
@@ -174,6 +182,110 @@ pub struct Guest {
     pub release: Option<crate::release::Release>,
 }
 
+/// One case's own corner of a job's machine, as the hosted adapter
+/// hands it over.
+///
+/// A slot is a sequence of cases on one machine. Nothing is cloned and
+/// nothing is booted: what a case gets of its own is a home and a
+/// corner, and the system under them is shared with every case in the
+/// slot. The laws mark before and after each case, so what an earlier
+/// case left in the system cancels out of the diff.
+pub struct Slot {
+    /// The case, which is what its home and its corner are named
+    /// after.
+    pub case: String,
+    /// `$RUNNER_TEMP`: the directory the job's own cleanup takes away.
+    pub temp: PathBuf,
+    /// The account the job runs as.
+    pub under: PathBuf,
+    /// What attests the machine can be thrown away.
+    pub by: String,
+    /// The paths this runner image moves while nothing else is
+    /// running, harvested and frozen against its `ImageOS`.
+    pub churn: Churn,
+    /// The release this run serves, at the address a case on this
+    /// machine reaches it at, which is the loopback.
+    pub release: Option<crate::release::Release>,
+}
+
+impl Slot {
+    /// The home this case lives in. It stands under the account the
+    /// job runs as, and not under the corner: a home somewhere no
+    /// person's home could be is a home no verb is measured in.
+    pub fn home(&self) -> PathBuf {
+        self.under.join(CASES).join(&self.case).join("home")
+    }
+
+    /// The runner's own corner for this case, under the directory the
+    /// job's own cleanup takes away.
+    pub fn root(&self) -> PathBuf {
+        self.temp.join(CORNER).join(&self.case)
+    }
+}
+
+/// Where the machine one scenario runs on stands.
+///
+/// The three are the three tiers: a directory on this computer, a
+/// clone at the far end of an ssh connection, and one case's corner of
+/// a machine GitHub throws away.
+pub enum Standing {
+    /// A temporary directory on this computer. Nothing attests it, so
+    /// the real world refuses it before anything is built.
+    Own,
+    Guest(Guest),
+    Slot(Slot),
+}
+
+impl Standing {
+    /// What this machine's operating system moves on its own. A
+    /// machine on this computer has an operating system above it and
+    /// none of its own.
+    fn churn(&self) -> Option<Churn> {
+        match self {
+            Self::Own => None,
+            Self::Guest(guest) => Some(guest.churn.clone()),
+            Self::Slot(slot) => Some(slot.churn.clone()),
+        }
+    }
+
+    /// Where this machine fetches the release the run serves.
+    fn release(&self) -> Option<crate::release::Release> {
+        match self {
+            Self::Own => None,
+            Self::Guest(guest) => guest.release.clone(),
+            Self::Slot(slot) => slot.release.clone(),
+        }
+    }
+
+    /// The read-only share the payload arrived through. Only a machine
+    /// at the far end has one: the other two are on the computer the
+    /// payload was built on.
+    fn share(&self) -> Option<PathBuf> {
+        match self {
+            Self::Guest(guest) => Some(guest.payload.clone()),
+            Self::Own | Self::Slot(_) => None,
+        }
+    }
+
+    /// What attests this machine can be thrown away.
+    fn disposal(&self) -> Disposal {
+        match self {
+            Self::Own => Disposal::None,
+            Self::Guest(guest) => Disposal::Cloned {
+                reached: format!(
+                    "tart run {}, then ssh -i {} {}",
+                    guest.vm,
+                    guest.key.display(),
+                    guest.host
+                ),
+            },
+            Self::Slot(slot) => Disposal::Marked {
+                by: slot.by.clone(),
+            },
+        }
+    }
+}
+
 /// What one image's operating system moves while nothing else is
 /// running, and where that reading is frozen.
 ///
@@ -217,9 +329,11 @@ impl Machine {
     /// A home, a bin holding the tools the contracts cover, and the
     /// directories niwa's environment variables point at.
     ///
-    /// A guest is a machine somebody else booted and will delete.
-    /// Without one this is a temporary directory on this computer,
-    /// which the real world refuses before it builds anything.
+    /// A guest is a machine somebody else booted and will delete, and
+    /// a slot is one case's corner of a machine GitHub throws away.
+    /// Standing on neither, this is a temporary directory on this
+    /// computer, which the real world refuses before it builds
+    /// anything.
     pub fn new(
         id: &str,
         contracts: &Contracts,
@@ -227,29 +341,20 @@ impl Machine {
         niwa: &Path,
         knobs: &[(String, String)],
         world: World,
-        guest: Option<Guest>,
+        standing: Standing,
     ) -> Result<Self, String> {
-        let churn = guest.as_ref().map(|guest| guest.churn.clone());
-        let release = guest.as_ref().and_then(|guest| guest.release.clone());
-        let share = guest.as_ref().map(|guest| guest.payload.clone());
-        let disposal = guest
-            .as_ref()
-            .map_or(Disposal::None, |guest| Disposal::Cloned {
-                reached: format!(
-                    "tart run {}, then ssh -i {} {}",
-                    guest.vm,
-                    guest.key.display(),
-                    guest.host
-                ),
-            });
+        let churn = standing.churn();
+        let release = standing.release();
+        let share = standing.share();
+        let disposal = standing.disposal();
         // Nothing attests a directory on this computer can be thrown
         // away. The refusal comes before anything is built.
         if let Some(refusal) = undisposable(world, &disposal) {
             return Err(refusal);
         }
         let unbuilt = |error: std::io::Error| format!("the machine was not built: {error}");
-        let (places, transport) = match guest {
-            None => {
+        let (places, transport) = match standing {
+            Standing::Own => {
                 let own = tempfile::Builder::new()
                     .prefix(&format!("drill-{id}-"))
                     .tempdir()
@@ -267,7 +372,26 @@ impl Machine {
                 };
                 (places, Transport::Local)
             }
-            Some(guest) => {
+            // A case's corner goes under the directory the job's own
+            // cleanup takes away, and its home goes under the account
+            // the job runs as: a home inside the corner would be a
+            // home no verb could reach the way a person's is.
+            Standing::Slot(slot) => {
+                let root = slot.root();
+                let home = slot.home();
+                let places = Places {
+                    own: None,
+                    bin: home.join(".local/bin"),
+                    brew: PathBuf::from(BREW),
+                    managed: PathBuf::from(MANAGED),
+                    tools: root.join("bin"),
+                    niwa: home.join(".local/bin/niwa"),
+                    home,
+                    root,
+                };
+                (places, Transport::Local)
+            }
+            Standing::Guest(guest) => {
                 // The runner's corner is outside the home on purpose:
                 // a law walks the home, and the ledger and the payload
                 // are the observer's rather than the machine's.
@@ -315,8 +439,13 @@ impl Machine {
         };
         match (&machine.transport, share) {
             (Transport::Local, _) => {
+                // The bin the binary stands in is the tools bin on a
+                // machine that is one directory, and the home's own on
+                // a slot, where a real install would put it. Making
+                // both is one line and never two lists that drift.
                 for directory in [
                     machine.home().to_path_buf(),
+                    machine.places.bin.clone(),
                     machine.places.tools.clone(),
                     machine.places.root.join("tmp"),
                     machine.places.managed.clone(),
@@ -324,7 +453,7 @@ impl Machine {
                     std::fs::create_dir_all(&directory).map_err(unbuilt)?;
                 }
                 contracts.plant(&machine.places.root)?;
-                stand_in(&machine.places.tools, niwa)?;
+                stand_in(&machine.places.bin, niwa)?;
             }
             (Transport::Ssh { work, .. }, Some(share)) => {
                 let script = planting(&machine.places, &shim(work), &share, contracts.linked());
@@ -520,7 +649,7 @@ impl Machine {
     /// which failure was the first.
     pub fn keep(self) -> String {
         match self.disposal {
-            Disposal::Cloned { reached } => reached,
+            Disposal::Cloned { reached } | Disposal::Marked { by: reached } => reached,
             Disposal::None => {
                 let root = self.places.root.clone();
                 if let Some(own) = self.places.own {
@@ -945,6 +1074,17 @@ pub const DIALED: [&str; 15] = [
 /// to itself.
 pub const WORK: &str = "/private/tmp/niwa-drill";
 
+/// The corner's own name, which is the leaf of `WORK`. A slot stands
+/// under `$RUNNER_TEMP` instead of under the guest's temporary
+/// directory, because that is the directory the job's own cleanup
+/// takes away.
+const CORNER: &str = "niwa-drill";
+
+/// Where a slot's homes stand under the account the job runs as. Each
+/// case gets one of its own, so a case never reads the home the case
+/// before it lived in.
+const CASES: &str = "drill";
+
 /// The package prefix a real Mac has.
 const BREW: &str = "/opt/homebrew";
 
@@ -1053,8 +1193,9 @@ pub fn quoted(word: &str) -> String {
 /// Why a real-world run stops before it starts.
 ///
 /// The rule is the machine, not the intent: a scenario may only run
-/// where it can throw the machine away afterwards, and in the real
-/// world that means a clone something made and will delete.
+/// where it can throw the machine away afterwards. Two things attest
+/// that, and both are somebody else's promise to delete the machine: a
+/// clone this run made, and a runner GitHub takes away with the job.
 fn undisposable(world: World, disposal: &Disposal) -> Option<String> {
     match (world, disposal) {
         (World::Real, Disposal::None) => Some(
@@ -1320,6 +1461,91 @@ mod tests {
         );
     }
 
+    /// One case's slot, as the batch tier hands one over.
+    fn slot(case: &str) -> Slot {
+        Slot {
+            case: case.to_string(),
+            temp: PathBuf::from("/Users/runner/work/_temp"),
+            under: PathBuf::from(crate::hosted::HOME),
+            by: "the hosted runner this job ran on".to_string(),
+            churn: Churn {
+                file: "runner-macos15".to_string(),
+                paths: Vec::new(),
+            },
+            release: None,
+        }
+    }
+
+    /// A case on a runner gets a home under the account the job runs
+    /// as and a corner under the directory the job's own cleanup takes
+    /// away. Two cases of one slot share neither.
+    #[test]
+    fn each_case_of_a_slot_gets_a_home_and_a_corner_of_its_own() {
+        let first = slot("four-answers-0");
+        let second = slot("four-answers-1");
+        assert_eq!(
+            first.home(),
+            Path::new("/Users/runner/drill/four-answers-0/home")
+        );
+        assert_eq!(
+            first.root(),
+            Path::new("/Users/runner/work/_temp/niwa-drill/four-answers-0")
+        );
+        assert_ne!(first.home(), second.home());
+        assert_ne!(first.root(), second.root());
+    }
+
+    /// A slot's machine is read exactly as a guest is: the same
+    /// places, at the same depths. A law that read a runner through
+    /// different roots would be judging a different machine.
+    #[test]
+    fn a_slot_is_walked_the_way_a_guest_is() {
+        let held = slot("four-answers-0");
+        let machine = Machine {
+            places: far_places(&held.root(), &held.home()),
+            transport: Transport::Local,
+            disposal: Disposal::Marked { by: held.by },
+            knobs: Vec::new(),
+            churn: None,
+            release: None,
+        };
+        let walked: Vec<(String, Option<usize>)> = machine
+            .roots()
+            .into_iter()
+            .map(|root| (root.shown, root.depth))
+            .collect();
+        assert_eq!(
+            walked,
+            [
+                ("~".to_string(), None),
+                ("[bin]".to_string(), None),
+                ("[brew]".to_string(), Some(BREW_DEPTH)),
+                ("[managed]".to_string(), Some(MANAGED_DEPTH)),
+                ("/etc/hosts".to_string(), None),
+                ("/etc/shells".to_string(), None),
+            ]
+        );
+        // A runner is measured as it runs, like every other real
+        // machine.
+        assert_eq!(machine.deadlines().run, REAL.run);
+    }
+
+    /// The runner goes when the job does, so a report says where the
+    /// artifacts are rather than a command that would reach nothing.
+    #[test]
+    fn a_marked_machine_is_kept_by_naming_what_answers_for_it() {
+        let held = slot("four-answers-0");
+        let machine = Machine {
+            places: far_places(&held.root(), &held.home()),
+            transport: Transport::Local,
+            disposal: Disposal::Marked { by: held.by },
+            knobs: Vec::new(),
+            churn: None,
+            release: None,
+        };
+        assert_eq!(machine.keep(), "the hosted runner this job ran on");
+    }
+
     /// One machine at the far end, as `Machine::new` builds one, with
     /// nothing behind the transport.
     fn far_machine() -> Machine {
@@ -1405,7 +1631,7 @@ mod tests {
             &repo.join("target/debug/niwa"),
             &[],
             World::Stub,
-            None,
+            Standing::Own,
         )
         .unwrap()
     }
