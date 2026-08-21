@@ -160,15 +160,11 @@ fn unrunnable(scenario: &Scenario, contracts: &Contracts) -> Option<(String, Tro
 /// for.
 fn unmatchable(steps: &[Step], contracts: &Contracts) -> Option<String> {
     let tools: Vec<&str> = contracts.names().collect();
-    steps.iter().find_map(|step| match step {
-        Step::Calls { pattern, check } => crate::calls::unknown(pattern.as_deref(), check, &tools),
-        Step::Config(_)
-        | Step::Run { .. }
-        | Step::Sh(_)
-        | Step::File { .. }
-        | Step::Text { .. }
-        | Step::Tree { .. }
-        | Step::Mode { .. } => None,
+    steps.iter().find_map(|step| {
+        let Step::Calls { pattern, check } = step else {
+            return None;
+        };
+        crate::calls::unknown(pattern.as_deref(), check, &tools)
     })
 }
 
@@ -373,6 +369,7 @@ fn spoken(step: &Step) -> String {
             "expect.file(\"{path}\"):{}()",
             if *present { "exists" } else { "absent" }
         ),
+        Step::Dir { path } => format!("expect.file(\"{path}\"):dir()"),
         Step::Text { path, needle, held } => format!(
             "expect.file(\"{path}\"):{}(\"{needle}\")",
             if *held { "contains" } else { "lacks" }
@@ -398,6 +395,7 @@ fn perform(
         Step::Sh(command) => hand(sandbox, command, inventoried).map(|()| None),
         Step::Run { command, options } => run(sandbox, command, options, id).map(Some),
         Step::File { path, present } => assert_file(sandbox, path, *present).map(|()| None),
+        Step::Dir { path } => assert_dir(sandbox, path).map(|()| None),
         Step::Text { path, needle, held } => {
             assert_text(sandbox, path, needle, *held).map(|()| None)
         }
@@ -594,6 +592,22 @@ fn assert_file(sandbox: &Sandbox, path: &str, present: bool) -> Result<(), Troub
             "the scenario expects it to be {}",
             if present { "there" } else { "gone" }
         ),
+    ))
+}
+
+/// A path that has to be a directory.
+///
+/// The link is not followed, for the reason `assert_file` does not
+/// follow one: what niwa laid down is the question, and a link
+/// standing where a directory was asked for is a different answer.
+fn assert_dir(sandbox: &Sandbox, path: &str) -> Result<(), Trouble> {
+    let resolved = resolve(sandbox.home(), path)?;
+    if resolved.symlink_metadata().is_ok_and(|held| held.is_dir()) {
+        return Ok(());
+    }
+    Err(Trouble::plain(
+        format!("{path} is no directory"),
+        "the scenario expects a directory there".to_string(),
     ))
 }
 

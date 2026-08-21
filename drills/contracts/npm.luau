@@ -7,6 +7,10 @@
 -- directory on the machine, and the entries below lay and remove the
 -- one file niwa looks for: the package's own `package.json`. A scoped
 -- name nests, and the effect's path nests with it.
+--
+-- `npm root -g` answers with the `lib/node_modules` inside the prefix,
+-- never the prefix itself. A shorter answer here would let niwa read
+-- a tree no real npm would hand it.
 return contract {
 	tool = "npm",
 
@@ -15,7 +19,7 @@ return contract {
 			name = "global-root",
 			cite = "src/npm.rs:root",
 			argv = { "root", "-g" },
-			respond = { exit = 0, stdout = "{home}/.npm-global\n" },
+			respond = { exit = 0, stdout = "{home}/.npm-global/lib/node_modules\n" },
 		},
 
 		entry {
@@ -28,7 +32,7 @@ return contract {
 				{
 					when = otherwise,
 					effect = {
-						fs.write("{home}/.npm-global/{item}/package.json", [[{"version":"1.0.0"}]]),
+						fs.write("{home}/.npm-global/lib/node_modules/{item}/package.json", [[{"version":"1.0.0"}]]),
 					},
 				},
 			},
@@ -49,7 +53,10 @@ return contract {
 			each = "package",
 			split = "/",
 			item = {
-				{ when = otherwise, effect = { fs.remove("{home}/.npm-global/{item}") } },
+				{
+					when = otherwise,
+					effect = { fs.remove("{home}/.npm-global/lib/node_modules/{item}") },
+				},
 			},
 			exit = { ok = 0, any_failed = 1 },
 		},

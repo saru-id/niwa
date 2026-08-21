@@ -63,6 +63,10 @@ pub enum Step {
     Sh(String),
     /// A path that must be there, or must not be.
     File { path: String, present: bool },
+    /// A path that must be a directory. A log directory a job writes
+    /// into is only made if it is one, and `exists()` reads a plain
+    /// file just as happily.
+    Dir { path: String },
     /// Text a file must hold, or must not.
     Text {
         path: String,
@@ -85,6 +89,26 @@ pub enum Step {
         pattern: Option<String>,
         check: Check,
     },
+}
+
+impl Step {
+    /// Does this step only ask the machine a question?
+    ///
+    /// The other kinds write the config or run a command, and either
+    /// may move the machine. This is the one place the kinds are
+    /// sorted into the two groups, so a kind added later is a decision
+    /// made here rather than five readings that drifted apart.
+    pub const fn asks(&self) -> bool {
+        match self {
+            Self::File { .. }
+            | Self::Dir { .. }
+            | Self::Text { .. }
+            | Self::Tree { .. }
+            | Self::Mode { .. }
+            | Self::Calls { .. } => true,
+            Self::Config(_) | Self::Run { .. } | Self::Sh(_) => false,
+        }
+    }
 }
 
 pub struct RunOptions {
@@ -305,6 +329,15 @@ fn expect_word(lua: &Lua) -> mlua::Result<Table> {
             methods.set(
                 "absent",
                 lua.create_function(|lua, this: Table| file_step(lua, &this, false))?,
+            )?;
+            methods.set(
+                "dir",
+                lua.create_function(|lua, this: Table| {
+                    let step = lua.create_table()?;
+                    step.set("kind", "dir")?;
+                    step.set("path", this.get::<String>("path")?)?;
+                    Ok(step)
+                })?,
             )?;
             methods.set(
                 "mode",
@@ -757,6 +790,9 @@ fn step_of(step: &Table, id: &str) -> Result<Step, String> {
                 .get("present")
                 .map_err(|error| broke(id, &format!("a file assertion: {error}")))?,
         }),
+        "dir" => Ok(Step::Dir {
+            path: text(step, "path", "a directory assertion", id)?,
+        }),
         "run" => run_of(step, id),
         "calls" => calls_of(step, id),
         other => Err(broke(id, &format!("unknown step: {other}"))),
@@ -1082,6 +1118,18 @@ mod tests {
             panic!("the second step asks what the file lacks");
         };
         assert!(!held);
+    }
+
+    /// A directory is asked for by its own word. `exists()` would
+    /// take a plain file standing where the directory was declared.
+    #[test]
+    fn a_directory_assertion_reads_into_its_own_kind() {
+        let source = header("\tsteps = { expect.file(\"~/.local/state/logs\"):dir() },");
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Dir { path } = &scenario.steps[0] else {
+            panic!("the step asks for a directory");
+        };
+        assert_eq!(path, "~/.local/state/logs");
     }
 
     /// A screen no snapshot can hold is asked for the words that

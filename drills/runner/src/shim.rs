@@ -23,7 +23,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use inventory::{
-    Answer, Behavior, Bindings, Call, Effect, Entry, Fixture, Inventory, Predicate, Record,
+    Answer, Behavior, Bindings, Call, Effect, Entry, Fixture, Inventory, Item, Predicate, Record,
     Respond, Tool, Violation,
 };
 
@@ -423,7 +423,7 @@ fn answer(
                 let (head, tail) = cut(word, split.as_deref());
                 facts.insert("item".to_string(), head);
                 if split.is_some() {
-                    facts.insert("item_tail".to_string(), tail);
+                    facts.insert("item_tail".to_string(), tail.clone());
                 }
                 let mut spoken = None;
                 for clause in clauses {
@@ -435,6 +435,18 @@ fn answer(
                 let Some(clause) = spoken else {
                     continue;
                 };
+                if let Some(separator) = split.as_deref() {
+                    // A word with no separator has no tail, and a path
+                    // built from an empty one names a directory with
+                    // no name. The entry that asked for the tail says
+                    // so out loud rather than laying that path.
+                    if tail.is_empty() && names_the_tail(clause) {
+                        return Err(format!(
+                            "entry {} was asked about `{word}`, and this entry's answer names the half after `{separator}` · the word is `head{separator}tail`",
+                            entry.name
+                        ));
+                    }
+                }
                 said.push_str(&filled(&clause.stderr, &facts)?);
                 if clause.failed {
                     failed = true;
@@ -483,6 +495,21 @@ fn holds(when: &Predicate, tool: &Tool, facts: &BTreeMap<String, String>) -> Res
 /// The word an item clause answers about, and what the entry's
 /// separator cuts off the end of it. A word holding no separator is
 /// the whole head, and the tail is nothing.
+/// Does this clause's answer name the half after the separator?
+///
+/// An entry may split a word and answer about the head alone: an npm
+/// package with no scope is one word, and its receipt is under that
+/// word. Only a clause that spells `{item_tail}` needs the tail to be
+/// there.
+fn names_the_tail(clause: &Item) -> bool {
+    const TAIL: &str = "{item_tail}";
+    clause.stderr.contains(TAIL)
+        || clause.effect.iter().any(|effect| match effect {
+            Effect::Write { path, content } => path.contains(TAIL) || content.contains(TAIL),
+            Effect::Remove { path } => path.contains(TAIL),
+        })
+}
+
 fn cut(word: &str, split: Option<&str>) -> (String, String) {
     let Some((head, tail)) = split.and_then(|held| word.split_once(held)) else {
         return (word.to_string(), String::new());
@@ -714,6 +741,25 @@ mod tests {
         let line = call("brew", &long, Some("install-formulae"), None, 1, false);
         assert!(line.len() <= LINE_LIMIT, "{} bytes", line.len());
         assert!(line.contains("\"truncated\":true"), "{line}");
+    }
+
+    /// An entry may split a word and answer about the head alone, so
+    /// only a clause that spells the tail is held to having one.
+    #[test]
+    fn the_clause_that_spells_the_tail_is_the_one_that_needs_it() {
+        let laying = |path: &str| Item {
+            when: Predicate::Otherwise,
+            failed: false,
+            stderr: String::new(),
+            effect: vec![Effect::Write {
+                path: path.to_string(),
+                content: String::new(),
+            }],
+        };
+        assert!(names_the_tail(&laying(
+            "{home}/installs/{item}/{item_tail}"
+        )));
+        assert!(!names_the_tail(&laying("{home}/node_modules/{item}")));
     }
 
     #[test]

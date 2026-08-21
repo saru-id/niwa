@@ -117,15 +117,11 @@ const WRAPPERS: [&str; 8] = [
 /// command names can be mistaken for a call niwa made through it.
 pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Option<Trouble> {
     let tools: Vec<&str> = tools.collect();
-    steps.iter().find_map(|step| match step {
-        Step::Config(source) => refused(source, &tools),
-        Step::Run { .. }
-        | Step::Sh(_)
-        | Step::File { .. }
-        | Step::Text { .. }
-        | Step::Tree { .. }
-        | Step::Mode { .. }
-        | Step::Calls { .. } => None,
+    steps.iter().find_map(|step| {
+        let Step::Config(source) = step else {
+            return None;
+        };
+        refused(source, &tools)
     })
 }
 

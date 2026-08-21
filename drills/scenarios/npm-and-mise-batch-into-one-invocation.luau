@@ -23,7 +23,7 @@ return scenario {
 		]],
 
 		-- 2 · a machine that has npm and mise on it has their trees
-		sh [[mkdir -p $HOME/.npm-global $HOME/.local/share/mise/installs]],
+		sh [[mkdir -p $HOME/.npm-global/lib/node_modules $HOME/.local/share/mise/installs]],
 
 		-- 3 · what a toolchain spec resolves to today is the lock's,
 		-- and a declaration with no pin is a doctor failure
@@ -37,7 +37,7 @@ return scenario {
 		expect.calls("mise use --global node@1.0.0 rust@1.0.0"):count(1),
 
 		-- 7 · the scoped package's receipt is its own package.json
-		expect.file("~/.npm-global/@biomejs/biome/package.json"):exists(),
+		expect.file("~/.npm-global/lib/node_modules/@biomejs/biome/package.json"):exists(),
 
 		-- 8 · mise's receipt is the install directory
 		expect.file("~/.local/share/mise/installs/node/1.0.0"):exists(),

@@ -55,6 +55,15 @@ pub struct Law {
 /// same vocabulary declares no `once`, so no machine judged here
 /// holds a marker for the second apply to leave alone, and a judgment
 /// cites C01-01 alone.
+///
+/// A second apply told to overwrite is not read at all. `--force`
+/// overwrites what the apply before it protected, and a protected
+/// file is a file the machine does not match, so the pair starts from
+/// a machine that was never converged and C01-01's premise is a
+/// converged machine. The test is syntactic: the flag on the second
+/// apply's own command line, never what the first one left. A pair
+/// this law passes over is a pair no verdict of it covers, and the
+/// absent line says so.
 const IDEMPOTENT: Law = Law {
     id: "L1",
     title: "applying twice changes almost nothing",
@@ -313,7 +322,7 @@ fn idempotent(steps: &[Step], marks: &[Mark]) -> Judgment {
     let pairs = pairs(steps, applied, unforced);
     if pairs.is_empty() {
         return Judgment::absent(
-            "no two applies of one config stand adjacent in the steps".to_string(),
+            "no two applies of one config stand adjacent in the steps, outside a second apply told to overwrite".to_string(),
         );
     }
     let mut moved = Vec::new();
@@ -628,32 +637,20 @@ fn between(marks: &[Mark], step: usize) -> Option<Vec<snapshot::Change>> {
 /// An apply the scenario expected to fail applied whatever it reached
 /// before it stopped.
 fn applied(step: &Step) -> bool {
-    match step {
-        Step::Run { command, options } => {
-            command.get(1).is_some_and(|verb| verb == "apply")
-                && options.exit == 0
-                && !command
-                    .iter()
-                    .any(|word| word == "--interactive" || word == "--only")
-        }
-        Step::Config(_)
-        | Step::Sh(_)
-        | Step::File { .. }
-        | Step::Text { .. }
-        | Step::Tree { .. }
-        | Step::Mode { .. }
-        | Step::Calls { .. } => false,
-    }
+    let Step::Run { command, options } = step else {
+        return false;
+    };
+    command.get(1).is_some_and(|verb| verb == "apply")
+        && options.exit == 0
+        && !command
+            .iter()
+            .any(|word| word == "--interactive" || word == "--only")
 }
 
-/// The second apply of a pair L1 can read.
-///
-/// `--force` overwrites a file the apply before it protected, and a
-/// protected file is a file the machine does not match. So the first
-/// apply of such a pair left the machine unconverged on purpose, and
-/// C01-01 is about applying a config the machine already matches. L2
-/// still reads a forced apply: what undo reverses is whatever the
-/// apply did.
+/// The second apply of a pair L1 can read: one that was not told to
+/// overwrite. `IDEMPOTENT` carries the reason. L2 still reads a
+/// forced apply, because what undo reverses is whatever the apply
+/// did.
 fn unforced(step: &Step) -> bool {
     applied(step)
         && !matches!(step, Step::Run { command, .. }
@@ -687,19 +684,13 @@ fn purged(steps: &[Step], step: usize) -> bool {
 /// config rewrites what is declared, and any other verb may move the
 /// machine.
 fn inert(step: &Step) -> bool {
-    match step {
-        Step::File { .. }
-        | Step::Text { .. }
-        | Step::Tree { .. }
-        | Step::Mode { .. }
-        | Step::Calls { .. } => true,
-        Step::Run { command, .. } => {
-            matches!(command.get(1).map(String::as_str), Some("plan" | "check"))
-        }
-        // An `sh` step exists to move the machine, so two verbs it
-        // stands between are two verbs with a change in between.
-        Step::Config(_) | Step::Sh(_) => false,
+    if let Step::Run { command, .. } = step {
+        return matches!(command.get(1).map(String::as_str), Some("plan" | "check"));
     }
+    // A config rewrites what is declared, and an `sh` step exists to
+    // move the machine, so two verbs either stands between are two
+    // verbs with a change in between. Every other kind only asks.
+    step.asks()
 }
 
 /// Every pair of steps of these two shapes standing adjacent, as step
@@ -732,16 +723,10 @@ fn pairs(
 /// What the scenario said a run step exits with, which is what it did
 /// exit with: a step that exited otherwise never reached the laws.
 fn exit_of(steps: &[Step], step: usize) -> Option<i32> {
-    match steps.get(step - 1)? {
-        Step::Run { options, .. } => Some(options.exit),
-        Step::Config(_)
-        | Step::Sh(_)
-        | Step::File { .. }
-        | Step::Text { .. }
-        | Step::Tree { .. }
-        | Step::Mode { .. }
-        | Step::Calls { .. } => None,
-    }
+    let Step::Run { options, .. } = steps.get(step - 1)? else {
+        return None;
+    };
+    Some(options.exit)
 }
 
 /// L5. The doctor the pass injects finds a healthy machine, and

@@ -35,8 +35,9 @@ return scenario {
 		-- 4 · and launchd was told
 		expect.calls("launchctl bootstrap"):count(1),
 
-		-- 5 · the log directory is there before the job writes to it
-		expect.file("~/.local/state/sync-notes"):exists(),
+		-- 5 · the log directory is there before the job writes to it,
+		--     and it is a directory: launchd opens the log inside it
+		expect.file("~/.local/state/sync-notes"):dir(),
 
 		-- 6 · the program path was expanded past the tilde
 		expect.file("~/Library/LaunchAgents/dev.drill.sync.plist")
@@ -70,9 +71,12 @@ return scenario {
 		-- 14
 		run "niwa undo --yes",
 
-		-- 15 · the definition that stood before is back: fifteen
-		--      minutes, in the seconds launchd counts
+		-- 15, 16 · the definition that stood before is back: fifteen
+		--          minutes, in the seconds launchd counts, and the
+		--          thirty the undo reversed are gone from the file
 		expect.file("~/Library/LaunchAgents/dev.drill.sync.plist")
 			:contains("<integer>900</integer>"),
+		expect.file("~/Library/LaunchAgents/dev.drill.sync.plist")
+			:lacks("<integer>1800</integer>"),
 	},
 }

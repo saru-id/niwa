@@ -29,12 +29,20 @@ return contract {
 	},
 
 	entries = {
+		-- Without `-w`, security prints the item's attributes rather
+		-- than its value. niwa reads only the exit code, so one line
+		-- of that dump stands for the whole of it; an answer that
+		-- printed nothing would be a shape no keychain has.
 		entry {
 			name = "keychain-has",
 			cite = "src/secrets.rs:keychain_has",
 			argv = { "find-generic-password", "-s", "niwa", "-a", "{account}" },
 			respond = {
-				{ when = fixture_holds("held", "{account}"), exit = 0 },
+				{
+					when = fixture_holds("held", "{account}"),
+					exit = 0,
+					stdout = '    "acct"<blob>="{account}"\n',
+				},
 				{
 					when = otherwise,
 					exit = 44,

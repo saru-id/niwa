@@ -34,13 +34,16 @@ export type RunOptions = {
 }
 
 -- Assertions about one path. `~` resolves inside the scenario's home,
--- in the path and in a needle alike. `contains` and `lacks` read the
--- file's own text, which is where an expanded path lands: niwa writes
--- one wherever launchd has to run it. `mode` is the permission bits,
--- spelled the way `stat` spells them.
+-- in the path and in a needle alike. `exists` takes a file, a link or
+-- a directory; `dir` takes only a directory, for a path something else
+-- opens files inside. `contains` and `lacks` read the file's own text,
+-- which is where an expanded path lands: niwa writes one wherever
+-- launchd has to run it. `mode` is the permission bits, spelled the
+-- way `stat` spells them.
 export type FileAssertion = {
 	exists: (self: FileAssertion) -> Step,
 	absent: (self: FileAssertion) -> Step,
+	dir: (self: FileAssertion) -> Step,
 	mode: (self: FileAssertion, mode: string) -> Step,
 	contains: (self: FileAssertion, needle: string) -> Step,
 	lacks: (self: FileAssertion, needle: string) -> Step,

@@ -512,7 +512,10 @@ fn answer_of(
             &format!("entry {name} both responds and answers per item; it does one or the other"),
         )),
         (None, Some(table)) => {
-            if entry.contains_key("split").unwrap_or(false) {
+            let splits = entry
+                .contains_key("split")
+                .map_err(|error| luau::broke(id, &format!("entry {name}: split: {error}")))?;
+            if splits {
                 return Err(luau::broke(
                     id,
                     &format!("entry {name} splits, and only an entry answering per item does"),

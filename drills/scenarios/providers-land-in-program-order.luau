@@ -19,7 +19,7 @@ return scenario {
 		]],
 
 		-- 2 · a machine that has npm and mise on it has their trees
-		sh [[mkdir -p $HOME/.npm-global $HOME/.local/share/mise/installs]],
+		sh [[mkdir -p $HOME/.npm-global/lib/node_modules $HOME/.local/share/mise/installs]],
 
 		-- 3 · a toolchain with no pin is a doctor failure
 		run "niwa update",

@@ -13,7 +13,7 @@ use super::snapshot::Change;
 
 /// The paths every law ignores. A trailing slash carves the directory
 /// and everything under it.
-const CARVED: [&str; 3] = [
+const CARVED: [&str; 4] = [
     // Per-machine state, which is niwa's own bookkeeping and never
     // the machine: the journal every apply appends to (C09-03), the
     // `once` markers it keeps (C05-30), the bytes every overwrite
@@ -30,6 +30,11 @@ const CARVED: [&str; 3] = [
     // is niwa's, and uninstall removes it (C11-04).
     "~/.local",
     "~/.local/state",
+    // The harness's own, and no part of any machine: a notification
+    // goes on a screen, and the drill world has none, so
+    // drills/contracts/osascript.luau writes the script here instead.
+    // niwa never reads it and no law is about it.
+    "~/.notifications",
 ];
 
 /// The stamp, which every apply rewrites because it carries the
@@ -108,6 +113,13 @@ mod tests {
         assert!(carved("~/.local/state"));
         assert!(!carved("~/.local/share"));
         assert!(!carved("~/.local/share/niwa"));
+    }
+
+    /// The notification log is the harness's own: on a real Mac the
+    /// notification goes on a screen and leaves no file at all.
+    #[test]
+    fn the_notification_log_is_carved() {
+        assert!(carved("~/.notifications"));
     }
 
     /// The config repo is the person's own tree, and what an apply

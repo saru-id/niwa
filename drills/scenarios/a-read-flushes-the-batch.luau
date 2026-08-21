@@ -15,9 +15,14 @@ return scenario {
 			local niwa = require("@niwa")
 			local first = niwa.brew.formula "neovim"
 			-- The barrier: reading the field is what flushes the
-			-- batch. What it answers is the machine's business, and
-			-- this config is read again on a converged one.
-			assert(first.changed ~= nil)
+			-- batch. The branch is what pins the answer, and it is
+			-- the last step of the machine that takes it. The law
+			-- pass reads this config again on a converged machine,
+			-- where the install changed nothing and the file is
+			-- declared by nobody.
+			if first.changed then
+				niwa.file("~/.changed-was-true", { content = "the first install ran\n" })
+			end
 			niwa.brew.formula { "fd", "jq" }
 		]],
 
@@ -33,5 +38,8 @@ return scenario {
 
 		-- 6 · in the order the config wrote them
 		expect.calls("brew install neovim"):before("brew install fd jq"),
+
+		-- 7 · the field the config read said the install ran
+		expect.file("~/.changed-was-true"):exists(),
 	},
 }
