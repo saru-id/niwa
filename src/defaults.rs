@@ -136,14 +136,18 @@ pub fn restart_target(declaration: &Declaration) -> Option<String> {
 }
 
 /// One read-modify-write for a domain's plist file, rendered binary
-/// and written atomically: orphan removal and undo both edit through
+/// and written atomically. Orphan removal and undo both edit through
 /// here.
 ///
-/// An edit that empties the domain takes the file with it. A domain
-/// with no keys is a domain that is not there, and a preference file
-/// holding nothing would claim otherwise: undoing the write that
-/// invented a domain has to leave the machine without it, the way it
-/// found it.
+/// An edit that empties the domain takes the file with it. `compare`
+/// answers Create for a file that is not there and for a file that is
+/// there without the key, so niwa can never tell an emptied plist
+/// from no plist and would leave it standing forever. Removing it is
+/// what leaves the machine the shape it had before the write.
+///
+/// A domain spelled with a leading slash is an absolute path rather
+/// than a name under the home, so this removal reaches files outside
+/// the home, `/Library` among them. `domain_path` draws that line.
 pub fn edit_domain(
     store: &std::path::Path,
     edit: impl FnOnce(&mut plist::Dictionary),

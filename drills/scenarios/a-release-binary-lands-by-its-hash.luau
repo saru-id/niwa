@@ -25,25 +25,28 @@ return scenario {
 		run "niwa update",
 
 		-- 3, 4 · and the lock carries the version upstream serves and
-		--        the digest of the bytes it served
+		--        the digest of the bytes it served. That digest is a
+		--        constant, so a lock naming any other one is a resolve
+		--        that hashed something else
 		expect.file("~/.config/niwa/niwa.lock"):contains("9.9.9"),
-		expect.file("~/.config/niwa/niwa.lock"):contains("sha256"),
+		expect.file("~/.config/niwa/niwa.lock"):contains(
+			"6cf275eb3d7256529f5ff408440294569e4e5867f29da02d8baf17e69a5e9c32"),
 
-		-- 6
+		-- 5
 		run "niwa apply --yes",
 
-		-- 7, 8 · the binary landed where a PATH finds it, executable
+		-- 6, 7 · the binary landed where a PATH finds it, executable
 		expect.file("~/.local/bin/fd"):exists(),
 		expect.file("~/.local/bin/fd"):mode("755"),
 
-		-- 9 · and it holds the bytes the repository served, not a
+		-- 8 · and it holds the bytes the repository served, not a
 		--     name the lock happened to agree with
 		expect.file("~/.local/bin/fd"):contains("the release binary of the drill world"),
 
-		-- 10 · the machine reads converged
+		-- 9 · the machine reads converged
 		run "niwa plan",
 
-		-- 11, 12 · a pin naming a digest those bytes do not have is
+		-- 10, 11 · a pin naming a digest those bytes do not have is
 		--          refused, and the binary the apply would have
 		--          written is not written
 		sh [[rm -f $HOME/.local/bin/fd &&
@@ -52,10 +55,10 @@ return scenario {
 				$HOME/.config/niwa/niwa.lock]],
 		run "niwa apply --yes" { exit = 1, contains = { "sha256" } },
 
-		-- 13 · nothing was installed on a digest that did not match
+		-- 12 · nothing was installed on a digest that did not match
 		expect.file("~/.local/bin/fd"):absent(),
 
-		-- 14, 15 · and a fresh resolve heals the pin
+		-- 13, 14, 15 · and a fresh resolve heals the pin
 		run "niwa update",
 		run "niwa apply --yes",
 		expect.file("~/.local/bin/fd"):exists(),

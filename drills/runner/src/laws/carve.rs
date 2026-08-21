@@ -13,7 +13,7 @@ use super::snapshot::Change;
 
 /// The paths every law ignores. A trailing slash carves the directory
 /// and everything under it.
-const CARVED: [&str; 4] = [
+const CARVED: [&str; 5] = [
     // Per-machine state, which is niwa's own bookkeeping and never
     // the machine: the journal every apply appends to (C09-03), the
     // `once` markers it keeps (C05-30), the bytes every overwrite
@@ -23,13 +23,17 @@ const CARVED: [&str; 4] = [
     // download cache. `~/.config/niwa` is not here: the config repo
     // is the person's, and a law reads it as part of the machine.
     "~/.local/state/niwa/",
-    // The two directories on the way to it. niwa makes them when it
-    // first writes its state and never takes them back, because they
-    // are the XDG places and not niwa's own. They are carved one path
-    // each, so `~/.local/share/niwa` stays in plain sight: that one
-    // is niwa's, and uninstall removes it (C11-04).
+    // The three directories niwa makes on the way to somewhere else
+    // and never takes back. Two are on the way to its state and one
+    // is where a release binary lands, and all three are the XDG
+    // places rather than niwa's own. They are carved one path each,
+    // so `~/.local/share/niwa` stays in plain sight: that one is
+    // niwa's, and uninstall removes it (C11-04). What lands inside
+    // them stays in sight too, so a binary an undo left behind is
+    // still a law's to read.
     "~/.local",
     "~/.local/state",
+    "~/.local/bin",
     // The harness's own, and no part of any machine: a notification
     // goes on a screen, and the drill world has none, so
     // drills/contracts/osascript.luau writes the script here instead.
@@ -152,8 +156,10 @@ mod tests {
     fn a_carved_path_covers_no_directory() {
         assert!(carved("~/.local"));
         assert!(carved("~/.local/state"));
+        assert!(carved("~/.local/bin"));
         assert!(!carved("~/.local/share"));
         assert!(!carved("~/.local/share/niwa"));
+        assert!(!carved("~/.local/bin/fd"));
     }
 
     /// The notification log is the harness's own: on a real Mac the

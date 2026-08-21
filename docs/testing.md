@@ -444,17 +444,18 @@ citation block and refuses `--citations`. A citation is evidence
 somebody can re-run, and a file under `target/` written from a
 rotating seed is not that. A generated case that finds a real failure
 is copied into `drills/scenarios/`, given a name and its cites, and
-hand-written from then on. Two of the scenarios there arrived that
-way, and each says so at the top of its file.
+hand-written from then on. One of the scenarios there arrived that
+way, and it says so at the top of its file.
 
-`make drills` and `make verify` run one frozen batch, `--seed commit
---count 8`. The seed does not rotate at commit time: a red that
-depended on the day it ran would be a red nobody could reproduce. The
-nightly is where a seed moves. It computes one from the date,
-generates a few hundred cases and runs them inside a time box, and it
-runs the written scenarios first and outside that box, because those
-are the ones that carry the claims. Neither the moving seed nor the
-time box is built at this version.
+`make drills` and `make verify` run one frozen batch, `--seed stone
+--count 8`. The seed does not rotate. A red that depended on the day
+it ran would be a red nobody could reproduce. This seed is pinned for
+the shapes it draws rather than for the word. Its eight cases reach
+every verb the grammar offers, and another word re-rolls all eight,
+so changing it is a deliberate act.
+
+A filtered run skips the batch. A filter names the one scenario a
+person is working on, and the batch takes no filter.
 
 A failure keeps its machine like any other, and the case file is
 copied into it as `drill/scenario.luau`: the batch itself lives under

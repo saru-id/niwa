@@ -22,14 +22,14 @@ verify: check coverage retire interior
 
 # The generated batch runs on one frozen seed. A rotating seed would
 # make what the gate reads depend on the day it ran, and a red nobody
-# can reproduce is worse than no red at all. The nightly is where a
-# seed moves; docs/testing.md says how.
+# can reproduce is worse than no red at all.
 #
 # The seed is pinned for the shapes it draws, not for the word. Its
-# eight cases reach every verb the grammar offers: an update, a plan,
+# eight cases reach every verb the grammar offers. An update, a plan,
 # a check, an undo, a hand that drifts the machine, and an apply
-# killed mid-apply. Another word re-rolls all eight, so changing this
-# one is a deliberate act and the new shapes are read before it lands.
+# killed mid-apply are all in there. Another word re-rolls all eight,
+# so changing this one is a deliberate act and the new shapes are read
+# before it lands.
 SEED = stone
 BATCH = 8
 
@@ -39,9 +39,9 @@ drills:
 		NIWA_BIN="$(CURDIR)/target/debug/niwa" sh "$$drill" || exit 1; \
 	done
 	@NIWA_BIN="$(CURDIR)/target/debug/niwa" ./target/debug/drills run $(FILTER)
-# A filtered run is the one scenario a person is working on. The
-# batch takes no filter and is not what they asked for, so a filtered
-# run skips it.
+# A filter names the one scenario a person is working on. The batch
+# takes no filter and is not what they asked for, so a filtered run
+# skips it.
 	$(if $(FILTER),,@./target/debug/drills generate --seed $(SEED) --count $(BATCH))
 	$(if $(FILTER),,@NIWA_BIN="$(CURDIR)/target/debug/niwa" \
 		./target/debug/drills run --generated --seed $(SEED))
