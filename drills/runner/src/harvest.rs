@@ -42,7 +42,14 @@ struct Traced {
     argv: Vec<String>,
 }
 
-pub fn run(into: &Path, niwa: &Path, contracts: &Contracts) -> Result<(), String> {
+/// Walk the shell drills with the shim in every tool's place.
+///
+/// `check` answers one question instead of writing proposals: is every
+/// shape the drills produced either inventoried or written down as an
+/// interior tool nothing inventories? That is what lets a harvest
+/// stand in a gate. Everything niwa spawns is one of the two, so a new
+/// spawn shows up here the day it lands.
+pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Result<(), String> {
     let root = tempfile::Builder::new()
         .prefix("drill-harvest-")
         .tempdir()
@@ -87,9 +94,85 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts) -> Result<(), String
     }
 
     let unseen = never_seen(contracts, &shapes);
-    write(into, &shapes, &silent, &unseen)?;
-    println!("{} shapes proposed into {}", shapes.len(), into.display());
+    if check {
+        let exempt = crate::exempt::load(&Path::new(crate::REPO).join(crate::exempt::LIST))?;
+        if let Some(refusal) = unaccounted(&shapes, &exempt) {
+            return Err(refusal);
+        }
+        println!("{} shapes · every one accounted for", shapes.len());
+        for held in &exempt {
+            println!(
+                "  interior · {} {} · {} · {}",
+                held.tool,
+                held.argv.join(" "),
+                held.drill,
+                held.line
+            );
+        }
+    } else {
+        write(into, &shapes, &silent, &unseen)?;
+        println!("{} shapes proposed into {}", shapes.len(), into.display());
+    }
     short(&failed, &silent).map_or(Ok(()), Err)
+}
+
+/// Every shape no contract holds and no exemption names, and every
+/// exemption no drill produces any more.
+///
+/// The second half is what keeps the list honest as drills retire. An
+/// exemption nothing reaches excuses nothing, and it would go on
+/// standing between a real shape and this gate.
+fn unaccounted(shapes: &[Shape], exempt: &[crate::exempt::Exempt]) -> Option<String> {
+    let same = |held: &crate::exempt::Exempt, shape: &Shape| {
+        held.tool == shape.tool && held.argv == shape.argv
+    };
+    let stray: Vec<String> = shapes
+        .iter()
+        .filter(|shape| shape.entry.is_none())
+        .filter(|shape| !exempt.iter().any(|held| same(held, shape)))
+        .map(|shape| {
+            format!(
+                "`{} {}` in {}",
+                shape.tool,
+                shape.argv.join(" "),
+                shape.drills.join(", ")
+            )
+        })
+        .collect();
+    if !stray.is_empty() {
+        return Some(format!(
+            "✗ harvesting the drills\n  \
+             niwa asked for {}, and nothing holds {}\n  \
+             give each one a contract entry, or write it into {} as an interior tool nothing inventories\n  \
+             nothing outside the harvest machine was touched",
+            stray.join(", "),
+            if stray.len() == 1 { "it" } else { "them" },
+            crate::exempt::LIST
+        ));
+    }
+    let dead: Vec<String> = exempt
+        .iter()
+        .filter(|held| !shapes.iter().any(|shape| same(held, shape)))
+        .map(|held| {
+            format!(
+                "`{} {}` from {}",
+                held.tool,
+                held.argv.join(" "),
+                held.drill
+            )
+        })
+        .collect();
+    (!dead.is_empty()).then(|| {
+        format!(
+            "✗ harvesting the drills\n  \
+             {} names {}, and no drill asks for {} any more\n  \
+             take the line out: the list shrinks as drills retire\n  \
+             nothing outside the harvest machine was touched",
+            crate::exempt::LIST,
+            dead.join(", "),
+            if dead.len() == 1 { "it" } else { "them" }
+        )
+    })
 }
 
 /// A drill that failed and a drill that recorded nothing are the two

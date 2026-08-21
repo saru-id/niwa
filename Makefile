@@ -2,7 +2,7 @@
 # `check` runs before every commit.
 # `verify` runs before any work is called finished.
 
-.PHONY: check fmt clippy test deny verify drills coverage site-check site-dev
+.PHONY: check fmt clippy test deny verify drills coverage retire interior site-check site-dev
 
 check: fmt clippy test deny
 
@@ -18,7 +18,7 @@ test:
 deny:
 	cargo deny check
 
-verify: check coverage
+verify: check coverage retire interior
 
 drills:
 	cargo build --workspace
@@ -44,6 +44,19 @@ coverage:
 			"$$CARGO_LLVM_COV_TARGET_DIR/debug/drills" run && \
 		cargo llvm-cov report --ignore-filename-regex "drills/runner/"'; \
 		status=$$?; rm -f default_*.profraw; exit $$status
+
+# Which of each shell drill's checks the scenarios have taken over. A
+# drill is deleted when this is green for it and never before.
+retire:
+	cargo build --workspace
+	@./target/debug/drills retire --all
+
+# Every tool niwa spawned across the shell drills is either
+# inventoried or written down in drills/contracts/EXEMPT.luau as a
+# tool a config's own command reached.
+interior:
+	cargo build --workspace
+	@NIWA_BIN="$(CURDIR)/target/debug/niwa" ./target/debug/drills harvest --check
 
 # The documentation site has its own gate. It is separate from `check` on
 # purpose: a tool commit must never require building the site.

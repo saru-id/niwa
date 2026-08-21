@@ -16,6 +16,8 @@ return scenario {
 	cites = {},
 	base = "lived-in",
 
+	retires = { "16.1", "16.2", "16.3" },
+
 	knobs = { NIWA_SCRIPT_CAP = "800ms" },
 
 	world = stub {

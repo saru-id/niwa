@@ -23,6 +23,7 @@ mod inventory;
 mod laws;
 mod luau;
 mod report;
+mod retire;
 mod sandbox;
 mod scenario;
 mod spawn;
@@ -48,6 +49,9 @@ enum Verb {
         /// The machine the scenarios run against
         #[arg(long, value_enum, default_value_t = World::Stub)]
         world: World,
+        /// Print the citations as a document another tool reads
+        #[arg(long, value_enum)]
+        citations: Option<Citations>,
     },
     /// Run one scenario file by path
     Replay {
@@ -58,7 +62,20 @@ enum Verb {
     /// contract entries from what niwa asked for
     Harvest {
         /// Where the summary and the proposals are written
-        into: PathBuf,
+        into: Option<PathBuf>,
+        /// Answer only whether every shape harvest saw is accounted
+        /// for, and write nothing
+        #[arg(long)]
+        check: bool,
+    },
+    /// Report which of a shell drill's checks the scenarios have
+    /// taken over
+    Retire {
+        /// A drill's two digits
+        drill: Option<String>,
+        /// Every drill in the tree
+        #[arg(long)]
+        all: bool,
     },
 }
 
@@ -68,9 +85,18 @@ enum World {
     Real,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum Citations {
+    Json,
+}
+
 fn main() -> ExitCode {
     match Cli::parse().verb {
-        Verb::Run { filter, world } => {
+        Verb::Run {
+            filter,
+            world,
+            citations,
+        } => {
             if world == World::Real {
                 refuse_real_world();
                 return ExitCode::FAILURE;
@@ -79,15 +105,54 @@ fn main() -> ExitCode {
                 // A filtered run judges some of the scenarios, and a
                 // citation block from it would be a claim about all
                 // of them.
-                Ok(scenarios) => run(&scenarios, filter.is_none()),
+                Ok(scenarios) => run(&scenarios, filter.is_none(), citations),
                 Err(refusal) => {
                     eprintln!("{refusal}");
                     ExitCode::FAILURE
                 }
             }
         }
-        Verb::Replay { file } => run(&[file], false),
-        Verb::Harvest { into } => harvest(&into),
+        Verb::Replay { file } => run(&[file], false, None),
+        Verb::Harvest { into, check } => harvest(into.as_deref(), check),
+        Verb::Retire { drill, all } => retire(drill.as_deref(), all),
+    }
+}
+
+/// `drills retire 14` reads one drill; `drills retire --all` reads
+/// every drill in the tree. Which of the two it is has to be said:
+/// this is a gate, and a gate that quietly covered less than the
+/// reader thought is worse than no gate.
+fn retire(drill: Option<&str>, all: bool) -> ExitCode {
+    if drill.is_some() == all {
+        eprintln!("✗ surveying the shell drills");
+        eprintln!("  a retirement survey covers one drill or all of them, and this named neither");
+        eprintln!("  run drills retire <NN>, or drills retire --all");
+        eprintln!("  nothing was touched");
+        return ExitCode::FAILURE;
+    }
+    let root = Path::new(REPO);
+    let surveyed = discover(&root.join("drills/scenarios"), None)
+        .and_then(|scenarios| retire::claimed(&scenarios))
+        .and_then(|(claims, excuses)| {
+            retire::drills(&root.join("drills"))
+                .map(|drills| retire::survey(&drills, &claims, &excuses, drill))
+        });
+    match surveyed {
+        Ok((report, green)) => {
+            print!("{report}");
+            if green {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(refusal) => {
+            eprintln!("✗ surveying the shell drills");
+            eprintln!("  {refusal}");
+            eprintln!("  fix that, then run drills retire again");
+            eprintln!("  nothing was touched");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -109,7 +174,21 @@ fn equipment() -> Result<(PathBuf, Contracts), String> {
         .map_err(|detail| report::uncompiled(&detail))
 }
 
-fn harvest(into: &Path) -> ExitCode {
+fn harvest(into: Option<&Path>, check: bool) -> ExitCode {
+    let into = match (into, check) {
+        (Some(into), false) => into,
+        // A check writes nothing, so it needs nowhere to write it.
+        (None, true) => Path::new(""),
+        _ => {
+            eprintln!("✗ harvesting the drills");
+            eprintln!(
+                "  a harvest writes its proposals into a directory, and a --check writes nothing"
+            );
+            eprintln!("  run drills harvest <dir>, or drills harvest --check");
+            eprintln!("  nothing was touched");
+            return ExitCode::FAILURE;
+        }
+    };
     let (niwa, contracts) = match equipment() {
         Ok(held) => held,
         Err(refusal) => {
@@ -117,7 +196,7 @@ fn harvest(into: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match harvest::run(into, &niwa, &contracts) {
+    match harvest::run(into, &niwa, &contracts, check) {
         Ok(()) => ExitCode::SUCCESS,
         Err(refusal) => {
             eprintln!("{refusal}");
@@ -126,7 +205,7 @@ fn harvest(into: &Path) -> ExitCode {
     }
 }
 
-fn run(scenarios: &[PathBuf], whole: bool) -> ExitCode {
+fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>) -> ExitCode {
     let (niwa, contracts) = match equipment() {
         Ok(held) => held,
         Err(refusal) => {
@@ -134,6 +213,9 @@ fn run(scenarios: &[PathBuf], whole: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // A run asked for a document puts its own lines aside, so stdout
+    // holds the document and nothing else.
+    let aside = citations.is_some();
     // Each scenario owns a thread, so one machine's slow command
     // never waits on another's, and a panicking assertion takes down
     // its own scenario instead of the run.
@@ -157,53 +239,141 @@ fn run(scenarios: &[PathBuf], whole: bool) -> ExitCode {
     // Which scenarios answered for each row, for the citation block.
     let mut cited: std::collections::BTreeMap<&str, (&str, Vec<String>)> =
         std::collections::BTreeMap::new();
+    // What each scenario said of itself, for the document another
+    // tool reads.
+    let mut green: Vec<Answered> = Vec::new();
     for (path, verdict) in scenarios.iter().zip(verdicts) {
         match verdict {
             // The laws that judged the machine are named on the green
             // line: a scenario nothing judged would read the same as
             // one every law held for.
-            Ok((Ok((id, judged)), elapsed)) => {
-                let named: Vec<&str> = judged.iter().map(|(law, _)| law.id).collect();
-                println!("✓ {id} · {} · {}", spelled(elapsed), named.join(" "));
-                for (law, rows) in judged {
-                    for row in rows {
+            Ok((Ok(answered), elapsed)) => {
+                let named: Vec<&str> = answered.judged.iter().map(|(law, _)| law.id).collect();
+                say(
+                    aside,
+                    &format!(
+                        "✓ {} · {} · {}",
+                        answered.id,
+                        spelled(elapsed),
+                        named.join(" ")
+                    ),
+                );
+                for (law, rows) in &answered.judged {
+                    for row in *rows {
                         cited
                             .entry(row)
                             .or_insert((law.id, Vec::new()))
                             .1
-                            .push(id.clone());
+                            .push(answered.id.clone());
                     }
                 }
+                green.push(answered);
             }
             Ok((Err(report), _)) => {
-                println!("{report}");
+                say(aside, &report);
                 failed += 1;
             }
             Err(_) => {
-                println!(
-                    "✗ {} · it stopped on the panic above",
-                    shown(path).display()
+                say(
+                    aside,
+                    &format!(
+                        "✗ {} · it stopped on the panic above",
+                        shown(path).display()
+                    ),
                 );
-                println!("  the scenario made no report of its own");
-                println!("  read the panic, then run that one scenario again");
-                println!("  the machine it ran on went away with the thread");
+                say(aside, "  the scenario made no report of its own");
+                say(aside, "  read the panic, then run that one scenario again");
+                say(aside, "  the machine it ran on went away with the thread");
                 failed += 1;
             }
         }
     }
     let plural = if scenarios.len() == 1 { "" } else { "s" };
-    println!(
-        "{} scenario{plural} · {failed} failed · {}",
-        scenarios.len(),
-        spelled(wall)
+    say(
+        aside,
+        &format!(
+            "{} scenario{plural} · {failed} failed · {}",
+            scenarios.len(),
+            spelled(wall)
+        ),
     );
     if failed > 0 {
         return ExitCode::FAILURE;
     }
-    if whole {
-        print!("{}", citations(&cited));
+    match citations {
+        Some(Citations::Json) => match document(&green) {
+            Ok(rendered) => println!("{rendered}"),
+            Err(refusal) => {
+                eprintln!("✗ rendering the citations");
+                eprintln!("  {refusal}");
+                eprintln!("  run drills run again without --citations");
+                eprintln!("  nothing was touched");
+                return ExitCode::FAILURE;
+            }
+        },
+        None if whole => print!("{}", block(&cited)),
+        None => {}
     }
     ExitCode::SUCCESS
+}
+
+/// Everything the claims matrix's own checker needs, in one document:
+/// what each scenario cites for itself, what the laws read on its
+/// machine, what it took over from a shell drill and what it left
+/// behind, and the checks every drill still in the tree makes.
+///
+/// It is written from a green run alone, like the block a person
+/// reads. A scenario that failed proved nothing to cite.
+fn document(green: &[Answered]) -> Result<String, String> {
+    let drills = retire::drills(&Path::new(REPO).join("drills"))?;
+    let scenarios: Vec<serde_json::Value> = green
+        .iter()
+        .map(|answered| {
+            let rows: Vec<&str> = answered
+                .judged
+                .iter()
+                .flat_map(|(_, rows)| rows.iter().copied())
+                .collect();
+            serde_json::json!({
+                "id": answered.id,
+                "cites": answered.cites,
+                "rows": rows,
+                "retires": answered.retires,
+            })
+        })
+        .collect();
+    let residue: Vec<serde_json::Value> = green
+        .iter()
+        .flat_map(|answered| {
+            answered.residue.iter().map(|residue| {
+                serde_json::json!({
+                    "scenario": answered.id,
+                    "check": residue.check,
+                    "rows": residue.rows,
+                    "why": residue.why,
+                })
+            })
+        })
+        .collect();
+    let checks: serde_json::Map<String, serde_json::Value> = drills
+        .iter()
+        .map(|drill| (drill.number.clone(), serde_json::json!(drill.checks)))
+        .collect();
+    serde_json::to_string_pretty(&serde_json::json!({
+        "scenarios": scenarios,
+        "residue": residue,
+        "drills": checks,
+    }))
+    .map_err(|error| format!("the citations did not render: {error}"))
+}
+
+/// One line of a run's own report, on the screen or out of the way.
+fn say(aside: bool, line: &str) {
+    if aside {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
 }
 
 /// The lines the claims matrix takes, one per row: the row, the law
@@ -216,7 +386,7 @@ fn run(scenarios: &[PathBuf], whole: bool) -> ExitCode {
 ///
 /// It is printed only after a whole green run. The tokens are a claim
 /// about the suite, and half a suite cannot make one.
-fn citations(cited: &std::collections::BTreeMap<&str, (&str, Vec<String>)>) -> String {
+fn block(cited: &std::collections::BTreeMap<&str, (&str, Vec<String>)>) -> String {
     use std::fmt::Write as _;
     let mut rendered = "\nmatrix-ready citations\n".to_string();
     for (row, (law, judged)) in cited {
@@ -227,13 +397,28 @@ fn citations(cited: &std::collections::BTreeMap<&str, (&str, Vec<String>)>) -> S
     rendered
 }
 
-/// One scenario, from file to verdict: its id, and the laws that
-/// judged the machine it left, each with the rows it read.
-fn one(path: &Path, niwa: &Path, contracts: &Contracts) -> Result<(String, Vec<Cited>), String> {
+/// One scenario that got through: what its file claims, and what the
+/// laws read on the machine it left.
+struct Answered {
+    id: String,
+    cites: Vec<String>,
+    retires: Vec<String>,
+    residue: Vec<scenario::Residue>,
+    judged: Vec<Cited>,
+}
+
+/// One scenario, from file to verdict.
+fn one(path: &Path, niwa: &Path, contracts: &Contracts) -> Result<Answered, String> {
     let named = shown(path);
     let scenario = scenario::load(path).map_err(|detail| report::unreadable(&named, &detail))?;
     let judged = execute::scenario(&scenario, &named, niwa, contracts)?;
-    Ok((scenario.id, judged))
+    Ok(Answered {
+        id: scenario.id,
+        cites: scenario.cites,
+        retires: scenario.retires,
+        residue: scenario.residue,
+        judged,
+    })
 }
 
 /// What a scenario cost, to a tenth of a second. This tier is
@@ -390,7 +575,7 @@ mod tests {
         );
         cited.insert("C07-05", ("L4", vec!["second".to_string()]));
         assert_eq!(
-            citations(&cited),
+            block(&cited),
             "\nmatrix-ready citations\n  \
              C03-04 · L3 · drill:first, drill:second\n  \
              C07-01 · L4 · drill:first, drill:second\n  \

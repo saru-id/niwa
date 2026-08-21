@@ -11,6 +11,8 @@ return scenario {
 	cites = { "C03-21", "C05-28" },
 	base = "lived-in",
 
+	retires = { "13.15" },
+
 	steps = {
 		-- 1
 		given.config [[

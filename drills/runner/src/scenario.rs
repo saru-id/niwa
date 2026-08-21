@@ -15,10 +15,29 @@ pub struct Scenario {
     pub id: String,
     /// How this scenario's machine misbehaves, and when.
     pub world: Vec<Binding>,
+    /// The claims matrix rows this scenario answers for by itself.
+    pub cites: Vec<String>,
     /// The environment variables this scenario's machine sets on top
     /// of the ones every machine sets, in name order.
     pub knobs: Vec<(String, String)>,
+    /// The shell-drill checks this scenario takes over, as `NN.C`.
+    pub retires: Vec<String>,
+    /// The checks it deliberately leaves with the drill.
+    pub residue: Vec<Residue>,
     pub steps: Vec<Step>,
+}
+
+/// One check a scenario does not take over, and why.
+///
+/// A check that simply went missing would leave a claims matrix row
+/// citing a drill nobody runs any more. This is how a scenario says
+/// out loud that the drill keeps it.
+pub struct Residue {
+    /// The check, as `NN.C`.
+    pub check: String,
+    /// The claims matrix rows that go on citing it.
+    pub rows: Vec<String>,
+    pub why: String,
 }
 
 /// One tool wounded for one step. The runner resolves the verb
@@ -366,7 +385,9 @@ fn file_step(lua: &Lua, assertion: &Table, present: bool) -> mlua::Result<Table>
 fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     only(
         header,
-        &["name", "cites", "base", "knobs", "world", "steps"],
+        &[
+            "name", "cites", "base", "knobs", "retires", "residue", "world", "steps",
+        ],
         "the scenario",
         id,
     )?;
@@ -389,7 +410,9 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
         ));
     }
 
-    cites(header, id)?;
+    let cites = cites(header, id)?;
+    let retires = retires_of(header, id)?;
+    let residue = residue_of(header, id)?;
 
     let listed: Table = header
         .get("steps")
@@ -402,7 +425,10 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     Ok(Scenario {
         id: id.to_string(),
         world: world_of(header, steps.len(), id)?,
+        cites,
         knobs: knobs_of(header, id)?,
+        retires,
+        residue,
         steps,
     })
 }
@@ -554,10 +580,25 @@ pub fn names_a_row(id: &str) -> bool {
     }
 }
 
-fn cites(header: &Table, id: &str) -> Result<(), String> {
+/// Is this a shell drill's check? `13.5` is drill 13's fifth, and
+/// `14.2b` is the one the drill wrote between its second and third.
+pub fn names_a_check(id: &str) -> bool {
+    let Some((drill, check)) = id.split_once('.') else {
+        return false;
+    };
+    drill.len() == 2
+        && drill.chars().all(|held| held.is_ascii_digit())
+        && check.starts_with(|held: char| held.is_ascii_digit())
+        && check
+            .chars()
+            .all(|held| held.is_ascii_digit() || held.is_ascii_lowercase())
+}
+
+fn cites(header: &Table, id: &str) -> Result<Vec<String>, String> {
     let listed: Table = header
         .get("cites")
         .map_err(|error| broke(id, &format!("the scenario cites nothing: {error}")))?;
+    let mut cited = Vec::new();
     for cite in listed.sequence_values::<String>() {
         let cite = cite.map_err(|error| broke(id, &format!("a cite is not text: {error}")))?;
         if !names_a_row(&cite) {
@@ -566,8 +607,82 @@ fn cites(header: &Table, id: &str) -> Result<(), String> {
                 &format!("the cite \"{cite}\" is not shaped like C07-02 or X-05"),
             ));
         }
+        cited.push(cite);
     }
-    Ok(())
+    Ok(cited)
+}
+
+/// `retires = { "13.5", "13.6" }`: one check each, never a range. A
+/// range would let a claim cover a check nobody read.
+fn retires_of(header: &Table, id: &str) -> Result<Vec<String>, String> {
+    let Some(listed) = header
+        .get::<Option<Table>>("retires")
+        .map_err(|error| broke(id, &format!("retires: {error}")))?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut retired = Vec::new();
+    for check in listed.sequence_values::<String>() {
+        let check = check.map_err(|error| broke(id, &format!("retires: {error}")))?;
+        if !names_a_check(&check) {
+            return Err(broke(
+                id,
+                &format!("retires \"{check}\", and a check is one drill's one check, like 13.5"),
+            ));
+        }
+        retired.push(check);
+    }
+    Ok(retired)
+}
+
+/// `residue = { { check = "14.3", rows = { "C07-06" }, why = "…" } }`.
+fn residue_of(header: &Table, id: &str) -> Result<Vec<Residue>, String> {
+    let Some(listed) = header
+        .get::<Option<Table>>("residue")
+        .map_err(|error| broke(id, &format!("residue: {error}")))?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut left = Vec::new();
+    for held in listed.sequence_values::<Table>() {
+        let held = held.map_err(|error| broke(id, &format!("residue: {error}")))?;
+        only(&held, &["check", "rows", "why"], "a residue entry", id)?;
+        let check = text(&held, "check", "a residue entry", id)?;
+        if !names_a_check(&check) {
+            return Err(broke(
+                id,
+                &format!("residue names \"{check}\", and a check is one drill's one check"),
+            ));
+        }
+        let listed: Table = held
+            .get("rows")
+            .map_err(|error| broke(id, &format!("residue {check}: rows: {error}")))?;
+        let mut rows = Vec::new();
+        for row in listed.sequence_values::<String>() {
+            let row = row.map_err(|error| broke(id, &format!("residue {check}: {error}")))?;
+            if !names_a_row(&row) {
+                return Err(broke(
+                    id,
+                    &format!("residue {check} names row \"{row}\", which is no matrix row"),
+                ));
+            }
+            rows.push(row);
+        }
+        // A residue with no row is a check nothing cites, and a check
+        // nothing cites is a check to retire or delete, not excuse.
+        if rows.is_empty() {
+            return Err(broke(
+                id,
+                &format!("residue {check} names no row, so nothing is waiting on it"),
+            ));
+        }
+        left.push(Residue {
+            check,
+            rows,
+            why: text(&held, "why", "a residue entry", id)?,
+        });
+    }
+    Ok(left)
 }
 
 fn step_of(step: &Table, id: &str) -> Result<Step, String> {

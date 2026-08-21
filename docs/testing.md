@@ -251,6 +251,41 @@ rather than a hope.
 A command the file does not spell out is refused too. A guard that
 cannot read a command cannot vouch for it.
 
+## Retiring a shell drill
+
+A scenario that takes a shell drill's ground says which checks it
+took, in its own header:
+
+```lua
+retires = { "13.5", "13.6" },
+residue = {
+    { check = "14.3", rows = { "C07-06" }, why = "a wall-clock budget is real-world only" },
+},
+```
+
+`retires` names one check each, never a range: a range would cover
+checks nobody read. `residue` is for a check the scenario tier cannot
+make, and it names the claims matrix rows that go on citing it, so a
+check left behind is left behind out loud.
+
+`drills retire --all` reads every `check` line in every drill script
+and holds the two lists against them. A drill nothing claims is
+untouched. A drill some scenario claims part of must be accounted for
+whole: a check in neither list is a claim about niwa that is about to
+stop being made, and the survey is red until it is one or the other.
+`make verify` runs it. A drill file is deleted on a green
+`drills retire NN` and never in the commit that claims its checks.
+
+A claim naming a check its drill does not make is a red gate in
+`make check` as well, so it is caught before the slow gate runs. A
+drill already deleted is judged by neither: its checks were held
+against it while it stood, which is the only time they could be.
+
+`drills run --citations json` prints what every scenario cites, what
+the laws read on its machine, what it retires and what it leaves
+behind, and the checks each drill still makes. The claims matrix's own
+checker reads that document.
+
 ## Harvesting the contracts
 
 `drills harvest <dir>` writes the contracts' raw material. It runs
@@ -277,6 +312,15 @@ that a scenario machine would resolve past its shims is caught here.
 The drills reach `cat`, `touch` and `mkdir` that way in drill 13, and
 `nvim`, `ssh-keygen` and `rustup` twice in drill 10, and a harvest
 reports each of those shapes as new.
+
+`drills harvest --check` writes nothing and answers one question: is
+every shape the drills produced either held by a contract entry or
+written down in `drills/contracts/EXEMPT.luau`? That file carries one
+line per interior shape, with the drill and the config line that
+spawns it. A shape in neither is a refusal, and so is a line in
+`EXEMPT.luau` that no drill produces any more, because the list
+shrinks as drills retire. `make verify` runs the check, which is what
+makes a new spawn visible the day it lands.
 
 ## Time knobs
 
