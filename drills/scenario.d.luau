@@ -74,19 +74,32 @@ export type World = { [string]: Wound }
 -- drills/contracts/knobs.luau.
 export type Knobs = { [string]: string }
 
+-- One check a scenario leaves behind with its shell drill, and why.
+-- `rows` names the matrix rows still waiting on that check, so a row
+-- that lost its citation is a red gate.
+export type Residue = {
+	check: string,
+	rows: { string },
+	why: string,
+}
+
 export type Header = {
 	name: string,
 	cites: { string },
 	base: string,
 	knobs: Knobs?,
 	world: World?,
+	retires: { string }?,
+	residue: { Residue }?,
 	steps: { Step },
 }
 
 -- The header. `name` is the file's stem, `cites` names claims matrix
 -- rows, `base` is the machine the scenario starts from, `knobs` are
 -- the clocks this machine shortens, `world` is how that machine
--- misbehaves.
+-- misbehaves. `retires` names the shell-drill checks this scenario
+-- takes over, one check each and never a range; `residue` names the
+-- ones it cannot.
 declare function scenario(header: Header): Header
 
 -- The machine the scenarios run against. Naming it is what pins the
