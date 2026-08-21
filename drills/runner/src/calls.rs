@@ -88,23 +88,28 @@ fn read(control: &Path) -> Result<Vec<Call>, Trouble> {
 }
 
 fn count(ledger: &[Call], pattern: Option<&str>, wanted: usize) -> Result<(), Trouble> {
-    let matched = tally(ledger, pattern)?;
+    let matched = tally(ledger, pattern, None)?;
     if matched.len() == wanted {
         return Ok(());
     }
+    let named = if matched.is_empty() || matched.len() > LISTED {
+        String::new()
+    } else {
+        let spelled: Vec<String> = matched
+            .iter()
+            .map(|place| format!("`{}`", asked(&ledger[*place])))
+            .collect();
+        format!(": {}", spelled.join(", "))
+    };
     Err(Trouble::plain(
-        format!(
-            "the ledger holds {} of them{}",
-            matched.len(),
-            listed(ledger, &matched)
-        ),
+        format!("the ledger holds {} of them{named}", matched.len()),
         format!("the scenario expects {wanted}"),
     ))
 }
 
 fn before(ledger: &[Call], pattern: Option<&str>, other: &str) -> Result<(), Trouble> {
-    let first = tally(ledger, pattern)?;
-    let second = tally(ledger, Some(other))?;
+    let first = tally(ledger, pattern, None)?;
+    let second = tally(ledger, Some(other), None)?;
     let (Some(first), Some(second)) = (first.first(), second.first()) else {
         return Err(Trouble::plain(
             "one of them was never asked for".to_string(),
@@ -124,8 +129,8 @@ fn before(ledger: &[Call], pattern: Option<&str>, other: &str) -> Result<(), Tro
 }
 
 fn unchanged(ledger: &[Call], pattern: Option<&str>, step: u32) -> Result<(), Trouble> {
-    let matched = tally(ledger, pattern)?;
-    let Some(place) = matched.into_iter().find(|place| ledger[*place].step > step) else {
+    let matched = tally(ledger, pattern, Some(step))?;
+    let Some(place) = matched.into_iter().next() else {
         return Ok(());
     };
     Err(Trouble::plain(
@@ -146,63 +151,70 @@ fn none(ledger: &[Call], step: u32) -> Result<(), Trouble> {
 
 /// Which lines the pattern holds, by their place in the ledger.
 ///
+/// `after` narrows the ledger to the calls the query is about. A line
+/// from before that step answers nothing, and a truncated one from
+/// before it must not refuse the query either.
+///
 /// A line the cap cut is answered by neither yes nor no: the words it
 /// lost may be the words the pattern wanted. It is named instead.
-fn tally(ledger: &[Call], pattern: Option<&str>) -> Result<Vec<usize>, Trouble> {
+fn tally(
+    ledger: &[Call],
+    pattern: Option<&str>,
+    after: Option<u32>,
+) -> Result<Vec<usize>, Trouble> {
+    // A query with no pattern is about every call, and an empty word
+    // list begins every invocation.
+    let words: Vec<&str> = pattern
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .collect();
     let mut matched = Vec::new();
     for (place, call) in ledger.iter().enumerate() {
-        let asked = asked(call);
-        let Some(pattern) = pattern else {
-            matched.push(place);
+        if after.is_some_and(|step| call.step <= step) {
             continue;
-        };
-        if whole_words(&asked, pattern) {
+        }
+        let elements = elements(call);
+        if elements.starts_with(&words) {
             matched.push(place);
-        } else if call.truncated && whole_words(pattern, &asked) {
+        } else if call.truncated && words.starts_with(&elements) {
             return Err(Trouble::plain(
-                format!("the ledger's line for `{asked}` lost words to the line cap"),
-                format!("a query for \"{pattern}\" reads argv the ledger kept whole"),
+                format!(
+                    "the ledger's line for `{}` lost words to the line cap",
+                    asked(call)
+                ),
+                format!(
+                    "a query for \"{}\" reads argv the ledger kept whole",
+                    words.join(" ")
+                ),
             ));
         }
     }
     Ok(matched)
 }
 
-/// Does the text begin with the prefix, on a word boundary? A pattern
-/// covers a longer invocation of the same shape, and never matches
-/// inside a word: `brew install` holds `brew install hello`, and
-/// `hello` holds neither.
-fn whole_words(text: &str, prefix: &str) -> bool {
-    text == prefix
-        || text
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with(' '))
+/// The tool and its arguments, one element each.
+///
+/// A pattern is matched against these and never against the printed
+/// line, so no pattern can match across the boundary between two of
+/// them: `osascript -e {script}` carries a whole script, spaces and
+/// all, in one element. A pattern is split on its own spaces, so it
+/// cannot name an element that holds one; it names the elements
+/// before it and covers the rest of the invocation.
+fn elements(call: &Call) -> Vec<&str> {
+    std::iter::once(call.tool.as_str())
+        .chain(call.argv.iter().map(String::as_str))
+        .collect()
 }
 
 /// The invocation as a person would retype it, the same string the
 /// shim's own refusal prints.
 fn asked(call: &Call) -> String {
-    let mut asked = call.tool.clone();
-    for arg in &call.argv {
-        asked.push(' ');
-        asked.push_str(arg);
-    }
-    asked
+    elements(call).join(" ")
 }
 
-/// The calls that matched, when there are few enough to read.
+/// How many matched calls a report names. Four whole invocations fit
+/// the one line it gives them.
 const LISTED: usize = 4;
-
-fn listed(ledger: &[Call], matched: &[usize]) -> String {
-    if matched.is_empty() || matched.len() > LISTED {
-        return String::new();
-    }
-    let spelled: Vec<String> = matched
-        .iter()
-        .map(|place| format!("`{}`", asked(&ledger[*place])))
-        .collect();
-    format!(": {}", spelled.join(", "))
-}
 
 #[cfg(test)]
 mod tests {
@@ -224,7 +236,7 @@ mod tests {
 
     /// Where a pattern matched, for a ledger that can answer.
     fn held(ledger: &[Call], pattern: Option<&str>) -> Vec<usize> {
-        tally(ledger, pattern).ok().unwrap()
+        tally(ledger, pattern, None).ok().unwrap()
     }
 
     fn ledger() -> Vec<Call> {
@@ -275,12 +287,37 @@ mod tests {
     fn a_truncated_line_is_named_and_never_answered() {
         let mut cut = call("brew", &["install"], 2);
         cut.truncated = true;
-        let trouble = tally(&[cut], Some("brew install broken")).unwrap_err();
+        let trouble = tally(&[cut], Some("brew install broken"), None).unwrap_err();
         assert!(
             trouble.happened.contains("lost words to the line cap"),
             "{}",
             trouble.happened
         );
+    }
+
+    /// A pattern is matched element by element, so no word of it can
+    /// spill into the next argument. The script `-e` carries is one
+    /// element, spaces and all: a pattern reaches the elements before
+    /// it and stops there.
+    #[test]
+    fn a_pattern_never_matches_across_an_argv_word() {
+        let ledger = [call("osascript", &["-e", "tell app \"Finder\" to quit"], 2)];
+        assert_eq!(held(&ledger, Some("osascript -e")), [0]);
+        assert!(held(&ledger, Some("osascript -e tell")).is_empty());
+        assert!(
+            held(&ledger, Some("osascript -e tell app \"Finder\" to quit")).is_empty(),
+            "a pattern spelled the words inside one argument"
+        );
+    }
+
+    /// A line the cap cut before the step a query asks about cannot
+    /// be the call that query is looking for, so it must not refuse
+    /// the answer either.
+    #[test]
+    fn an_early_truncated_line_does_not_refuse_a_later_window() {
+        let mut cut = call("brew", &["install"], 2);
+        cut.truncated = true;
+        assert!(unchanged(&[cut], Some("brew install broken"), 3).is_ok());
     }
 
     #[test]

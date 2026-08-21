@@ -7,7 +7,9 @@
 //!
 //! The order the lines land in is the order the calls were made,
 //! which C11-01 makes program order. What this proves is the file:
-//! sixteen shims at once, sixteen whole lines.
+//! sixteen shims at once, sixteen whole lines. They are held at a
+//! gate the parent opens once every one of them is running, so the
+//! appends overlap.
 //!
 //! It runs as an integration test because the shim is a real binary
 //! it has to spawn, and cargo builds and names a binary for an
@@ -53,6 +55,12 @@ const INVENTORY: &str = r#"{
 /// resource it can read ahead, so a dozen is an ordinary morning.
 const AT_ONCE: usize = 16;
 
+/// Every shim waits on this file before it runs, so the appends
+/// overlap instead of following each other down the spawn loop. The
+/// gate is checked every hundredth of a second, which is far shorter
+/// than the spawns it is waiting for and far longer than a poll costs.
+const GATE: &str = "start";
+
 #[test]
 fn a_ledger_many_shims_wrote_at_once_holds_every_line() {
     let machine = tempfile::tempdir().expect("a machine to write on");
@@ -67,18 +75,30 @@ fn a_ledger_many_shims_wrote_at_once_holds_every_line() {
     std::os::unix::fs::symlink(Path::new(env!("CARGO_BIN_EXE_niwa-drill-shim")), &brew)
         .expect("brew linked to the shim");
 
-    // Every shim starts before any of them is waited on.
+    // A shell holds each shim at the gate and then becomes it, so no
+    // shim can finish before the last one has started.
+    let gate = root.join(GATE);
+    let held = format!(
+        "until [ -e '{}' ]; do sleep 0.01; done; exec '{}' outdated --quiet",
+        gate.display(),
+        brew.display()
+    );
     let mut shims: Vec<std::process::Child> = (0..AT_ONCE)
         .map(|_| {
-            Command::new(&brew)
-                .args(["outdated", "--quiet"])
+            Command::new("/bin/sh")
+                .args(["-c", &held])
                 .env_clear()
                 .env("HOME", root.join("home"))
                 .env("NIWA_DRILL_DIR", &control)
+                // An instrumented shim writes its coverage profile
+                // where this points, and the default is the working
+                // directory the test runs in.
+                .env("LLVM_PROFILE_FILE", root.join("%p-%m.profraw"))
                 .spawn()
                 .expect("a shim to run")
         })
         .collect();
+    std::fs::write(&gate, "go").expect("the gate to open");
     for running in &mut shims {
         assert!(running.wait().expect("a shim to finish").success());
     }
