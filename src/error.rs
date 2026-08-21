@@ -188,6 +188,10 @@ impl Error {
                     "seal it with `niwa add secret <name>`, or store it with `security add-generic-password -s niwa -a <name> -w`"
                         .to_string(),
                 );
+                // The fourth question. A secret is looked for while
+                // the plan is still being drawn, so the run stops
+                // with the machine as it was.
+                lines.push("nothing changed · the plan stops before any work".to_string());
                 lines
             }
             Self::NeedsWalk => {
