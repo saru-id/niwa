@@ -212,13 +212,14 @@ impl Error {
                 // The fourth question, and the two passes answer it
                 // differently. A secret looked for while the plan is
                 // being drawn stops the run with the machine as it
-                // was; one looked for while the plan is being carried
-                // out stops it with part of that plan already done.
+                // was. One looked for while the plan is being carried
+                // out stops it with whatever the run reached still on
+                // the machine, and that may be nothing. How much it
+                // was is apply's own count, on the line after this
+                // one.
                 lines.push(match during {
                     Stage::Plan => "nothing changed · the plan stops before any work".to_string(),
-                    Stage::Apply => {
-                        "some of the plan already landed · re-run to continue".to_string()
-                    }
+                    Stage::Apply => "work already done is kept · re-run to continue".to_string(),
                 });
                 lines
             }

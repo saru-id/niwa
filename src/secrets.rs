@@ -82,9 +82,11 @@ fn search(
                         }
                         // The file is there and will not open: that is
                         // a key problem, not an absence, and the words
-                        // must send the person to the key.
+                        // must send the person to the key. Every line
+                        // here follows the words "looked in", so this
+                        // one reads on from them.
                         _ => looked.push(format!(
-                            "secrets/{name}.age exists but did not decrypt · is this machine's sealing key the repo's? (`niwa seal-key restore`)"
+                            "secrets/{name}.age, which is there and did not open · is this machine's sealing key the repo's? (`niwa seal-key restore`)"
                         )),
                     }
                 }
