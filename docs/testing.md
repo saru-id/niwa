@@ -67,6 +67,20 @@ The drills reach `cat`, `touch` and `mkdir` that way in drill 13, and
 excuses a tool reached that way from having a contract, so a harvest
 reports each of those shapes as new.
 
+## Time knobs
+
+Two environment variables shorten niwa's clock for a test. Neither is
+part of the tool's interface, and nothing outside the testing tiers
+sets one.
+
+- `NIWA_DEADLINE_CAP` holds every child process to at most the
+  duration it names, for example `5s`. A batch install is allowed
+  thirty minutes and an editor session a day, so a test that proves
+  niwa survives a wedged tool needs a shorter clock. The cap only
+  ever shortens a deadline. `src/util/proc.rs` reads it.
+- `NIWA_PROGRESS_EVERY` sets the seconds between progress lines on a
+  run whose output is not a terminal. `src/verbs/apply.rs` reads it.
+
 ## Subprocess coverage
 
 Integration tests clear the environment before spawning the binary.

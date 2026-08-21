@@ -112,6 +112,23 @@ impl Drain {
 /// grandchild forfeits the tail instead of the run.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
+/// The one deadline a test may shorten. A batch install is allowed
+/// thirty minutes and an editor session a day, so a test that proves
+/// niwa survives a wedged tool cannot wait the real clock out. The
+/// variable belongs to the testing tiers; `docs/testing.md` names it.
+fn capped(deadline: Duration) -> Duration {
+    cap(deadline, std::env::var_os("NIWA_DEADLINE_CAP").as_deref())
+}
+
+/// A cap only ever shortens. A value that names no duration is a
+/// value nobody can act on, and leaves the deadline as it was.
+fn cap(deadline: Duration, spelled: Option<&std::ffi::OsStr>) -> Duration {
+    spelled
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(crate::util::parse_duration)
+        .map_or(deadline, |held| deadline.min(held))
+}
+
 /// Poll one child to completion under its deadline: the one wait in
 /// this module. `None` means the clock ran out (the child is killed
 /// and reaped) or the wait itself failed.
@@ -120,7 +137,7 @@ fn wait_deadline(
     deadline: Duration,
     poll: Duration,
 ) -> Option<std::process::ExitStatus> {
-    let deadline = Instant::now() + deadline;
+    let deadline = Instant::now() + capped(deadline);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
@@ -317,6 +334,23 @@ mod tests {
         );
         assert_eq!(answer.as_deref(), Some("done"));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_deadline_cap_only_ever_shortens() {
+        use std::ffi::OsStr;
+        let half_hour = Duration::from_mins(30);
+        assert_eq!(cap(half_hour, None), half_hour);
+        assert_eq!(
+            cap(half_hour, Some(OsStr::new("5s"))),
+            Duration::from_secs(5)
+        );
+        // Already shorter than the cap: the caller's own deadline wins.
+        let second = Duration::from_secs(1);
+        assert_eq!(cap(second, Some(OsStr::new("5s"))), second);
+        // A value that names no duration is one nobody can act on.
+        assert_eq!(cap(half_hour, Some(OsStr::new("soon"))), half_hour);
+        assert_eq!(cap(half_hour, Some(OsStr::new(""))), half_hour);
     }
 
     #[test]
