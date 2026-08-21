@@ -816,11 +816,7 @@ fn tokens(text: &str) -> Vec<String> {
             break;
         };
         let word = &rest[..close];
-        if !word.is_empty()
-            && word
-                .chars()
-                .all(|held| held.is_ascii_lowercase() || held == '_')
-        {
+        if crate::inventory::names_a_fact(word) {
             found.push(word.to_string());
         }
         rest = &rest[close + 1..];

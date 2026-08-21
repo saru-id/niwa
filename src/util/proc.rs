@@ -116,6 +116,7 @@ const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// thirty minutes and an editor session a day, so a test that proves
 /// niwa survives a wedged tool cannot wait the real clock out. The
 /// variable belongs to the testing tiers; `docs/testing.md` names it.
+/// Every child waits under it but one, and `bounded_tty` says why.
 fn capped(deadline: Duration) -> Duration {
     cap(deadline, std::env::var_os("NIWA_DEADLINE_CAP").as_deref())
 }
@@ -129,15 +130,24 @@ fn cap(deadline: Duration, spelled: Option<&std::ffi::OsStr>) -> Duration {
         .map_or(deadline, |held| deadline.min(held))
 }
 
-/// Poll one child to completion under its deadline: the one wait in
-/// this module. `None` means the clock ran out (the child is killed
-/// and reaped) or the wait itself failed.
+/// Poll one child to completion under its deadline, with the cap a
+/// test may shorten it by. `None` means the clock ran out (the child
+/// is killed and reaped) or the wait itself failed.
 fn wait_deadline(
     child: &mut std::process::Child,
     deadline: Duration,
     poll: Duration,
 ) -> Option<std::process::ExitStatus> {
-    let deadline = Instant::now() + capped(deadline);
+    wait_until(child, capped(deadline), poll)
+}
+
+/// The one wait in this module, on the deadline as given.
+fn wait_until(
+    child: &mut std::process::Child,
+    deadline: Duration,
+    poll: Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + deadline;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
@@ -185,8 +195,14 @@ pub fn bounded_output(program: &str, args: &[&str], deadline: Duration) -> Optio
 }
 
 /// Run a quiet program that must see the caller's terminal on its
-/// standard input — stty is the one caller. Output is discarded;
-/// the deadline holds like everywhere else.
+/// standard input — stty is the one caller. Output is discarded; the
+/// deadline holds like everywhere else.
+///
+/// The cap does not reach here. `stty echo` is what gives a terminal
+/// its echo back. A deadline short enough to kill that call leaves
+/// the person typing blind in their own shell, and that is damage to
+/// the machine rather than a timeout. These calls take milliseconds,
+/// so the deadline the caller names is safeguard enough.
 pub fn bounded_tty(program: &str, args: &[&str], deadline: Duration) -> Option<i32> {
     let mut child = Command::new(resolve(program)?)
         .args(args)
@@ -196,7 +212,7 @@ pub fn bounded_tty(program: &str, args: &[&str], deadline: Duration) -> Option<i
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    wait_deadline(&mut child, deadline, Duration::from_millis(10))?.code()
+    wait_until(&mut child, deadline, Duration::from_millis(10))?.code()
 }
 
 /// Run a program that owns the terminal — the one shape an $EDITOR

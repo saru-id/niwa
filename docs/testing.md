@@ -106,9 +106,17 @@ sets one.
   duration it names, for example `5s`. A batch install is allowed
   thirty minutes and an editor session a day, so a test that proves
   niwa survives a wedged tool needs a shorter clock. The cap only
-  ever shortens a deadline. `src/util/proc.rs` reads it.
+  ever shortens a deadline. One path is out of its reach: the `stty`
+  call that gives a terminal its echo back. A cap that killed it
+  would leave the person typing blind in their own shell, which is
+  damage to the machine rather than a timeout. `src/util/proc.rs`
+  reads the variable.
 - `NIWA_PROGRESS_EVERY` sets the seconds between progress lines on a
   run whose output is not a terminal. `src/verbs/apply.rs` reads it.
+
+A release binary reads both variables too. Nothing keeps them out of
+a shipped build. They are named nowhere but here, and nothing outside
+the testing tiers sets one.
 
 `drills/contracts/knobs.luau` names both, with the code that reads
 each and the value a scenario machine sets. The runner reads that

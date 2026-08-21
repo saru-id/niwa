@@ -71,14 +71,18 @@ fn main() -> ExitCode {
 /// Answer one invocation from the machine's contracts.
 fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, String> {
     let inventory = read(&control.join("inventory.json"))?;
-    let held = inventory.tools.iter().find(|held| held.name == tool);
-    let matched: Vec<(&Entry, Bindings)> = held
-        .into_iter()
-        .flat_map(|held| &held.entries)
-        .filter_map(|entry| entry.binds(args).map(|bound| (entry, bound)))
+    // The tool travels with the entry that matched. An entry only
+    // matches when a contract names this tool, so a tool nothing
+    // names and an argv nothing holds are one refusal, written once.
+    let matched: Vec<(&Tool, &Entry, Bindings)> = inventory
+        .tools
+        .iter()
+        .filter(|held| held.name == tool)
+        .flat_map(|held| held.entries.iter().map(move |entry| (held, entry)))
+        .filter_map(|(held, entry)| entry.binds(args).map(|bound| (held, entry, bound)))
         .collect();
-    let (entry, bound) = match matched.as_slice() {
-        [held] => held,
+    let (held, entry, bound) = match matched.as_slice() {
+        [one] => one,
         [] => {
             return Err(format!(
                 "drills/contracts/{tool}.luau holds no entry for it"
@@ -90,16 +94,11 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
                 ambiguous.len(),
                 ambiguous
                     .iter()
-                    .map(|(entry, _)| entry.name.as_str())
+                    .map(|(_, entry, _)| entry.name.as_str())
                     .collect::<Vec<&str>>()
                     .join(", ")
             ));
         }
-    };
-    let Some(held) = held else {
-        return Err(format!(
-            "drills/contracts/{tool}.luau holds no entry for it"
-        ));
     };
     let uid = uid(control).ok_or("the machine's own user id could not be read")?;
     let facts = facts(held, bound, uid);
@@ -151,8 +150,8 @@ fn read(path: &Path) -> Result<Inventory, String> {
 }
 
 /// The step the machine is on. The runner writes it before each step,
-/// so a behavior's window is a range of steps and healing is nothing
-/// more than the window ending.
+/// so a behavior covers one step and healing is nothing more than
+/// that step passing.
 fn step(control: &Path) -> u32 {
     std::fs::read_to_string(control.join("step"))
         .ok()
@@ -371,11 +370,15 @@ fn answer(
 ) -> Result<ExitCode, String> {
     match &entry.answer {
         Answer::Says(clauses) => {
-            let clause = clauses
-                .iter()
-                .find(|clause| holds(&clause.when, tool, facts))
-                .ok_or_else(|| format!("entry {} answered nothing", entry.name))?;
-            Ok(reply(&clause.respond, facts))
+            let mut spoken = None;
+            for clause in clauses {
+                if holds(&clause.when, tool, facts)? {
+                    spoken = Some(clause);
+                    break;
+                }
+            }
+            let clause = spoken.ok_or_else(|| format!("entry {} answered nothing", entry.name))?;
+            reply(&clause.respond, facts)
         }
         Answer::Each {
             label,
@@ -391,13 +394,17 @@ fn answer(
             for word in words {
                 let mut facts = facts.clone();
                 facts.insert("item".to_string(), word.clone());
-                let Some(clause) = clauses
-                    .iter()
-                    .find(|clause| holds(&clause.when, tool, &facts))
-                else {
+                let mut spoken = None;
+                for clause in clauses {
+                    if holds(&clause.when, tool, &facts)? {
+                        spoken = Some(clause);
+                        break;
+                    }
+                }
+                let Some(clause) = spoken else {
                     continue;
                 };
-                said.push_str(&filled(&clause.stderr, &facts));
+                said.push_str(&filled(&clause.stderr, &facts)?);
                 if clause.failed {
                     failed = true;
                     continue;
@@ -427,15 +434,17 @@ fn speak(
         .refusals
         .get(named)
         .ok_or_else(|| format!("drills/contracts/{}.luau holds no {named}", tool.name))?;
-    Ok(reply(respond, facts))
+    reply(respond, facts)
 }
 
-fn holds(when: &Predicate, tool: &Tool, facts: &BTreeMap<String, String>) -> bool {
+fn holds(when: &Predicate, tool: &Tool, facts: &BTreeMap<String, String>) -> Result<bool, String> {
     match when {
-        Predicate::Otherwise => true,
+        Predicate::Otherwise => Ok(true),
         Predicate::FixtureHolds { fixture, value } => {
-            let wanted = filled(value, facts);
-            matches!(tool.fixtures.get(fixture), Some(Fixture::List(held)) if held.contains(&wanted))
+            let wanted = filled(value, facts)?;
+            Ok(
+                matches!(tool.fixtures.get(fixture), Some(Fixture::List(held)) if held.contains(&wanted)),
+            )
         }
     }
 }
@@ -443,36 +452,62 @@ fn holds(when: &Predicate, tool: &Tool, facts: &BTreeMap<String, String>) -> boo
 /// A real install leaves a receipt, and niwa reads the receipt rather
 /// than the installer's exit code. An effect is how a contract leaves
 /// one.
-fn lay(effect: &Effect, facts: &BTreeMap<String, String>) -> std::io::Result<()> {
+fn lay(effect: &Effect, facts: &BTreeMap<String, String>) -> Result<(), String> {
     match effect {
         Effect::Write { path, content } => {
-            let path = PathBuf::from(filled(path, facts));
+            let path = PathBuf::from(filled(path, facts)?);
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
-            std::fs::write(path, filled(content, facts))
+            std::fs::write(path, filled(content, facts)?).map_err(|error| error.to_string())
         }
     }
 }
 
 /// What the entry says, on the streams the caller reads, with this
 /// machine's own facts in place of the words that name them.
-fn reply(respond: &Respond, facts: &BTreeMap<String, String>) -> ExitCode {
-    print!("{}", filled(&respond.stdout, facts));
-    eprint!("{}", filled(&respond.stderr, facts));
+fn reply(respond: &Respond, facts: &BTreeMap<String, String>) -> Result<ExitCode, String> {
+    let stdout = filled(&respond.stdout, facts)?;
+    let stderr = filled(&respond.stderr, facts)?;
+    print!("{stdout}");
+    eprint!("{stderr}");
     let _ = std::io::stdout().flush();
-    ExitCode::from(respond.exit)
+    Ok(ExitCode::from(respond.exit))
 }
 
-/// One piece of text with the machine's facts written into it. The
-/// contract loader has already refused every `{name}` no fact
-/// answers, so what is left here is a substitution and nothing else.
-fn filled(text: &str, facts: &BTreeMap<String, String>) -> String {
-    let mut held = text.to_string();
-    for (name, value) in facts {
-        held = held.replace(&format!("{{{name}}}"), value);
+/// One piece of text with the machine's facts written into it.
+///
+/// One left-to-right scan, and a value written in is never scanned
+/// again. A fact whose value spells another fact's name stays the
+/// words that fact holds.
+///
+/// A `{name}` nothing answers stops the call. The contract loader
+/// refuses those already, so reaching one here means the inventory
+/// and the loader disagree, and a name that landed in a tool's output
+/// would read as something the tool said.
+fn filled(text: &str, facts: &BTreeMap<String, String>) -> Result<String, String> {
+    let mut held = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        held.push_str(&rest[..open]);
+        rest = &rest[open + 1..];
+        let named = rest.find('}').map(|close| &rest[..close]);
+        if let Some(name) = named {
+            if let Some(value) = facts.get(name) {
+                held.push_str(value);
+                rest = &rest[name.len() + 1..];
+                continue;
+            }
+            if inventory::names_a_fact(name) {
+                return Err(format!("nothing on this machine answers {{{name}}}"));
+            }
+        }
+        // A receipt's own JSON is braces, and none of it names a
+        // fact. The brace is text, and the scan carries on inside it.
+        held.push('{');
     }
-    held
+    held.push_str(rest);
+    Ok(held)
 }
 
 /// The four questions, in order, and a durable copy of them.
@@ -569,6 +604,8 @@ fn append(path: &Path, line: &str) {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+
     use super::*;
 
     fn words(spelled: &[&str]) -> Vec<String> {
@@ -623,9 +660,9 @@ mod tests {
     #[test]
     fn a_response_carries_the_machines_own_facts() {
         let facts = machine(&[("uid", "502"), ("item", "hello"), ("version", "1.0.0")]);
-        assert_eq!(filled("{uid}\n", &facts), "502\n");
+        assert_eq!(filled("{uid}\n", &facts).unwrap(), "502\n");
         assert_eq!(
-            filled("Cellar/{item}/{version}", &facts),
+            filled("Cellar/{item}/{version}", &facts).unwrap(),
             "Cellar/hello/1.0.0"
         );
     }
@@ -636,9 +673,31 @@ mod tests {
     fn a_brace_that_names_no_fact_is_left_alone() {
         let facts = machine(&[("uid", "502")]);
         assert_eq!(
-            filled("{\"installed_on_request\":true}", &facts),
+            filled("{\"installed_on_request\":true}", &facts).unwrap(),
             "{\"installed_on_request\":true}"
         );
+        assert_eq!(filled("a { b } c", &facts).unwrap(), "a { b } c");
+        assert_eq!(filled("half {open", &facts).unwrap(), "half {open");
+    }
+
+    /// A package could be called anything, `{version}` included. What
+    /// a fact holds is words, and the scan never reads them again.
+    #[test]
+    fn a_value_that_spells_another_fact_is_not_read_again() {
+        let facts = machine(&[("item", "{version}"), ("version", "1.0.0")]);
+        assert_eq!(
+            filled("Cellar/{item}/{version}", &facts).unwrap(),
+            "Cellar/{version}/1.0.0"
+        );
+    }
+
+    /// A name nothing answers would land in a tool's output looking
+    /// like the tool said it. It stops the call instead.
+    #[test]
+    fn a_name_no_fact_answers_stops_the_call() {
+        let facts = machine(&[("uid", "502")]);
+        let refused = filled("Cellar/{item}", &facts).unwrap_err();
+        assert!(refused.contains("answers {item}"), "{refused}");
     }
 
     #[test]

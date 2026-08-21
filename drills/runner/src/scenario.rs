@@ -182,7 +182,7 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
     Ok(words)
 }
 
-/// The six ways a tool can be wrong. `slow` takes the time it wastes;
+/// The five ways a tool can be wrong. `slow` takes the time it wastes;
 /// the rest are told by their names.
 fn behavior_word(lua: &Lua) -> mlua::Result<Table> {
     let behavior = lua.create_table()?;

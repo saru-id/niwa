@@ -33,10 +33,14 @@ return scenario {
 			tty = {
 				expect "1 of 4",
 				-- Three settled and five seconds gone is when an
-				-- estimate stops being noise wearing a number.
-				expect "~",
-				expect "left",
-				expect "checklist: 1 items open",
+				-- estimate stops being noise wearing a number, and
+				-- the fourth settle ends the run. So the third tick
+				-- is the only one that can carry an estimate, and
+				-- these words sit on that line. A bare `~` would
+				-- pass on any line that happened to hold one.
+				expect "3 of 4",
+				expect "· ~",
+				expect "left · checklist: 1 items open",
 			},
 		},
 	},

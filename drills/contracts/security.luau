@@ -39,6 +39,14 @@ return contract {
 			},
 		},
 
+		-- The value itself, asked for only when a run applies a
+		-- secret. No scenario does, so this entry always refuses, and
+		-- only the entry above reads the `held` fixture.
+		--
+		-- A scenario that starts applying secrets finds that out
+		-- loudly. The keychain answers nothing, the age file is not
+		-- there either, and the plan fails naming both places it
+		-- looked.
 		entry {
 			name = "keychain-read",
 			cite = "src/secrets.rs:keychain_read",

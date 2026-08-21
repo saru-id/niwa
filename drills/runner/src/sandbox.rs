@@ -51,8 +51,8 @@ impl Sandbox {
     }
 
     /// The step the machine is on. The shim reads this file per
-    /// invocation, so a behavior's window is a range of steps and
-    /// healing is the window ending.
+    /// invocation, so a behavior covers one step and healing is that
+    /// step passing.
     pub fn at_step(&self, number: usize) -> Result<(), String> {
         std::fs::write(self.control().join("step"), number.to_string())
             .map_err(|error| format!("the step was not written: {error}"))

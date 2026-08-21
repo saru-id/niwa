@@ -206,6 +206,21 @@ impl Kind {
 /// What every word of an invocation shape bound.
 pub type Bindings = BTreeMap<String, Vec<String>>;
 
+/// Does this word between braces name a fact?
+///
+/// One rule answers for both sides. The loader refuses a contract
+/// naming a fact nothing holds, and the shim refuses a template that
+/// reaches a machine still carrying one. Two rules would let a name
+/// pass the gate and land in a tool's output looking like the tool
+/// said it. A receipt's own JSON is braces, and nothing inside those
+/// is a plain lower-case word.
+pub fn names_a_fact(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|held| held.is_ascii_lowercase() || held == '_')
+}
+
 impl Entry {
     /// What this entry binds from that invocation, or nothing when it
     /// does not hold it. Literals match exactly and positionally; a
@@ -254,8 +269,9 @@ pub struct Respond {
 }
 
 /// One scenario's wound: a behavior, the entries it covers, and the
-/// step it covers them for. The window ending is how a world heals.
-#[derive(Serialize, Deserialize)]
+/// one step it covers them for. That step passing is how a world
+/// heals.
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Behaving {
     pub tool: String,
     pub entries: Vec<String>,

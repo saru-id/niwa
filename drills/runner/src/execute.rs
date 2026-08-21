@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::contract::Contracts;
-use crate::inventory::{Call, Violation};
+use crate::inventory::{Behaving, Call, Violation};
 use crate::pty;
 use crate::report::{Failure, Trouble};
 use crate::sandbox::Sandbox;
@@ -32,10 +32,7 @@ pub fn scenario(
         .render()
     };
     let behaviors = contracts.behaviors(&scenario.world).map_err(unbuilt)?;
-    let declared: Vec<(String, &'static str)> = behaviors
-        .iter()
-        .map(|held| (held.tool.clone(), held.behavior.spelled()))
-        .collect();
+    let declared = behaviors.clone();
     let sandbox = Sandbox::new(&scenario.id, contracts, behaviors).map_err(unbuilt)?;
     for (index, step) in scenario.steps.iter().enumerate() {
         let outcome = sandbox
@@ -78,7 +75,12 @@ pub fn scenario(
 /// fired. One that is missing means the entries the verb bound were
 /// never reached in that step, and the scenario passed on a world it
 /// only described.
-fn unfired(control: &Path, declared: &[(String, &'static str)]) -> Option<Trouble> {
+///
+/// A call answers for the binding that declared it and no other. The
+/// step it came on and the entry that took it are both that binding's
+/// own. Two bindings spelling one behavior word are two wounds, and
+/// one firing is not both of them.
+fn unfired(control: &Path, declared: &[Behaving]) -> Option<Trouble> {
     if declared.is_empty() {
         return None;
     }
@@ -90,12 +92,25 @@ fn unfired(control: &Path, declared: &[(String, &'static str)]) -> Option<Troubl
         .collect();
     let missing: Vec<String> = declared
         .iter()
-        .filter(|(tool, spelled)| {
-            !fired
-                .iter()
-                .any(|call| &call.tool == tool && call.behavior.as_deref() == Some(*spelled))
+        .filter(|held| {
+            !fired.iter().any(|call| {
+                call.tool == held.tool
+                    && call.step == held.step
+                    && call.behavior.as_deref() == Some(held.behavior.spelled())
+                    && call
+                        .entry
+                        .as_ref()
+                        .is_some_and(|entry| held.entries.contains(entry))
+            })
         })
-        .map(|(tool, spelled)| format!("{tool} {spelled}"))
+        .map(|held| {
+            format!(
+                "{} {} at step {}",
+                held.tool,
+                held.behavior.spelled(),
+                held.step
+            )
+        })
         .collect();
     if missing.is_empty() {
         return None;
@@ -282,6 +297,24 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
 
     use super::*;
+    use crate::inventory::Behavior;
+
+    fn wound(behavior: Behavior, entry: &str, step: u32) -> Behaving {
+        Behaving {
+            tool: "brew".to_string(),
+            entries: vec![entry.to_string()],
+            behavior,
+            step,
+        }
+    }
+
+    fn took(entry: &str, behavior: &str, step: u32) -> String {
+        format!(
+            "{{\"tool\":\"brew\",\"argv\":[\"install\",\"hello\"],\
+             \"entry\":\"{entry}\",\"behavior\":\"{behavior}\",\
+             \"step\":{step},\"ms\":0,\"truncated\":false}}\n"
+        )
+    }
 
     #[test]
     fn a_machine_with_no_refusals_has_no_trouble() {
@@ -294,18 +327,72 @@ mod tests {
         let machine = tempfile::tempdir().unwrap();
         std::fs::write(
             machine.path().join("calls.log"),
-            "{\"tool\":\"brew\",\"argv\":[\"install\",\"hello\"],\
-             \"entry\":\"install-formulae\",\"behavior\":\"hold_lock\",\
-             \"step\":3,\"ms\":0,\"truncated\":false}\n",
+            took("install-formulae", "hold_lock", 3),
         )
         .unwrap();
-        assert!(unfired(machine.path(), &[("brew".to_string(), "hold_lock")]).is_none());
+        assert!(
+            unfired(
+                machine.path(),
+                &[wound(Behavior::HoldLock, "install-formulae", 3)]
+            )
+            .is_none()
+        );
+    }
+
+    /// Two wounds spelled with one word are still two wounds. The
+    /// call that answered the first says nothing about the second.
+    #[test]
+    fn one_firing_does_not_answer_for_a_second_binding() {
+        let machine = tempfile::tempdir().unwrap();
+        std::fs::write(
+            machine.path().join("calls.log"),
+            took("install-formulae", "hold_lock", 3),
+        )
+        .unwrap();
+        let trouble = unfired(
+            machine.path(),
+            &[
+                wound(Behavior::HoldLock, "install-formulae", 3),
+                wound(Behavior::HoldLock, "install-casks", 5),
+            ],
+        )
+        .unwrap();
+        assert!(
+            trouble
+                .happened
+                .contains("nothing reached brew hold_lock at step 5"),
+            "{}",
+            trouble.happened
+        );
+    }
+
+    /// The same binding, the same step, and an entry the binding does
+    /// not cover. Another entry's firing is not this one's.
+    #[test]
+    fn a_call_on_an_entry_the_binding_misses_does_not_count() {
+        let machine = tempfile::tempdir().unwrap();
+        std::fs::write(
+            machine.path().join("calls.log"),
+            took("install-casks", "hold_lock", 3),
+        )
+        .unwrap();
+        assert!(
+            unfired(
+                machine.path(),
+                &[wound(Behavior::HoldLock, "install-formulae", 3)]
+            )
+            .is_some()
+        );
     }
 
     #[test]
     fn a_behavior_nothing_reached_names_itself() {
         let machine = tempfile::tempdir().unwrap();
-        let trouble = unfired(machine.path(), &[("brew".to_string(), "hang")]).unwrap();
+        let trouble = unfired(
+            machine.path(),
+            &[wound(Behavior::Hang, "install-formulae", 3)],
+        )
+        .unwrap();
         assert!(
             trouble.happened.contains("nothing reached brew hang"),
             "{}",

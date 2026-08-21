@@ -29,9 +29,14 @@ return contract {
 		},
 		-- A brew that says it worked and leaves nothing behind. The
 		-- receipt is what niwa believes, so this exits zero.
+		--
+		-- One wound covers every formula the invocation named, and
+		-- the refusal answers before the shim reads any of them. So
+		-- these words name no package. A name here would be the
+		-- wrong one the moment a scenario wounds another install.
 		garbage = {
 			exit = 0,
-			stderr = "==> Downloading https://ghcr.io/v2/homebrew/core/hello/manifests/1.0.0\n==> Pouring hello--1.0.0.bottle.tar.gz\nWarning: the post-install step did not finish\n",
+			stderr = "==> Downloading the bottle\n==> Pouring the bottle\nWarning: the post-install step did not finish\n",
 		},
 	},
 
