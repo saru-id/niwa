@@ -117,10 +117,24 @@ defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser >/dev/nul
 	fail "this image does not log a user in automatically" \
 		"turn auto-login on for admin in the guest, then run the recipe again"
 
+# --- what the build itself left -------------------------------------
+#
+# This recipe is run over a connection, and a connection leaves a key
+# behind. A key baked into an image is a credential every clone of it
+# would take, and every clone is a machine a scenario reaches. The
+# runner puts a key of its own into each guest it boots, so the image
+# needs none at all. known_hosts goes with it: it is a record of the
+# machines this build talked to, and no clone's business.
+rm -f "$HOME/.ssh/authorized_keys" "$HOME/.ssh/known_hosts"
+
 # --- the stamp ------------------------------------------------------
 #
 # It goes last. A build that stopped half-way leaves no stamp, and an
 # image with no stamp is one doctor refuses rather than one it trusts.
+#
+# Every byte of this file is in the stamp. Editing the recipe makes a
+# different machine, so `drills doctor` refuses the image built by the
+# recipe as it was until it is built again.
 printf '%s' "$STAMP" | sudo tee /etc/niwa-drill-image >/dev/null
 sudo chmod 444 /etc/niwa-drill-image
 
