@@ -33,19 +33,12 @@ const KILL_GRACE_MS: u64 = 2_000;
 /// above the cost of one waitpid.
 const STATUS_POLL_MS: u64 = 20;
 
-/// Run the command, answering the prompts the turns name.
+/// One command on a pseudo-terminal of its own.
 ///
-/// The pty reader restarts the deadline on every wait, so the budget
-/// is checked either side of each one, including the wait for the end
-/// of output and the poll for the exit status. The runner kills the
-/// command at the first overrun, which bounds a conversation by the
-/// budget plus one overrunning wait.
-pub fn converse(
-    command: Command,
-    turns: &[Turn],
-    deadline: Duration,
-) -> Result<Transcript, Trouble> {
-    let budget = Instant::now() + deadline;
+/// The reader gives every wait the whole deadline, so nothing here
+/// bounds the run. The caller's own budget does, checked either side
+/// of each wait.
+fn session(command: Command, deadline: Duration) -> Result<PtySession, Trouble> {
     let milliseconds = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
     let mut session = spawn_with_options(
         command,
@@ -60,6 +53,23 @@ pub fn converse(
         )
     })?;
     session.process_mut().set_kill_timeout(Some(KILL_GRACE_MS));
+    Ok(session)
+}
+
+/// Run the command, answering the prompts the turns name.
+///
+/// The pty reader restarts the deadline on every wait, so the budget
+/// is checked either side of each one, including the wait for the end
+/// of output and the poll for the exit status. The runner kills the
+/// command at the first overrun, which bounds a conversation by the
+/// budget plus one overrunning wait.
+pub fn converse(
+    command: Command,
+    turns: &[Turn],
+    deadline: Duration,
+) -> Result<Transcript, Trouble> {
+    let budget = Instant::now() + deadline;
+    let mut session = session(command, deadline)?;
 
     let mut text = String::new();
     for turn in turns {
@@ -135,20 +145,7 @@ pub fn converse(
 /// one still going at its deadline never reached it either.
 pub fn wounded(command: Command, deadline: Duration, control: &Path) -> Result<String, Trouble> {
     let budget = Instant::now() + deadline;
-    let milliseconds = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
-    let mut session = spawn_with_options(
-        command,
-        Options::new()
-            .timeout_ms(Some(milliseconds))
-            .strip_ansi_escape_codes(true),
-    )
-    .map_err(|error| {
-        Trouble::plain(
-            format!("the terminal did not open: {error}"),
-            "the step runs niwa on a pseudo-terminal".to_string(),
-        )
-    })?;
-    session.process_mut().set_kill_timeout(Some(KILL_GRACE_MS));
+    let mut session = session(command, deadline)?;
 
     let ready = control.join(crate::inventory::WOUND_READY);
     while !ready.exists() {
@@ -163,6 +160,14 @@ pub fn wounded(command: Command, deadline: Duration, control: &Path) -> Result<S
         }
         if Instant::now() > budget {
             let _ = session.process_mut().kill(Signal::SIGKILL);
+            // A call that froze between the last look and this one is
+            // standing there still. The shim is niwa's grandchild and
+            // outlives the run, and a failed scenario keeps its
+            // machine, so letting it go here is what keeps a frozen
+            // shim out of the snapshot a person reads. It is best
+            // effort. The wound that never fired is the failure this
+            // returns.
+            let _ = std::fs::write(control.join(crate::inventory::WOUND_RELEASED), "");
             return Err(Trouble {
                 happened: format!(
                     "the wound never fired, and the run was killed at its {} second deadline",
@@ -543,6 +548,9 @@ mod tests {
         assert_eq!(trouble.happened, "the run finished before the wound");
     }
 
+    /// A run the deadline killed is a failure, and the release still
+    /// goes out. A call that froze on the last look would otherwise
+    /// stand in the kept machine until its own bound ran out.
     #[test]
     fn a_wound_that_never_fired_is_a_failure() {
         let control = tempfile::tempdir().unwrap();
@@ -556,6 +564,7 @@ mod tests {
             "{}",
             trouble.happened
         );
+        assert!(control.path().join("wound-released").exists());
     }
 
     #[test]

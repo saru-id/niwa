@@ -111,7 +111,7 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
         && let Some(allowed) = wound(control)?
         && claim(control)? > allowed
     {
-        return freeze(control);
+        return freeze(control, tool);
     }
     let uid = uid(control).ok_or("the machine's own user id could not be read")?;
     let facts = facts(held, bound, uid);
@@ -194,11 +194,15 @@ const RENDEZVOUS: Duration = Duration::from_millis(5);
 /// Stand still until the runner has killed the run this call belongs
 /// to, then answer nothing.
 ///
+/// The report names the tool, because the frozen call leaves no other
+/// trace. It is the only word that says where the wound landed, and
+/// the runner holds a killed step to it.
+///
 /// The waiting is bounded for the same reason a hang is: a shim the
 /// runner forgot must not outlive the drills. `HANG` is longer than
 /// any deadline a drill machine allows.
-fn freeze(control: &Path) -> Result<ExitCode, String> {
-    std::fs::write(control.join(WOUND_READY), "")
+fn freeze(control: &Path, tool: &str) -> Result<ExitCode, String> {
+    std::fs::write(control.join(WOUND_READY), tool)
         .map_err(|error| format!("the wound was not reported: {error}"))?;
     let released = control.join(WOUND_RELEASED);
     let until = std::time::Instant::now() + HANG;

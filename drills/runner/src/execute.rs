@@ -64,7 +64,7 @@ pub fn scenario(
         let outcome = sandbox
             .at_step(index + 1, killed_after(step))
             .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
-            .and_then(|()| perform(step, &sandbox, &scenario.id, &inventoried));
+            .and_then(|()| perform(step, &sandbox, &scenario.id, &inventoried, index + 1));
         let taken = snapshot::take(sandbox.root());
         let (printed, refused) = match outcome {
             Ok(printed) => (printed, None),
@@ -419,11 +419,12 @@ fn perform(
     sandbox: &Sandbox,
     id: &str,
     inventoried: &[&str],
+    at: usize,
 ) -> Result<Option<String>, Trouble> {
     match step {
         Step::Config(source) => write_config(sandbox, source).map(|()| None),
         Step::Sh(command) => hand(sandbox, command, inventoried).map(|()| None),
-        Step::Run { command, options } => run(sandbox, command, options, id).map(Some),
+        Step::Run { command, options } => run(sandbox, command, options, id, at).map(Some),
         Step::File { path, present } => assert_file(sandbox, path, *present).map(|()| None),
         Step::Dir { path } => assert_dir(sandbox, path).map(|()| None),
         Step::Text { path, needle, held } => {
@@ -487,14 +488,17 @@ fn run(
     command: &[String],
     options: &RunOptions,
     id: &str,
+    at: usize,
 ) -> Result<String, Trouble> {
     let mut spawned = sandbox.command();
     spawned.args(&command[1..]);
     // A killed run never ends on its own, so there is no exit code to
     // hold it to and no whole screen to hold against a snapshot. What
     // it leaves on the machine is the only thing it says.
-    if options.kill.is_some() {
-        return spawn::wounded(spawned, options.deadline, &sandbox.control());
+    if let Some(allowed) = options.kill {
+        let printed = spawn::wounded(spawned, options.deadline, &sandbox.control())?;
+        wounded_where_it_says(&sandbox.control(), at, allowed)?;
+        return Ok(printed);
     }
     let transcript = match &options.screen {
         Screen::Terminal(turns) => spawn::converse(spawned, turns, options.deadline)?,
@@ -517,6 +521,68 @@ fn run(
         expected: format!("the scenario expects exit {}", options.exit),
         seen: Some(transcript.text),
         next: None,
+    })
+}
+
+/// What every run asks its machine before it applies anything: the
+/// terminal's width once, then the machine's facts once per pass.
+/// `src/out.rs` and `src/facts.rs` make those calls. `uname` is here
+/// because it is the name `scutil` falls back to.
+///
+/// A run frozen on one of these was cut on its way in, before a
+/// single declaration had asked the machine for anything.
+const PREAMBLE: [&str; 5] = ["tput", "scutil", "uname", "id", "sw_vers"];
+
+/// A killed run, held to the wound the scenario declared.
+///
+/// `spawn::wounded` proves that a call stood frozen. This proves which
+/// one, on both counts a wound placed by number rests on.
+///
+/// The ledger is one. A shim writes its line only once a call is past
+/// the wound, so a step killed after n calls leaves exactly n lines of
+/// niwa's own. More than n means two calls raced for the number, which
+/// is what `pool.rs` marks `racy` to keep out of a wounded case.
+///
+/// The frozen call is the other. It is the call one of the config's
+/// declarations was making, so its tool is never one every run makes
+/// on the way in. A niwa that asked its machine one more question
+/// there would move every wound at once, and every scenario and
+/// generated case that names one would go on passing on a run cut
+/// somewhere it never meant.
+fn wounded_where_it_says(control: &Path, at: usize, allowed: u32) -> Result<(), Trouble> {
+    let ledger = crate::calls::read(control)?;
+    let made = ledger
+        .iter()
+        .filter(|call| usize::try_from(call.step).is_ok_and(|step| step == at))
+        .count();
+    let wound = format!("the step is killed after {allowed} of niwa's own calls");
+    if made != usize::try_from(allowed).unwrap_or(usize::MAX) {
+        return Err(Trouble {
+            happened: format!("the run made {made} of them before it was killed"),
+            expected: wound,
+            seen: None,
+            next: Some("take the racy declaration out of the case, or move the wound".to_string()),
+        });
+    }
+    let frozen = std::fs::read_to_string(control.join(crate::inventory::WOUND_READY))
+        .map_err(|error| {
+            Trouble::plain(
+                format!("the frozen call named no tool: {error}"),
+                "a wound reports the call it froze".to_string(),
+            )
+        })?
+        .trim()
+        .to_string();
+    if !PREAMBLE.contains(&frozen.as_str()) {
+        return Ok(());
+    }
+    Err(Trouble {
+        happened: format!(
+            "the run was frozen on `{frozen}`, which every run asks for before it applies anything"
+        ),
+        expected: format!("{wound}, and the call after them is one a declaration makes"),
+        seen: None,
+        next: Some("move the wound past the calls niwa makes on the way in".to_string()),
     })
 }
 
@@ -800,6 +866,81 @@ mod tests {
              \"entry\":\"{entry}\",\"behavior\":\"{behavior}\",\
              \"step\":{step},\"ms\":0,\"truncated\":false}}\n"
         )
+    }
+
+    /// A machine a killed step left behind: these calls in the ledger
+    /// at step 3, each one niwa's own, and this tool frozen.
+    fn killed(machine: &Path, made: &[&str], frozen: &str) {
+        use std::fmt::Write as _;
+        let mut lines = String::new();
+        for tool in made {
+            let _ = writeln!(
+                lines,
+                "{{\"tool\":\"{tool}\",\"argv\":[],\"entry\":\"an-entry\",\
+                 \"step\":3,\"ms\":0,\"truncated\":false}}"
+            );
+        }
+        std::fs::write(machine.join("calls.log"), lines).unwrap();
+        std::fs::write(machine.join(crate::inventory::WOUND_READY), frozen).unwrap();
+    }
+
+    /// The ledger holds what the wound allowed, and the call it froze
+    /// is one a declaration was making.
+    #[test]
+    fn a_wound_the_machine_agrees_with_is_no_trouble() {
+        let machine = tempfile::tempdir().unwrap();
+        killed(machine.path(), &["tput", "scutil", "id", "sw_vers"], "brew");
+        assert!(wounded_where_it_says(machine.path(), 3, 4).is_ok());
+    }
+
+    /// Two calls racing for one number leave the ledger holding more
+    /// than the wound allowed, which is what `racy` keeps out of a
+    /// wounded case.
+    #[test]
+    fn a_ledger_that_holds_another_number_is_refused() {
+        let machine = tempfile::tempdir().unwrap();
+        killed(
+            machine.path(),
+            &["tput", "scutil", "id", "sw_vers", "curl"],
+            "curl",
+        );
+        let trouble = wounded_where_it_says(machine.path(), 3, 4).unwrap_err();
+        assert_eq!(
+            trouble.happened,
+            "the run made 5 of them before it was killed"
+        );
+        assert_eq!(
+            trouble.expected,
+            "the step is killed after 4 of niwa's own calls"
+        );
+    }
+
+    /// A niwa that asked its machine one more question on the way in
+    /// would freeze every wound placed by number one call short of the
+    /// work, and this is what says so.
+    #[test]
+    fn a_wound_that_never_left_the_preamble_is_refused() {
+        let machine = tempfile::tempdir().unwrap();
+        killed(machine.path(), &["tput", "scutil", "id"], "sw_vers");
+        let trouble = wounded_where_it_says(machine.path(), 3, 3).unwrap_err();
+        assert!(
+            trouble.happened.contains("`sw_vers`"),
+            "{}",
+            trouble.happened
+        );
+    }
+
+    /// The ledger a killed step is read against is that step's own. A
+    /// call from an earlier one answers for nothing here.
+    #[test]
+    fn a_call_from_an_earlier_step_is_not_counted() {
+        let machine = tempfile::tempdir().unwrap();
+        killed(machine.path(), &["tput", "brew"], "brew");
+        let trouble = wounded_where_it_says(machine.path(), 4, 2).unwrap_err();
+        assert_eq!(
+            trouble.happened,
+            "the run made 0 of them before it was killed"
+        );
     }
 
     /// A plist launchd runs carries the home spelled out, because

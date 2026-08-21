@@ -77,7 +77,7 @@ pub fn unknown(pattern: Option<&str>, check: &Check, tools: &[&str]) -> Option<S
 /// answer. A line the scenario's own hand wrote is dropped: an `sh`
 /// step is the scenario moving the machine, not niwa, and counting it
 /// would make one ledger answer for two hands.
-fn read(control: &Path) -> Result<Vec<Call>, Trouble> {
+pub fn read(control: &Path) -> Result<Vec<Call>, Trouble> {
     let held = std::fs::read_to_string(control.join("calls.log")).unwrap_or_default();
     let mut ledger = Vec::new();
     for line in held.lines() {
