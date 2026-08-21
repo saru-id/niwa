@@ -10,11 +10,14 @@ never matches this directory.
 
 ## Checks
 
-1. **The watcher, live.** `niwa init` on a real machine loads the
-   LaunchAgent. Change a tracked preference in System Settings; a
-   notification names the change within seconds. `niwa uninstall`
-   unloads and removes the agent. `launchctl list | grep rs.niwa`
-   is empty afterwards.
+1. **The watcher's notification.** Change a tracked preference in
+   System Settings; a notification appears within seconds and names
+   the change. Only the appearing is left here: the real-world drill
+   `watcher-fires` loads the agent with `niwa init`, reads launchd
+   holding the job, moves a preference by hand and reads the record
+   the woken run leaves, then uninstalls and finds `launchctl list |
+   grep rs.niwa` empty. What no machine the drills boot can answer is
+   whether anything reached a screen.
 2. **Privileged steps, honestly.** Run an apply whose config carries
    /Library work. The privileged steps are listed up front with their
    sources. There is no elevation at this version: attended, they run
