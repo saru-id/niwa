@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::contract::Contracts;
 use crate::execute::Verdict;
-use crate::images::{Image, Images};
+use crate::images::Images;
 use crate::machine::{Guest, World};
 use crate::scenario::Scenario;
 use crate::vm::drive::{Permits, Pin, Running, keeps, named};
@@ -227,14 +227,19 @@ impl Run {
     /// written must never stand in for the run that earned it.
     fn ran(&self, scenario: &Scenario, took: Duration) {
         use std::io::Write as _;
-        let image = self
+        let held = self
             .images
             .as_ref()
-            .and_then(|images| images.state(&scenario.base))
-            .map_or_else(|| scenario.base.clone(), Image::name);
+            .and_then(|images| Some((images, images.state(&scenario.base)?)));
+        let image = held.map_or_else(|| scenario.base.clone(), |(_, image)| image.name());
+        // A derived image carries no digest of its own, and what pins
+        // the operating system inside it is the base it was built
+        // from. That is the digest a reader of this line wants.
+        let digest = held.and_then(|(images, image)| images.pinning(image));
         let line = serde_json::json!({
             "scenario": scenario.id,
             "image": image,
+            "digest": digest,
             "tart": self.tart,
             "niwa": self.release.as_ref().map(crate::release::Serving::version),
             "seconds": format!("{:.1}", took.as_secs_f64()),
