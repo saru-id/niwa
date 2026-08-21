@@ -95,6 +95,10 @@ package() {
 # The count is a statement about the whole directory. An artifact of another
 # version left in it fails the release instead of riding along with it. Each
 # architecture leaves an archive and the checksum beside it.
-[ "$WANTED" = "both" ] && expected=4 || expected=2
+if [ "$WANTED" = "both" ]; then
+	expected=4
+else
+	expected=2
+fi
 set -- "$OUTDIR"/*
 [ "$#" -eq "$expected" ] || fail "$OUTDIR holds $# files, not the $expected release artifacts"

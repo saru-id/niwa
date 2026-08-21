@@ -77,34 +77,63 @@ jobs:
           # has nobody to name one, so the date is the word: two nights are
           # two batches, and either one can be drawn again by name.
           seed="${ASKED:-$(date -u +%Y-%m-%d)}"
-          printf 'seed=%s\n' "$seed" >>"$GITHUB_OUTPUT"
+          # Generated first, then written down. The tool is what refuses a
+          # seed nothing can be drawn from, and a seed carried to four other
+          # jobs before anything read it would be a night of refusals.
           ./target/debug/drills generate --seed "$seed"
-      - name: Run the stub pass
+          printf 'seed=%s\n' "$seed" >>"$GITHUB_OUTPUT"
+      - name: Run the written stub pass
+        # A red here is the night's news and not the end of it: the ledger
+        # this leaves is half the divergence join, and the real tier still
+        # has to run for the join to say whether the machine or the scenario
+        # is what broke.
+        continue-on-error: true
+        env:
+          NIWA_BIN: ${{ github.workspace }}/target/debug/niwa
+        run: |
+          # The standard invocation and nothing else: what the join compares
+          # has to be the same run the tool gate runs, or a difference
+          # between the two worlds could be a difference between two
+          # commands.
+          ./target/debug/drills run
+      - name: Move the written stub ledger aside
+        # The two stub passes each write target/drills/stub/ran.json, and the
+        # second would land on the first. Moving it is one line here; a
+        # ledger path threaded through the tool would be a second way of
+        # naming a file only this job ever reads twice.
+        run: |
+          mkdir -p target/drills/stub/written
+          mv target/drills/stub/ran.json target/drills/stub/written/ran.json
+      - name: Run the generated stub pass
+        continue-on-error: true
         env:
           NIWA_BIN: ${{ github.workspace }}/target/debug/niwa
           SEED: ${{ steps.batch.outputs.seed }}
-        run: |
-          # The stub half of the divergence join. It is the standard
-          # invocation and nothing else: what the join compares has to be the
-          # same run the tool gate runs, or a difference between the two
-          # worlds could be a difference between two commands.
-          ./target/debug/drills run
-          ./target/debug/drills run --generated --seed "$SEED"
+        run: ./target/debug/drills run --generated --seed "$SEED"
       - name: Read the jobs
         id: jobs
         env:
           SEED: ${{ steps.batch.outputs.seed }}
         run: |
+          # Each answer lands in a variable of its own first. A command
+          # substitution inside printf's arguments hides the exit status of
+          # the command that failed, and this job would carry an empty
+          # matrix on to four machines.
+          written="$(./target/debug/drills matrix --for runner)"
+          generated="$(./target/debug/drills matrix --for runner --generated --seed "$SEED")"
           {
-            printf 'written=%s\n' "$(./target/debug/drills matrix --for runner)"
-            printf 'generated=%s\n' \
-              "$(./target/debug/drills matrix --for runner --generated --seed "$SEED")"
+            printf 'written=%s\n' "$written"
+            printf 'generated=%s\n' "$generated"
           } >>"$GITHUB_OUTPUT"
       - name: Keep the plan on the run
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: drills-plan
+          # Both stub ledgers: the written pass's under written/ and the
+          # generated pass's beside it. The report joins each of them against
+          # the real world, so a night that uploaded one would have half a
+          # join.
           path: |
             target/drills/stub/
             target/drills/generated/
@@ -132,12 +161,25 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Note when this job started
+        id: started
+        # Before the checkout and the build, because those are minutes of the
+        # box too. The deadline the run is given is what is left of the
+        # dispatch's clock once they are paid for.
+        run: printf 'at=%s\n' "$(date +%s)" >>"$GITHUB_OUTPUT"
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
+      - name: Restore the Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: check
+          # `check` is the only writer of this key. A second writer would
+          # race it.
+          save-if: false
       - name: Build the workspace
         run: cargo build --workspace
       - name: Run this slot
@@ -146,9 +188,18 @@ jobs:
           LABEL: ${{ matrix.label }}
           SLOT: ${{ matrix.slot }}
           SLOTS: ${{ matrix.slots }}
+          MINUTES: ${{ inputs.minutes || '60' }}
+          STARTED: ${{ steps.started.outputs.at }}
         run: |
+          # What is left of the clock after the build. A deadline counted
+          # from the run's own first case would let a slow build push the
+          # last case past the job's timeout, and a job the timeout kills
+          # leaves no ledger at all.
+          left=$((MINUTES - ($(date +%s) - STARTED) / 60))
+          [ "$left" -gt 0 ] || left=0
           ./target/debug/drills run --world real --runner \
-            --label "$LABEL" --slot "$SLOT" --slots "$SLOTS"
+            --label "$LABEL" --slot "$SLOT" --slots "$SLOTS" \
+            --deadline "$left"
       - name: Keep what the slot left
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -161,8 +212,13 @@ jobs:
 
   generated:
     name: generated · ${{ matrix.label }} · slot ${{ matrix.slot }}
-    needs: plan
-    if: needs.plan.outputs.generated != '[]'
+    # After the written tier and not beside it. Five macOS jobs at once is
+    # the whole allowance, and two batch tiers in flight would be nine jobs
+    # queueing behind each other with the box running on every one of them.
+    needs: [plan, written]
+    # `written` may have been skipped, and a skipped job is not a reason to
+    # skip this one.
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.generated != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -174,12 +230,24 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Note when this job started
+        id: started
+        # Before the checkout and the build, because those are minutes of the
+        # box too.
+        run: printf 'at=%s\n' "$(date +%s)" >>"$GITHUB_OUTPUT"
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
+      - name: Restore the Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: check
+          # `check` is the only writer of this key. A second writer would
+          # race it.
+          save-if: false
       - name: Build the workspace
         run: cargo build --workspace
       - name: Draw the same batch
@@ -194,14 +262,18 @@ jobs:
           SLOT: ${{ matrix.slot }}
           SLOTS: ${{ matrix.slots }}
           MINUTES: ${{ inputs.minutes || '60' }}
+          STARTED: ${{ steps.started.outputs.at }}
         run: |
           # The deadline is a start gate inside the tool: a case started past
           # it would run its whole length past it, and a job killed by the
-          # timeout above leaves no ledger at all.
+          # timeout above leaves no ledger at all. What is passed is what is
+          # left of the clock once the build is paid for.
+          left=$((MINUTES - ($(date +%s) - STARTED) / 60))
+          [ "$left" -gt 0 ] || left=0
           ./target/debug/drills run --world real --runner --generated \
             --seed "$SEED" \
             --label "$LABEL" --slot "$SLOT" --slots "$SLOTS" \
-            --deadline "$MINUTES"
+            --deadline "$left"
       - name: Keep what the slot left
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

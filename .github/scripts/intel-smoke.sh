@@ -15,7 +15,29 @@
 # uninstalls, and asserts that what was laid is gone. Every step goes
 # into a transcript the job uploads, and the transcript names the
 # architecture it was read on.
+#
+# It writes a real home: it installs niwa into $HOME/.local/bin, lays a
+# config in $HOME/.config/niwa and applies it. So it runs only on a
+# machine something attests can be thrown away, and the attestation
+# here is the same two facts the drill runner's own marker reads. On
+# anybody's Mac this refuses before it builds anything.
 set -euo pipefail
+
+# The four questions, for a machine this must not run on.
+undisposable() {
+	printf '✗ reading the machine this smoke would run on\n' >&2
+	printf '  %s\n' "$1" >&2
+	printf '  run this inside a GitHub-hosted macOS job, and nowhere else\n' >&2
+	printf '  nothing was touched\n' >&2
+	exit 1
+}
+
+[ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ] ||
+	undisposable "RUNNER_ENVIRONMENT is \"${RUNNER_ENVIRONMENT:-unset}\", and a hosted runner sets it to \"github-hosted\""
+# This one is what keeps the install out of a person's own home: the
+# smoke writes into $HOME, and only one account's home may be written.
+[ "${HOME:-}" = "/Users/runner" ] ||
+	undisposable "the process home is ${HOME:-unset}, and a hosted macOS runner's is /Users/runner"
 
 work="${1:?name the directory this runs in}"
 mkdir -p "$work"
