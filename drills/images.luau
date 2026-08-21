@@ -55,6 +55,10 @@ return images {
 		recipe = "drills/images/lived-in.sh",
 		user = "admin",
 		password = "admin",
+		-- Read by the witness boot on 2026-08-21. It is the base's
+		-- own build: the recipe installs software and updates
+		-- nothing.
+		build = "24G720",
 		churn = "lived-in",
 	},
 }

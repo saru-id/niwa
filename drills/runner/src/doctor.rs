@@ -7,10 +7,11 @@
 //! reports it as niwa's fault. Every check here is one of those, asked
 //! before anything boots.
 //!
-//! Two of the checks cannot be made without booting a guest, and this
-//! file says so by name rather than leaving them out. A doctor that
-//! quietly checked four things and printed a clean bill would be
-//! claiming six.
+//! Two of the checks need a guest, and the guest is what makes them:
+//! the Local Network permission has no interface to read, and what a
+//! derived image is is written inside it. A doctor that quietly
+//! checked four things and printed a clean bill would be claiming
+//! more than it read.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -30,8 +31,6 @@ enum Found {
     Well(String),
     /// It does not, in the four questions.
     Ill(String),
-    /// It cannot be asked on this computer yet, and this is why.
-    Unasked { check: String, why: String },
 }
 
 /// What the person asked `drills doctor` for.
@@ -83,16 +82,16 @@ pub fn run(repo: &Path, fresh: bool) -> ExitCode {
         Err(refusal) => found.push(Found::Ill(refusal)),
     }
     found.push(room());
-    // One boot answers the last two: the gate is what a clone that
+    // The boots answer the last two: the gate is what a clone that
     // took an address and then refused port 22 at once is, and every
-    // property of a running guest is read on the guest that proved
-    // there is no gate.
-    let (gate, witness) = booted(repo, &images, fresh);
+    // property of a running guest is read on a guest that proved
+    // there is no gate. Each image is read on one of its own, because
+    // what a derived image is can only be read inside it.
+    let (gate, witnesses) = booted(repo, &images, fresh);
     found.push(gate);
-    found.push(witness);
+    found.extend(witnesses);
 
     let mut ill = 0usize;
-    let mut unasked = 0usize;
     for held in &found {
         match held {
             Found::Well(line) => println!("{line}"),
@@ -100,15 +99,10 @@ pub fn run(repo: &Path, fresh: bool) -> ExitCode {
                 ill += 1;
                 println!("{report}");
             }
-            Found::Unasked { check, why } => {
-                unasked += 1;
-                println!("· {check} · not yet checkable on this machine");
-                println!("  {why}");
-            }
         }
     }
     println!(
-        "{} check{} · {ill} failed · {unasked} not yet checkable",
+        "{} check{} · {ill} failed",
         found.len(),
         if found.len() == 1 { "" } else { "s" }
     );
@@ -204,27 +198,18 @@ fn present(images: &Images, repo: &Path, machines: &[vm::Listed]) -> Vec<Found> 
                 image.state
             )
         };
-        found.push(Found::Well(format!(
-            "✓ image · {} · {name} is here · reached as {} · {churn}",
-            image.state, image.user
-        )));
-        let Some(recipe) = &image.recipe else {
-            continue;
-        };
         // The digest is the whole pin for an image from a registry, so
         // its name being here is the check. A derived image has no
-        // digest, and the stamp that stands in for one is inside it.
-        let why = match images.stamp(repo, &image.state) {
-            Ok(wanted) => format!(
-                "{STAMP} is inside the guest, and reading it needs a boot · {recipe} has to have left: {}",
-                wanted.replace('\n', " · ").trim_end_matches(" · ")
-            ),
-            Err(refusal) => refusal,
-        };
-        found.push(Found::Unasked {
-            check: format!("the {} image's stamp", image.state),
-            why,
-        });
+        // digest, and the stamp that stands in for one is inside it,
+        // where the witness boot reads it.
+        let pinned = image.recipe.as_ref().map_or_else(
+            || "pinned by its digest".to_string(),
+            |recipe| format!("built by {recipe}, and the witness reads its stamp"),
+        );
+        found.push(Found::Well(format!(
+            "✓ image · {} · {name} is here · {pinned} · reached as {} · {churn}",
+            image.state, image.user
+        )));
     }
     found
 }
@@ -301,68 +286,91 @@ fn standing(machines: &[vm::Listed]) -> Found {
     ))
 }
 
-/// Checks 5 and 6, which are one boot.
+/// Checks 5 and 6, which are the boots.
 ///
 /// The gate has no interface to read, so the reading is operational:
 /// a clone that takes a DHCP lease and then refuses port 22 at once
 /// is the Local Network permission, and a clone that takes a lease
 /// and never answers is still booting. Every other property the
-/// catalog stands on is a property of a running guest, so the guest
-/// that proved there is no gate is the one they are read on.
-fn booted(repo: &Path, images: &Images, fresh: bool) -> (Found, Found) {
-    let doing = "reading the pinned image on a guest of its own";
-    let Some(image) = images.state(WITNESSED) else {
-        return (
-            Found::Ill(refusal(
-                doing,
-                &format!("{FILE} pins no base state called \"{WITNESSED}\""),
-                "name it there, then run drills doctor again",
-            )),
-            Found::Ill(refusal(doing, "there was no image to boot", "the same")),
-        );
-    };
-    let held = Witness::cached(repo);
+/// catalog stands on is a property of a running guest, so a guest
+/// that proved there is no gate is where they are read.
+///
+/// Every image is read on a guest of its own. A derived image's whole
+/// pin is the stamp inside it, and the build a guest reports is a
+/// number only that guest can say.
+fn booted(repo: &Path, images: &Images, fresh: bool) -> (Found, Vec<Found>) {
+    let mut witnesses = Vec::new();
+    // Nothing has been reached yet, so the grant has not been tested
+    // either. The first boot decides it for the whole run.
+    let mut gate = None;
+    for image in images.all() {
+        let doing = format!("reading the {} image on a guest of its own", image.state);
+        if matches!(gate, Some(Found::Ill(_))) {
+            witnesses.push(Found::Ill(refusal(
+                &doing,
+                "an earlier guest could not be reached, so this one was never booted",
+                "fix what the check above says, then run drills doctor again",
+            )));
+            continue;
+        }
+        match reading(repo, image, fresh) {
+            Ok(witness) => {
+                gate.get_or_insert_with(Witness::gate);
+                witnesses.push(witness.told(repo, images, image));
+            }
+            Err(Refused::Gate(happened)) => {
+                gate = Some(Found::Ill(refusal(
+                    "checking the Local Network permission",
+                    &happened,
+                    &granting(),
+                )));
+                witnesses.push(Found::Ill(refusal(
+                    &doing,
+                    "the guest could not be reached, so nothing on it was read",
+                    "grant the Local Network permission, then run drills doctor again",
+                )));
+            }
+            Err(Refused::Boot(happened)) => {
+                gate.get_or_insert_with(|| {
+                    Found::Ill(refusal(
+                        "checking the Local Network permission",
+                        &format!(
+                            "the witness guest never came up, so the grant was never tested: \
+                             {happened}"
+                        ),
+                        "run drills doctor --fresh again once the guest boots",
+                    ))
+                });
+                witnesses.push(Found::Ill(refusal(
+                    &doing,
+                    &happened,
+                    "run drills doctor --fresh again",
+                )));
+            }
+        }
+    }
+    (gate.unwrap_or_else(Witness::gate), witnesses)
+}
+
+/// One image's witness: the reading that is cached against it, or a
+/// fresh boot.
+///
+/// The cache is keyed by the image and the tart that booted it,
+/// because those two are the whole of what it is a reading of. A
+/// second boot of the same pair would say the same thing and cost
+/// three and a half minutes.
+fn reading(repo: &Path, image: &crate::images::Image, fresh: bool) -> Result<Witness, Refused> {
     if !fresh
-        && let Some(held) = &held
+        && let Some(held) = Witness::cached(repo, &image.state)
         && held.image == image.name()
         && held.tart == vm::PIN
     {
-        return (Witness::gate(), held.told(image));
+        return Ok(held);
     }
-    let witness = Witness::read(repo, image);
-    match witness {
-        Ok(witness) => {
-            let _ = witness.cache(repo);
-            (Witness::gate(), witness.told(image))
-        }
-        Err(Refused::Gate(happened)) => (
-            Found::Ill(refusal(
-                "checking the Local Network permission",
-                &happened,
-                &granting(),
-            )),
-            Found::Ill(refusal(
-                doing,
-                "the guest could not be reached, so nothing on it was read",
-                "grant the Local Network permission, then run drills doctor again",
-            )),
-        ),
-        Err(Refused::Boot(happened)) => (
-            Found::Ill(refusal(
-                "checking the Local Network permission",
-                &format!(
-                    "the witness guest never came up, so the grant was never tested: {happened}"
-                ),
-                "run drills doctor --fresh again once the guest boots",
-            )),
-            Found::Ill(refusal(doing, &happened, "run drills doctor --fresh again")),
-        ),
-    }
+    let witness = Witness::read(repo, image)?;
+    let _ = witness.cache(repo, &image.state);
+    Ok(witness)
 }
-
-/// The base state the witness is read on. It is the image every other
-/// one is built from, so a property that fails here fails everywhere.
-const WITNESSED: &str = "factory-new";
 
 /// Why a witness could not be read.
 enum Refused {
@@ -372,12 +380,7 @@ enum Refused {
     Boot(String),
 }
 
-/// What one boot of the pinned image proved.
-///
-/// It is cached against the image and the tart that booted it,
-/// because those two are the whole of what it is a reading of. A
-/// third boot of the same pair would say the same thing and cost
-/// three and a half minutes.
+/// What one boot of one pinned image proved.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Witness {
     /// The image, digest and all.
@@ -395,20 +398,25 @@ struct Witness {
     session: bool,
     /// Whether the payload share arrived where the runner mounts it.
     payload: bool,
+    /// What the guest holds at `/etc/niwa-drill-image`, on one line.
+    /// A derived image's whole pin is this; an image from a registry
+    /// leaves none and answers `none`.
+    stamp: String,
 }
 
 impl Witness {
-    /// Where the reading is kept, from the repository root.
-    fn at(repo: &Path) -> PathBuf {
-        repo.join(crate::real::UNDER).join("witness.json")
+    /// Where one image's reading is kept, from the repository root.
+    fn at(repo: &Path, state: &str) -> PathBuf {
+        repo.join(crate::real::UNDER)
+            .join(format!("witness-{state}.json"))
     }
 
-    fn cached(repo: &Path) -> Option<Self> {
-        serde_json::from_str(&std::fs::read_to_string(Self::at(repo)).ok()?).ok()
+    fn cached(repo: &Path, state: &str) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(Self::at(repo, state)).ok()?).ok()
     }
 
-    fn cache(&self, repo: &Path) -> Result<(), String> {
-        let at = Self::at(repo);
+    fn cache(&self, repo: &Path, state: &str) -> Result<(), String> {
+        let at = Self::at(repo, state);
         if let Some(above) = at.parent() {
             std::fs::create_dir_all(above).map_err(|error| error.to_string())?;
         }
@@ -430,7 +438,7 @@ impl Witness {
             user: &image.user,
             password: &image.password,
         };
-        let name = vm::drive::named("witness", 0);
+        let name = vm::drive::named(&format!("witness-{}", image.state), 0);
         let mut running = vm::drive::Running::boot(&pin, &name, &share, &under.join("keys"))
             .map_err(|happened| {
                 if happened.contains("Local Network") {
@@ -446,7 +454,8 @@ impl Witness {
                 "sw_vers -productVersion; sw_vers -buildVersion; \
                  sudo -n true && echo yes || echo no; \
                  launchctl print gui/$(id -u) >/dev/null 2>&1 && echo yes || echo no; \
-                 [ -f '{}/{MOUNTED}' ] && echo yes || echo no",
+                 [ -f '{}/{MOUNTED}' ] && echo yes || echo no; \
+                 (cat {STAMP} 2>/dev/null || echo none) | tr '\\n' ' '; echo",
                 crate::real::SHARE
             ),
         );
@@ -462,9 +471,9 @@ impl Witness {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
-        let [product, build, sudo, session, payload] = lines.as_slice() else {
+        let [product, build, sudo, session, payload, stamp] = lines.as_slice() else {
             return Err(Refused::Boot(format!(
-                "the guest answered {} lines and the witness asks five \u{b7} {}",
+                "the guest answered {} lines and the witness asks six \u{b7} {}",
                 lines.len(),
                 answered.trim()
             )));
@@ -477,6 +486,7 @@ impl Witness {
             sudo: *sudo == "yes",
             session: *session == "yes",
             payload: *payload == "yes",
+            stamp: (*stamp).to_string(),
         })
     }
 
@@ -490,47 +500,88 @@ impl Witness {
         )
     }
 
-    /// Check 6, as the boot answered it.
-    fn told(&self, image: &crate::images::Image) -> Found {
-        let doing = "reading the pinned image on a guest of its own";
+    /// Check 6, as this image's boot answered it.
+    fn told(&self, repo: &Path, images: &Images, image: &crate::images::Image) -> Found {
+        let doing = format!("reading the {} image on a guest of its own", image.state);
         let mut missing = Vec::new();
         if !self.sudo {
-            missing.push("the account cannot raise its rights without a password");
+            missing.push("the account cannot raise its rights without a password".to_string());
         }
         if !self.session {
-            missing.push("the guest holds no live login session");
+            missing.push("the guest holds no live login session".to_string());
         }
         if !self.payload {
-            missing.push("the payload share did not arrive");
+            missing.push("the payload share did not arrive".to_string());
+        }
+        if let Some(happened) = self.unstamped(repo, images, image) {
+            missing.push(happened);
         }
         if !missing.is_empty() {
             return Found::Ill(refusal(
-                doing,
+                &doing,
                 &missing.join(", "),
                 "read the image against drills/images.luau, then run drills doctor --fresh",
             ));
         }
+        let pinned = if image.recipe.is_some() {
+            " \u{b7} the stamp is the recipe this tree holds, over the base it pins"
+        } else {
+            ""
+        };
         match &image.build {
-            Some(pinned) if pinned != &self.build => Found::Ill(refusal(
-                doing,
-                &format!("the guest reports {} and {FILE} pins {pinned}", self.build),
+            Some(held) if held != &self.build => Found::Ill(refusal(
+                &doing,
+                &format!("the guest reports {} and {FILE} pins {held}", self.build),
                 "move the pin, or take the image that no longer matches it off this computer",
             )),
             Some(_) => Found::Well(format!(
-                "\u{2713} witness \u{b7} macOS {} ({}) \u{b7} key-only ssh, sudo -n, a live login \
-                 session and the payload share all answered",
-                self.product, self.build
+                "\u{2713} witness \u{b7} {} \u{b7} macOS {} ({}) \u{b7} key-only ssh, sudo -n, a \
+                 live login session and the payload share all answered{pinned}",
+                image.state, self.product, self.build
             )),
             // A number nobody read is not a pin, so the boot that
             // read one says which line to write it on.
             None => Found::Well(format!(
-                "\u{2713} witness \u{b7} macOS {} ({}) \u{b7} key-only ssh, sudo -n, a live login \
-                 session and the payload share all answered \u{b7} {FILE} pins no build yet; write \
-                 build = \"{}\" on the {} image",
-                self.product, self.build, self.build, image.state
+                "\u{2713} witness \u{b7} {} \u{b7} macOS {} ({}) \u{b7} key-only ssh, sudo -n, a \
+                 live login session and the payload share all answered{pinned} \u{b7} {FILE} pins \
+                 no build yet; write build = \"{}\" on the {} image",
+                image.state, self.product, self.build, self.build, image.state
             )),
         }
     }
+
+    /// Why the guest is not the image the recipe builds, if it is not.
+    ///
+    /// An image built on this computer has no digest to pin, so the
+    /// stamp its recipe left inside it is the whole pin: the digest of
+    /// the recipe as this tree holds it, and the digest of the base it
+    /// was built from. An image from a registry is pinned by that
+    /// digest and leaves no stamp.
+    fn unstamped(
+        &self,
+        repo: &Path,
+        images: &Images,
+        image: &crate::images::Image,
+    ) -> Option<String> {
+        image.recipe.as_ref()?;
+        let wanted = match images.stamp(repo, &image.state) {
+            Ok(wanted) => flat(&wanted),
+            Err(refused) => return Some(refused),
+        };
+        let held = flat(&self.stamp);
+        if held == wanted {
+            return None;
+        }
+        Some(format!(
+            "the guest holds {STAMP} \"{held}\" and this tree's recipe makes \"{wanted}\""
+        ))
+    }
+}
+
+/// A stamp on one line, however many the file holds and however the
+/// guest's `tr` left the end of it.
+fn flat(stamp: &str) -> String {
+    stamp.split_whitespace().collect::<Vec<&str>>().join(" ")
 }
 
 /// The file the payload share is proved by. It is the runner's own
@@ -964,10 +1015,9 @@ mod tests {
     }
 
     /// A derived image is present or absent like any other, and the
-    /// stamp that says it is the right one is named as a reading this
-    /// computer cannot make.
+    /// line that says it is here names the boot that reads its stamp.
     #[test]
-    fn a_derived_image_that_is_here_still_owes_its_stamp() {
+    fn a_derived_image_that_is_here_names_the_reading_of_its_stamp() {
         let repo = Path::new(crate::REPO);
         let images = Images::load(repo).unwrap();
         let machines = vm::listed(
@@ -976,15 +1026,52 @@ mod tests {
         )
         .unwrap();
         let found = present(&images, repo, &machines);
-        let stamped = found
-            .iter()
-            .find_map(|held| match held {
-                Found::Unasked { check, why } if check.contains("lived-in") => Some(why.clone()),
-                _ => None,
-            })
-            .unwrap();
-        assert!(stamped.contains(STAMP), "{stamped}");
-        assert!(stamped.contains("recipe sha256:"), "{stamped}");
+        let Some(Found::Well(line)) = found
+            .into_iter()
+            .find(|held| matches!(held, Found::Well(line) if line.contains("lived-in")))
+        else {
+            panic!("an image that is here is one green line");
+        };
+        assert!(line.contains("drills/images/lived-in.sh"), "{line}");
+        assert!(line.contains("the witness reads its stamp"), "{line}");
+    }
+
+    /// The stamp is the whole pin of an image built here, so a guest
+    /// holding another one is a guest this tree did not build. The
+    /// two are compared as one line, whatever the guest's own `tr`
+    /// left on the end of what it read.
+    #[test]
+    fn a_guest_holding_another_stamp_is_not_the_image_the_recipe_makes() {
+        let repo = Path::new(crate::REPO);
+        let images = Images::load(repo).unwrap();
+        let lived_in = images.state("lived-in").unwrap();
+        let held = |stamp: &str| Witness {
+            image: lived_in.name(),
+            tart: vm::PIN.to_string(),
+            build: "24G720".to_string(),
+            product: "15.7.7".to_string(),
+            sudo: true,
+            session: true,
+            payload: true,
+            stamp: stamp.to_string(),
+        };
+        let wanted = images.stamp(repo, "lived-in").unwrap();
+        assert!(
+            held(&format!("{} ", flat(&wanted)))
+                .unstamped(repo, &images, lived_in)
+                .is_none()
+        );
+        let refused = held("none")
+            .unstamped(repo, &images, lived_in)
+            .expect("a guest that holds no stamp is not the image");
+        assert!(refused.contains(STAMP), "{refused}");
+        // An image from a registry is pinned by its digest, so the
+        // stamp it does not hold is not asked about.
+        assert!(
+            held("none")
+                .unstamped(repo, &images, images.state("factory-new").unwrap())
+                .is_none()
+        );
     }
 
     /// An image nobody pulled is red, and the four questions name the
@@ -997,7 +1084,7 @@ mod tests {
             .into_iter()
             .filter_map(|held| match held {
                 Found::Ill(report) => Some(report),
-                _ => None,
+                Found::Well(_) => None,
             })
             .collect();
         assert_eq!(reports.len(), 2);
