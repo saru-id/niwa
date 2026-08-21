@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::contract::Contracts;
 use crate::inventory::{Behaving, Call, Violation};
 use crate::laws::snapshot::{self, Mark};
+use crate::laws::{Law, Verdict};
 use crate::pty;
 use crate::report::{Failure, Trouble};
 use crate::sandbox::Sandbox;
@@ -18,7 +19,7 @@ pub fn scenario(
     source: &Path,
     niwa: &Path,
     contracts: &Contracts,
-) -> Result<(), String> {
+) -> Result<Vec<&'static str>, String> {
     let unbuilt = |happened: String| {
         Failure {
             id: scenario.id.clone(),
@@ -35,10 +36,10 @@ pub fn scenario(
     let behaviors = contracts.behaviors(&scenario.world).map_err(unbuilt)?;
     let declared = behaviors.clone();
     let sandbox = Sandbox::new(&scenario.id, contracts, behaviors).map_err(unbuilt)?;
-    // The machine before anything ran. Every law is a diff between
-    // two marks, and this is the one a failure's replay artifact
-    // measures from.
-    let before = snapshot::take(sandbox.root()).map_err(unbuilt)?;
+    // One mark per step, and one before the first. Every law is a
+    // diff between two of them, and `marks[n]` is the machine as step
+    // n left it.
+    let mut marks = vec![snapshot::take(sandbox.root()).map_err(unbuilt)?];
     for (index, step) in scenario.steps.iter().enumerate() {
         let outcome = sandbox
             .at_step(index + 1)
@@ -59,9 +60,7 @@ pub fn scenario(
                 })
             });
         if let Some(trouble) = trouble {
-            if let Ok(after) = &taken {
-                record(&sandbox, &before, after);
-            }
+            record(&sandbox, &marks, taken.as_ref().ok(), None);
             return Err(Failure {
                 id: scenario.id.clone(),
                 doing: format!("step {} · {}", index + 1, spoken(step)),
@@ -71,10 +70,14 @@ pub fn scenario(
             }
             .render());
         }
+        if let Ok(after) = taken {
+            marks.push(after);
+        }
     }
     // A world that wounded nothing is a scenario proving whatever it
     // would have proved anyway, and saying so on a green line.
     if let Some(trouble) = unfired(&sandbox.control(), &declared) {
+        record(&sandbox, &marks, None, None);
         return Err(Failure {
             id: scenario.id.clone(),
             doing: "the world this scenario declared".to_string(),
@@ -84,7 +87,61 @@ pub fn scenario(
         }
         .render());
     }
-    Ok(())
+    lawful(scenario, source, niwa, sandbox, &marks)
+}
+
+/// The law pass: every scenario that got through its steps is held to
+/// what every machine owes, and the green line names the laws that
+/// judged it.
+fn lawful(
+    scenario: &Scenario,
+    source: &Path,
+    niwa: &Path,
+    sandbox: Sandbox,
+    marks: &[Mark],
+) -> Result<Vec<&'static str>, String> {
+    let broke = |trouble: Trouble, machine: PathBuf| {
+        Failure {
+            id: scenario.id.clone(),
+            doing: "the laws, after the last step".to_string(),
+            trouble,
+            source: source.to_path_buf(),
+            machine: Some(machine),
+        }
+        .render()
+    };
+    let judged = match crate::laws::judge(&sandbox, niwa, marks) {
+        Ok(judged) => judged,
+        Err(trouble) => {
+            record(&sandbox, marks, None, None);
+            return Err(broke(trouble, sandbox.keep()));
+        }
+    };
+    let violated: Vec<String> = judged
+        .iter()
+        .filter_map(|(law, verdict)| match verdict {
+            crate::laws::Verdict::Violated(what) => Some(format!("{} · {what}", law.id)),
+            _ => None,
+        })
+        .collect();
+    if violated.is_empty() {
+        return Ok(judged
+            .iter()
+            .filter(|(_, verdict)| matches!(verdict, crate::laws::Verdict::Judged))
+            .map(|(law, _)| law.id)
+            .collect());
+    }
+    let read = format!("read {}", sandbox.control().join("laws").display());
+    record(&sandbox, marks, None, Some(&judged));
+    Err(broke(
+        Trouble {
+            happened: violated.join("; "),
+            expected: "every law holds on a machine every step passed on".to_string(),
+            seen: None,
+            next: Some(read),
+        },
+        sandbox.keep(),
+    ))
 }
 
 /// What the machine went through, left on the machine a failure
@@ -93,13 +150,28 @@ pub fn scenario(
 ///
 /// It is written best effort: a diff that could not be written must
 /// never stand in for the failure that called for it.
-fn record(sandbox: &Sandbox, before: &Mark, after: &Mark) {
+///
+/// `also` is the mark of a step that failed, which is not in `marks`
+/// because the step never finished. `judged` is there when the laws
+/// ran, and never when a step is what failed.
+fn record(
+    sandbox: &Sandbox,
+    marks: &[Mark],
+    also: Option<&Mark>,
+    judged: Option<&[(&'static Law, Verdict)]>,
+) {
     let laws = sandbox.control().join("laws");
-    if std::fs::create_dir_all(&laws).is_ok() {
+    if std::fs::create_dir_all(&laws).is_err() {
+        return;
+    }
+    if let (Some(first), Some(last)) = (marks.first(), also.or_else(|| marks.last())) {
         let _ = std::fs::write(
             laws.join("diff.txt"),
-            snapshot::render(&snapshot::diff(before, after)),
+            snapshot::render(&snapshot::diff(first, last)),
         );
+    }
+    if let Some(judged) = judged {
+        let _ = std::fs::write(laws.join("verdict.txt"), crate::laws::verdicts(judged));
     }
 }
 

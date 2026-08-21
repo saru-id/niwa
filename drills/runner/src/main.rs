@@ -150,7 +150,12 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
     let wall = started.elapsed();
     for (path, verdict) in scenarios.iter().zip(verdicts) {
         match verdict {
-            Ok((Ok(id), elapsed)) => println!("✓ {id} · {}", spelled(elapsed)),
+            // The laws that judged the machine are named on the green
+            // line: a scenario nothing judged would read the same as
+            // one every law held for.
+            Ok((Ok((id, judged)), elapsed)) => {
+                println!("✓ {id} · {} · {}", spelled(elapsed), judged.join(" "));
+            }
             Ok((Err(report), _)) => {
                 println!("{report}");
                 failed += 1;
@@ -180,12 +185,17 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
     }
 }
 
-/// One scenario, from file to verdict.
-fn one(path: &Path, niwa: &Path, contracts: &Contracts) -> Result<String, String> {
+/// One scenario, from file to verdict: its id, and the laws that
+/// judged the machine it left.
+fn one(
+    path: &Path,
+    niwa: &Path,
+    contracts: &Contracts,
+) -> Result<(String, Vec<&'static str>), String> {
     let named = shown(path);
     let scenario = scenario::load(path).map_err(|detail| report::unreadable(&named, &detail))?;
-    execute::scenario(&scenario, &named, niwa, contracts)?;
-    Ok(scenario.id)
+    let judged = execute::scenario(&scenario, &named, niwa, contracts)?;
+    Ok((scenario.id, judged))
 }
 
 /// What a scenario cost, to a tenth of a second. This tier is

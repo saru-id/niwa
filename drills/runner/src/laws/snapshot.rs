@@ -72,6 +72,15 @@ impl Change {
             Self::Added(path) | Self::Removed(path) | Self::Changed { path, .. } => path,
         }
     }
+
+    /// The change as a report spells it.
+    pub fn spoken(&self) -> String {
+        match self {
+            Self::Added(path) => format!("+ {path}"),
+            Self::Removed(path) => format!("- {path}"),
+            Self::Changed { path, how } => format!("~ {path} · {how}"),
+        }
+    }
 }
 
 /// Everything the machine holds under the four roots.
@@ -181,11 +190,7 @@ fn how(was: &Entry, now: &Entry) -> String {
 pub fn render(changes: &[Change]) -> String {
     let mut rendered = String::new();
     for change in changes {
-        let _ = match change {
-            Change::Added(path) => writeln!(rendered, "+ {path}"),
-            Change::Removed(path) => writeln!(rendered, "- {path}"),
-            Change::Changed { path, how } => writeln!(rendered, "~ {path} · {how}"),
-        };
+        let _ = writeln!(rendered, "{}", change.spoken());
     }
     rendered
 }
