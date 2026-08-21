@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::contract::Contracts;
 use crate::inventory::{Behaving, Call, Violation};
+use crate::laws::snapshot::{self, Mark};
 use crate::pty;
 use crate::report::{Failure, Trouble};
 use crate::sandbox::Sandbox;
@@ -34,15 +35,33 @@ pub fn scenario(
     let behaviors = contracts.behaviors(&scenario.world).map_err(unbuilt)?;
     let declared = behaviors.clone();
     let sandbox = Sandbox::new(&scenario.id, contracts, behaviors).map_err(unbuilt)?;
+    // The machine before anything ran. Every law is a diff between
+    // two marks, and this is the one a failure's replay artifact
+    // measures from.
+    let before = snapshot::take(sandbox.root()).map_err(unbuilt)?;
     for (index, step) in scenario.steps.iter().enumerate() {
         let outcome = sandbox
             .at_step(index + 1)
             .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
             .and_then(|()| perform(step, &sandbox, niwa, &scenario.id));
+        let taken = snapshot::take(sandbox.root());
         // A refusal comes first: a step that failed because a tool
         // answered nothing would otherwise report the exit code and
         // bury the reason for it.
-        if let Some(trouble) = violated(&sandbox.control()).or_else(|| outcome.err()) {
+        let trouble = violated(&sandbox.control())
+            .or_else(|| outcome.err())
+            .or_else(|| {
+                taken.as_ref().err().map(|happened| {
+                    Trouble::plain(
+                        happened.clone(),
+                        "the machine can be read after every step".to_string(),
+                    )
+                })
+            });
+        if let Some(trouble) = trouble {
+            if let Ok(after) = &taken {
+                record(&sandbox, &before, after);
+            }
             return Err(Failure {
                 id: scenario.id.clone(),
                 doing: format!("step {} · {}", index + 1, spoken(step)),
@@ -66,6 +85,22 @@ pub fn scenario(
         .render());
     }
     Ok(())
+}
+
+/// What the machine went through, left on the machine a failure
+/// keeps. A person reading a kept sandbox has the steps' own reports
+/// on screen and nothing that says what moved underneath them.
+///
+/// It is written best effort: a diff that could not be written must
+/// never stand in for the failure that called for it.
+fn record(sandbox: &Sandbox, before: &Mark, after: &Mark) {
+    let laws = sandbox.control().join("laws");
+    if std::fs::create_dir_all(&laws).is_ok() {
+        let _ = std::fs::write(
+            laws.join("diff.txt"),
+            snapshot::render(&snapshot::diff(before, after)),
+        );
+    }
 }
 
 /// Every behavior a scenario declared has to have taken a call.

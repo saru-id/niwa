@@ -17,6 +17,7 @@ mod contract;
 mod execute;
 mod harvest;
 mod inventory;
+mod laws;
 mod luau;
 mod pty;
 mod report;

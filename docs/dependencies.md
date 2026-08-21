@@ -69,8 +69,10 @@ pinned in place of what it weighs. For the crates in the dependency graph,
 
 ### sha2
 
-- Does: SHA-256 digests, for acknowledging file bytes in the journal
-  and verifying release checksums.
+- Does: SHA-256 digests, for acknowledging file bytes in the journal,
+  verifying release checksums, and marking a drill machine's files in
+  the runner, where a digest is what keeps file contents out of a
+  rendered diff.
 - Why not our own: rewriting a cryptographic hash is how tools get
   quietly wrong hashes.
 - Maintenance: RustCrypto team, current.
