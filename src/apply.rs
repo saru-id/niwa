@@ -362,6 +362,7 @@ fn render_content(
                     Error::SecretMissing {
                         name: secret_name.clone(),
                         looked,
+                        during: crate::error::Stage::Apply,
                     }
                 })?
             }

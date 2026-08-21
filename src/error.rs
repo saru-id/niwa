@@ -4,6 +4,18 @@
 
 use std::path::PathBuf;
 
+/// Which pass a run was on when it went looking for a secret.
+///
+/// A secret is asked for twice: once while the plan is being drawn,
+/// and again while the plan is being carried out. The two leave the
+/// machine in different states, and the fourth question has to say
+/// which one this was.
+#[derive(Debug, Clone, Copy)]
+pub enum Stage {
+    Plan,
+    Apply,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("HOME is not set")]
@@ -45,7 +57,11 @@ pub enum Error {
     NeedsConfirmation,
 
     #[error("the secret `{name}` was not found")]
-    SecretMissing { name: String, looked: Vec<String> },
+    SecretMissing {
+        name: String,
+        looked: Vec<String>,
+        during: Stage,
+    },
 
     #[error("pull walks differences one at a time and needs a terminal")]
     NeedsWalk,
@@ -99,9 +115,14 @@ fn recover(error: &mlua::Error) -> Option<Error> {
                     code: *code,
                     stderr: stderr.clone(),
                 }),
-                Error::SecretMissing { name, looked } => Some(Error::SecretMissing {
+                Error::SecretMissing {
+                    name,
+                    looked,
+                    during,
+                } => Some(Error::SecretMissing {
                     name: name.clone(),
                     looked: looked.clone(),
+                    during: *during,
                 }),
                 Error::Apply { doing, detail } => Some(Error::Apply {
                     doing: doing.clone(),
@@ -179,7 +200,7 @@ impl Error {
             Self::NeedsConfirmation => {
                 vec!["pass --yes to apply without a prompt".to_string()]
             }
-            Self::SecretMissing { looked, .. } => {
+            Self::SecretMissing { looked, during, .. } => {
                 let mut lines: Vec<String> = looked
                     .iter()
                     .map(|place| format!("looked in {place}"))
@@ -188,10 +209,17 @@ impl Error {
                     "seal it with `niwa add secret <name>`, or store it with `security add-generic-password -s niwa -a <name> -w`"
                         .to_string(),
                 );
-                // The fourth question. A secret is looked for while
-                // the plan is still being drawn, so the run stops
-                // with the machine as it was.
-                lines.push("nothing changed · the plan stops before any work".to_string());
+                // The fourth question, and the two passes answer it
+                // differently. A secret looked for while the plan is
+                // being drawn stops the run with the machine as it
+                // was; one looked for while the plan is being carried
+                // out stops it with part of that plan already done.
+                lines.push(match during {
+                    Stage::Plan => "nothing changed · the plan stops before any work".to_string(),
+                    Stage::Apply => {
+                        "some of the plan already landed · re-run to continue".to_string()
+                    }
+                });
                 lines
             }
             Self::NeedsWalk => {
