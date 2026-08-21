@@ -311,6 +311,9 @@ impl Machine {
         // at the far end has none to clear and none to arm. Writing
         // the step is the whole of what it needs.
         if let Transport::Ssh { .. } = self.transport {
+            if kill.is_some() {
+                return Err("a wound was armed on a machine at the far end".to_string());
+            }
             return self.send(number.to_string().as_bytes(), &control.join("step"));
         }
         let unwound = |error: std::io::Error| format!("the wound was not cleared: {error}");

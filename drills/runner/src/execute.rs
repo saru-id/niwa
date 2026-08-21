@@ -92,7 +92,7 @@ pub fn scenario(
         }
         .render()
     };
-    if let Some((doing, trouble)) = unrunnable(scenario, contracts) {
+    if let Some((doing, trouble)) = unrunnable(scenario, contracts, world) {
         return Verdict::judged(
             Failure {
                 id: scenario.id.clone(),
@@ -235,7 +235,31 @@ fn walk(
 /// All three are read from the file alone. A scenario that cannot
 /// prove what it says must not build a machine and run on it: the
 /// green line would be the same either way.
-fn unrunnable(scenario: &Scenario, contracts: &Contracts) -> Option<(String, Trouble)> {
+fn unrunnable(
+    scenario: &Scenario,
+    contracts: &Contracts,
+    world: World,
+) -> Option<(String, Trouble)> {
+    // A wound freezes one call and waits for the runner to let it go.
+    // On a machine at the far end that rendezvous is a poll over ssh,
+    // twenty milliseconds apart, and what it would measure is the
+    // connection rather than niwa. The refusal is here rather than at
+    // the call, so nothing boots for it.
+    if world == World::Real
+        && scenario
+            .steps
+            .iter()
+            .any(|step| killed_after(step).is_some())
+    {
+        return Some((
+            "reading the wounds this scenario declares".to_string(),
+            Trouble::plain(
+                "the scenario kills a run after a call, and the world is real".to_string(),
+                "a wound is the stub world's; the rendezvous it needs is a poll over ssh"
+                    .to_string(),
+            ),
+        ));
+    }
     // A query that can never match asserts nothing, and nothing about
     // the run would show it.
     if let Some(refusal) = unmatchable(&scenario.steps, contracts) {
@@ -1154,6 +1178,26 @@ mod tests {
         assert_eq!(
             needle(home, "<integer>900</integer>"),
             "<integer>900</integer>"
+        );
+    }
+
+    /// A wound freezes one call and waits to be let go. Over ssh that
+    /// rendezvous is a poll on a connection, so the real world
+    /// refuses one before anything boots for it.
+    #[test]
+    fn a_wound_is_refused_before_a_guest_is_booted_for_it() {
+        let repo = Path::new(crate::REPO);
+        let contracts =
+            Contracts::load(&repo.join("drills/contracts"), crate::REPO.into()).unwrap();
+        let scenario =
+            crate::scenario::load(&repo.join("drills/scenarios/killed-mid-apply.luau")).unwrap();
+        assert!(unrunnable(&scenario, &contracts, World::Stub).is_none());
+        let (doing, trouble) = unrunnable(&scenario, &contracts, World::Real).unwrap();
+        assert!(doing.contains("wounds"), "{doing}");
+        assert!(
+            trouble.expected.contains("stub world's"),
+            "{}",
+            trouble.expected
         );
     }
 
