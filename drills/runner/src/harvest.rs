@@ -26,10 +26,11 @@ const DEADLINE: Duration = Duration::from_mins(5);
 const POLL: Duration = Duration::from_millis(50);
 
 /// One invocation shape, and where it came from.
-struct Shape {
+pub struct Shape {
     tool: String,
     argv: Vec<String>,
     seen: usize,
+    /// The drills, or the one scenario, that produced it.
     drills: Vec<String>,
     /// The inventoried entry that already holds it, when one does.
     entry: Option<String>,
@@ -96,8 +97,19 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Resu
     let unseen = never_seen(contracts, &shapes);
     if check {
         let exempt = crate::exempt::load(&Path::new(crate::REPO).join(crate::exempt::LIST))?;
-        if let Some(refusal) = unaccounted(&shapes, &exempt) {
-            return Err(refusal);
+        if let Some(stray) = unaccounted(&shapes, &exempt) {
+            return Err(format!(
+                "✗ harvesting the drills\n  {}\n  {}\n  \
+                 nothing outside the harvest machine was touched",
+                stray.happened(),
+                Unaccounted::next()
+            ));
+        }
+        if let Some(dead) = unreached(&shapes, &exempt) {
+            return Err(dead);
+        }
+        if let Some(unnamed) = installer(contracts)? {
+            return Err(unnamed);
         }
         println!("{} shapes · every one accounted for", shapes.len());
         for held in &exempt {
@@ -116,16 +128,38 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Resu
     short(&failed, &silent).map_or(Ok(()), Err)
 }
 
-/// Every shape no contract holds and no exemption names, and every
-/// exemption no drill produces any more.
+/// The shapes nothing accounts for, ready to be reported by whoever
+/// asked.
+pub struct Unaccounted {
+    stray: Vec<String>,
+}
+
+impl Unaccounted {
+    /// What happened, as a person would retype the invocations.
+    pub fn happened(&self) -> String {
+        format!(
+            "niwa asked for {}, and nothing holds {}",
+            self.stray.join(", "),
+            if self.stray.len() == 1 { "it" } else { "them" }
+        )
+    }
+
+    /// The one way out, whichever gate found it.
+    pub fn next() -> String {
+        format!(
+            "give each one a contract entry, or write it into {} as an interior tool nothing inventories",
+            crate::exempt::LIST
+        )
+    }
+}
+
+/// Every shape no contract holds and no exemption names.
 ///
-/// The second half is what keeps the list honest as drills retire. An
-/// exemption nothing reaches excuses nothing, and it would go on
-/// standing between a real shape and this gate.
-fn unaccounted(shapes: &[Shape], exempt: &[crate::exempt::Exempt]) -> Option<String> {
-    let same = |held: &crate::exempt::Exempt, shape: &Shape| {
-        held.tool == shape.tool && held.argv == shape.argv
-    };
+/// This is the whole of the enforcement, and both gates run it: `make
+/// verify` over what the shell drills asked for, and a scenario over
+/// the ledger its own machine kept. One function, so a shape that goes
+/// red in one gate cannot pass the other.
+pub fn unaccounted(shapes: &[Shape], exempt: &[crate::exempt::Exempt]) -> Option<Unaccounted> {
     let stray: Vec<String> = shapes
         .iter()
         .filter(|shape| shape.entry.is_none())
@@ -139,17 +173,22 @@ fn unaccounted(shapes: &[Shape], exempt: &[crate::exempt::Exempt]) -> Option<Str
             )
         })
         .collect();
-    if !stray.is_empty() {
-        return Some(format!(
-            "✗ harvesting the drills\n  \
-             niwa asked for {}, and nothing holds {}\n  \
-             give each one a contract entry, or write it into {} as an interior tool nothing inventories\n  \
-             nothing outside the harvest machine was touched",
-            stray.join(", "),
-            if stray.len() == 1 { "it" } else { "them" },
-            crate::exempt::LIST
-        ));
-    }
+    (!stray.is_empty()).then_some(Unaccounted { stray })
+}
+
+/// Is this written-down shape the shape this call took?
+fn same(held: &crate::exempt::Exempt, shape: &Shape) -> bool {
+    held.tool == shape.tool && held.argv == shape.argv
+}
+
+/// Every exemption no drill produces any more.
+///
+/// This is what keeps the list honest as drills retire. An exemption
+/// nothing reaches excuses nothing, and it would go on standing
+/// between a real shape and the gate above. It is the harvest's alone:
+/// one scenario reaches a handful of tools, and holding the whole list
+/// against one machine would call every other line dead.
+fn unreached(shapes: &[Shape], exempt: &[crate::exempt::Exempt]) -> Option<String> {
     let dead: Vec<String> = exempt
         .iter()
         .filter(|held| !shapes.iter().any(|shape| same(held, shape)))
@@ -173,6 +212,259 @@ fn unaccounted(shapes: &[Shape], exempt: &[crate::exempt::Exempt]) -> Option<Str
             if dead.len() == 1 { "it" } else { "them" }
         )
     })
+}
+
+/// The installer, from the repository root. It is the only copy.
+const INSTALLER: &str = "install.sh";
+
+/// What the installer runs on itself.
+///
+/// A contract answers for a tool niwa or the installer asks the world
+/// for. These are not that. They are the shell's own kit, reached to
+/// move the installer's own temporary directory around, and a machine
+/// resolves each of them past the shims to the real one in `/bin` or
+/// `/usr/bin`. The boundary is stated in drills/contracts/README.md.
+const INTERIOR: [&str; 10] = [
+    "cat", "chmod", "grep", "mkdir", "mktemp", "mv", "printf", "rm", "sleep", "tee",
+];
+
+/// The shell's own words that a command follows. `until xcode-select
+/// -p` runs one command, and the word before it is syntax.
+const BEFORE: [&str; 15] = [
+    "if", "then", "else", "elif", "fi", "while", "until", "do", "done", "case", "esac", "for",
+    "in", "function", "time",
+];
+
+/// The shell's own commands. Each takes the rest of the words as its
+/// arguments, so nothing after one of these is a program: `trap 'rm
+/// -rf x' EXIT` runs no tool called EXIT.
+const BUILTINS: [&str; 15] = [
+    "return", "exit", "set", "shift", "trap", "local", "read", "cd", "true", "false", "export",
+    "unset", "[", "[[", ":",
+];
+
+/// Every tool `install.sh` names, held to having a contract entry.
+///
+/// The shell drills reach the installer through stubs of their own, so
+/// a harvest never sees the calls it makes. That is why this pass is
+/// static: what the installer spawns is written in the file, and a
+/// tool that turns up there with no entry is a call the drills would
+/// answer for with the developer's own machine.
+fn installer(contracts: &Contracts) -> Result<Option<String>, String> {
+    let path = Path::new(crate::REPO).join(INSTALLER);
+    let source = std::fs::read_to_string(&path)
+        .map_err(|error| refusal(&format!("{INSTALLER} could not be read: {error}")))?;
+    let inventoried: Vec<&str> = contracts.inventoried().collect();
+    let unnamed = unnamed(&source, &inventoried);
+    Ok((!unnamed.is_empty()).then(|| {
+        format!(
+            "✗ harvesting the drills\n  \
+             {INSTALLER} runs {}, and drills/contracts holds no entry for {}\n  \
+             give each one a contract file and an entry cited {INSTALLER}:<line>, or write it into {} as one of the shell's own\n  \
+             nothing outside the harvest machine was touched",
+            unnamed.join(", "),
+            if unnamed.len() == 1 { "it" } else { "them" },
+            "drills/runner/src/harvest.rs's INTERIOR"
+        )
+    }))
+}
+
+/// Every tool this script runs that nothing accounts for, in the
+/// order the script names them.
+fn unnamed(source: &str, inventoried: &[&str]) -> Vec<String> {
+    let defined = functions(source);
+    let mut unnamed: Vec<String> = Vec::new();
+    for name in spawned(source) {
+        if inventoried.contains(&name.as_str())
+            || INTERIOR.contains(&name.as_str())
+            || defined.contains(&name.as_str())
+            || unnamed.contains(&name)
+        {
+            continue;
+        }
+        unnamed.push(name);
+    }
+    unnamed
+}
+
+/// The functions the script defines for itself. They are commands the
+/// shell resolves before it looks at the PATH at all, so no contract
+/// answers for one.
+fn functions(source: &str) -> Vec<&str> {
+    source
+        .lines()
+        .filter_map(|line| line.trim().split_once("()").map(|(name, _)| name))
+        .filter(|name| !name.is_empty() && !name.contains(char::is_whitespace))
+        .collect()
+}
+
+/// The name in command position of every command this script runs, in
+/// the order it runs them.
+fn spawned(source: &str) -> Vec<String> {
+    let mut bare = String::new();
+    for line in source.lines() {
+        // A comment is prose, and the installer's prose names the
+        // tools it talks about. Only a whole-line comment is cut: a
+        // `#` inside a string is the marker the installer writes into
+        // a shell profile.
+        if !line.trim_start().starts_with('#') {
+            bare.push_str(line);
+        }
+        bare.push('\n');
+    }
+    unquoted(&bare)
+        .split(['\n', ';', '&', '|', '`', '(', ')', '{', '}'])
+        .filter_map(|piece| leading(piece).map(ToString::to_string))
+        .collect()
+}
+
+/// This script with its quoting taken out, so that what is left is the
+/// words a shell would run.
+///
+/// Text inside quotes is dropped. The installer's own messages name
+/// the tools they talk about, and a scan that read those would call
+/// prose a command. A command substitution is a command wherever it
+/// stands, quotes included, so its words are kept and a separator goes
+/// either side of them. `$((` opens arithmetic rather than a command,
+/// and what it holds is dropped with the rest of the expansions.
+fn unquoted(source: &str) -> String {
+    let mut bare = String::with_capacity(source.len());
+    let mut held: Vec<Quoting> = Vec::new();
+    let mut reading = source.chars().peekable();
+    while let Some(character) = reading.next() {
+        match held.last() {
+            Some(Quoting::Single) => {
+                if character == '\'' {
+                    held.pop();
+                }
+            }
+            Some(Quoting::Arithmetic) => {
+                if character == ')' && reading.peek() == Some(&')') {
+                    reading.next();
+                    held.pop();
+                }
+            }
+            Some(Quoting::Double) => match character {
+                '"' => {
+                    held.pop();
+                }
+                '$' => {
+                    opens(&mut reading, &mut held, &mut bare);
+                }
+                _ => {}
+            },
+            // Inside a substitution, and outside every quote, the
+            // shell reads words the same way.
+            None | Some(Quoting::Sub) => match character {
+                // A quoted span leaves a `$` behind it rather than
+                // nothing at all. What stood there was one word, and
+                // a word this scan cannot read is what stops it from
+                // reading the word after as the name of a command.
+                '\'' => {
+                    held.push(Quoting::Single);
+                    bare.push('$');
+                }
+                '"' => {
+                    held.push(Quoting::Double);
+                    bare.push('$');
+                }
+                '$' => {
+                    if !opens(&mut reading, &mut held, &mut bare) {
+                        bare.push('$');
+                    }
+                }
+                ')' if matches!(held.last(), Some(Quoting::Sub)) => {
+                    held.pop();
+                    bare.push(';');
+                }
+                _ => bare.push(character),
+            },
+        }
+    }
+    bare
+}
+
+/// What a `$` opens: arithmetic, a command, or an expansion that is
+/// none of this scan's business. It answers whether it opened
+/// anything at all.
+fn opens(
+    reading: &mut std::iter::Peekable<std::str::Chars>,
+    held: &mut Vec<Quoting>,
+    bare: &mut String,
+) -> bool {
+    if reading.peek() != Some(&'(') {
+        return false;
+    }
+    reading.next();
+    if reading.peek() == Some(&'(') {
+        reading.next();
+        held.push(Quoting::Arithmetic);
+        return true;
+    }
+    held.push(Quoting::Sub);
+    bare.push(';');
+    true
+}
+
+/// What the reader is standing inside.
+enum Quoting {
+    Single,
+    Double,
+    Sub,
+    Arithmetic,
+}
+
+/// The program one command runs, past everything a shell reads before
+/// it.
+///
+/// A word holding `$` ends the reading: the shell resolves a name this
+/// scan cannot know, and the one the installer builds that way is the
+/// path to the binary it laid down itself.
+fn leading(piece: &str) -> Option<&str> {
+    for word in piece.split_ascii_whitespace() {
+        let word = word.trim_start_matches('!');
+        if assigns(word) {
+            continue;
+        }
+        if word.contains('$') {
+            return None;
+        }
+        // An option, a redirection, a glob and a number are all words
+        // a shell reads in a command and none of them is its name.
+        if word.starts_with('-')
+            || word.contains(['<', '>', '*', '?'])
+            || !word.contains(|held: char| held.is_ascii_alphabetic())
+        {
+            continue;
+        }
+        let name = word.rsplit_once('/').map_or(word, |(_, last)| last);
+        if BUILTINS.contains(&name) {
+            return None;
+        }
+        if BEFORE.contains(&name) || WRAPPERS.contains(&name) {
+            continue;
+        }
+        return Some(name);
+    }
+    None
+}
+
+/// The words that run another program and stand where that program's
+/// name would be.
+const WRAPPERS: [&str; 5] = ["env", "command", "nohup", "sudo", "exec"];
+
+/// Is this `NAME=value`? A word of that shape before a command sets a
+/// variable for that command alone, and the program is the word after
+/// it.
+fn assigns(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name.starts_with(|held: char| held.is_ascii_alphabetic() || held == '_')
+        && name
+            .chars()
+            .all(|held| held.is_ascii_alphanumeric() || held == '_')
 }
 
 /// A drill that failed and a drill that recorded nothing are the two
@@ -301,6 +593,30 @@ fn read(trace: &Path) -> Vec<Traced> {
                 .collect()
         },
     )
+}
+
+/// The shapes one machine's own call ledger holds, as the check above
+/// reads them.
+///
+/// A call the scenario's own hand made is left out by `calls::read`
+/// before this sees it: what the scenario did to the machine around
+/// niwa is the scenario's, and no contract answers for it.
+pub fn folded(ledger: &[crate::inventory::Call], contracts: &Contracts, from: &str) -> Vec<Shape> {
+    let mut shapes = Vec::new();
+    for call in ledger {
+        fold(
+            &mut shapes,
+            Traced {
+                tool: call.tool.clone(),
+                argv: call.argv.clone(),
+            },
+            from,
+        );
+    }
+    for shape in &mut shapes {
+        shape.entry = held_by(contracts, shape);
+    }
+    shapes
 }
 
 fn fold(shapes: &mut Vec<Shape>, call: Traced, drill: &str) {
@@ -530,6 +846,129 @@ mod tests {
     fn every_other_word_is_left_for_a_person_to_judge() {
         assert_eq!(generalized("install"), "install");
         assert_eq!(generalized("gui/501/id.saru.niwa"), "gui/501/id.saru.niwa");
+    }
+
+    /// The repository root, as `main.rs` fixes it.
+    const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+    fn source() -> String {
+        std::fs::read_to_string(Path::new(REPO).join(INSTALLER)).unwrap_or_default()
+    }
+
+    fn inventoried() -> Vec<String> {
+        Contracts::load(&Path::new(REPO).join("drills/contracts"), PathBuf::new())
+            .unwrap_or_else(|refusal| panic!("{refusal}"))
+            .inventoried()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// Freeze: every tool the installer runs is inventoried or is one
+    /// of the shell's own. The drills reach the installer through
+    /// stubs of their own, so this static pass is the only thing that
+    /// sees a tool it grew.
+    #[test]
+    fn every_tool_the_installer_runs_is_accounted_for() {
+        let held = inventoried();
+        let named: Vec<&str> = held.iter().map(String::as_str).collect();
+        assert_eq!(unnamed(&source(), &named), Vec::<String>::new());
+    }
+
+    /// The gate itself: a tool the installer did not run yesterday is
+    /// red today, whether or not any drill reaches it.
+    #[test]
+    fn a_tool_the_installer_grows_is_red() {
+        let held = inventoried();
+        let named: Vec<&str> = held.iter().map(String::as_str).collect();
+        let grown = source().replace("shasum -a 256 -c", "notarytool -a 256 -c");
+        assert_eq!(unnamed(&grown, &named), ["notarytool"]);
+    }
+
+    /// The installer's prose names the tools it talks about, and its
+    /// own messages hold the separators a shell reads. Neither is a
+    /// command, and a substitution is one wherever it stands.
+    #[test]
+    fn the_reader_reads_commands_and_never_prose() {
+        assert_eq!(
+            spawned("# curl is what this fetches with\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            spawned("fail \"niwa is a macOS tool; this is $(uname -s)\"\n"),
+            ["fail", "uname"]
+        );
+        assert_eq!(spawned("ARCH=\"$(uname -m)\"\n"), ["uname"]);
+        assert_eq!(spawned("waited=$((waited + 10))\n"), Vec::<String>::new());
+        assert_eq!(spawned("grep -qs '# added by niwa' \"$RC\"\n"), ["grep"]);
+    }
+
+    /// A path resolves to the name at the end of it, a wrapper stands
+    /// aside for what it runs, and a name the script builds while it
+    /// runs is a name this cannot read.
+    #[test]
+    fn the_reader_finds_the_name_a_path_would_resolve() {
+        assert_eq!(leading("/usr/bin/shasum -a 256"), Some("shasum"));
+        assert_eq!(leading("sudo -n xcode-select -p"), Some("xcode-select"));
+        assert_eq!(leading("NONINTERACTIVE=1 brew install jq"), Some("brew"));
+        assert_eq!(leading("\"$HOME/.local/bin/niwa\" apply"), None);
+        assert_eq!(leading("[ -n \"$CONFIG\" ]"), None);
+    }
+
+    /// The function a script defines for itself is resolved before the
+    /// PATH is looked at, so no contract answers for one.
+    #[test]
+    fn a_function_the_script_defines_is_not_a_tool() {
+        assert_eq!(
+            functions("main() {\nsay() { printf x; }\n"),
+            ["main", "say"]
+        );
+    }
+
+    fn contracts() -> Contracts {
+        Contracts::load(&Path::new(REPO).join("drills/contracts"), PathBuf::new())
+            .unwrap_or_else(|refusal| panic!("{refusal}"))
+    }
+
+    fn asked(tool: &str, argv: &[&str]) -> crate::inventory::Call {
+        crate::inventory::Call {
+            tool: tool.to_string(),
+            argv: argv.iter().map(ToString::to_string).collect(),
+            entry: None,
+            behavior: None,
+            step: 1,
+            ms: 0,
+            truncated: false,
+            hand: false,
+        }
+    }
+
+    /// The enforcement, asked of one machine's own ledger instead of
+    /// the drills': a call a contract answers for is held, and a call
+    /// nothing answers for is named with the scenario that made it.
+    #[test]
+    fn a_ledger_naming_a_tool_nothing_holds_is_unaccounted() {
+        let ledger = [asked("uname", &["-m"]), asked("notarytool", &["submit"])];
+        let shapes = folded(&ledger, &contracts(), "a-scenario");
+        let stray = unaccounted(&shapes, &[]).unwrap();
+        let happened = stray.happened();
+        assert!(
+            happened.contains("`notarytool submit` in a-scenario"),
+            "{happened}"
+        );
+        assert!(!happened.contains("uname"), "{happened}");
+        assert!(Unaccounted::next().contains(crate::exempt::LIST));
+    }
+
+    /// A shape written down as one a config's own command reached is
+    /// accounted for wherever it turns up, the drills and a scenario's
+    /// machine alike.
+    #[test]
+    fn a_ledger_holding_only_written_down_shapes_is_accounted_for() {
+        let ledger = [asked("rustup", &["component", "list", "--installed"])];
+        let shapes = folded(&ledger, &contracts(), "a-scenario");
+        let exempt = crate::exempt::load(&Path::new(REPO).join(crate::exempt::LIST)).unwrap();
+        assert!(unaccounted(&shapes, &exempt).is_none());
+        assert!(unaccounted(&shapes, &[]).is_some());
     }
 
     #[test]

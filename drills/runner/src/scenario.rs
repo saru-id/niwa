@@ -61,6 +61,8 @@ pub enum Step {
     /// One command the scenario runs on the machine by its own hand,
     /// to make a declaration true or to drift one.
     Sh(String),
+    /// Run `install.sh` on the machine, the way a person runs it.
+    Install(Installing),
     /// A path that must be there, or must not be.
     File { path: String, present: bool },
     /// A path that must be a directory. A log directory a job writes
@@ -106,9 +108,31 @@ impl Step {
             | Self::Tree { .. }
             | Self::Mode { .. }
             | Self::Calls { .. } => true,
-            Self::Config(_) | Self::Run { .. } | Self::Sh(_) => false,
+            Self::Config(_) | Self::Run { .. } | Self::Sh(_) | Self::Install(_) => false,
         }
     }
+}
+
+/// What the installer is told, and how it is watched.
+pub struct Installing {
+    /// The config repository, as the one documented argument spells
+    /// it. Without one the installer lays the binary and stops.
+    pub config: Option<String>,
+    /// `NIWA_VERSION`: which release to fetch. Without one the
+    /// installer's own default stands, which is what a person gets.
+    pub version: Option<String>,
+    /// `NIWA_RELEASE_BASE`: where releases are fetched from.
+    pub base: Option<String>,
+    /// A terminal, or plain pipes.
+    ///
+    /// The installer walks on with a terminal and prints the steps
+    /// without one, and it decides which by opening `/dev/tty`. On a
+    /// machine at the far end of an ssh connection that is exact,
+    /// because the connection either asked for a pty or did not. On
+    /// this computer a piped run can still open the terminal the
+    /// runner itself was started from, so a scenario about the
+    /// printed steps belongs to a machine of its own.
+    pub screen: Screen,
 }
 
 pub struct RunOptions {
@@ -220,6 +244,8 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
 
+    words.set("install", install_word(lua)?)?;
+
     // The scenario's own hand on the machine. It is a whole step, and
     // it is not niwa: what it spawns is marked in the ledger so no
     // `expect.calls` counts it as a call niwa made.
@@ -302,6 +328,18 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
     )?;
     words.set_metatable(Some(coining))?;
     Ok(words)
+}
+
+/// `install { … }`: day one, from the installer a person actually
+/// runs. It carries no hand mark, so what the installer asks the
+/// machine for is held to the contracts like every call niwa makes.
+fn install_word(lua: &Lua) -> mlua::Result<mlua::Function> {
+    lua.create_function(|lua, options: Table| {
+        let step = lua.create_table()?;
+        step.set("kind", "install")?;
+        step.set("options", options)?;
+        Ok(step)
+    })
 }
 
 /// The five ways a tool can be wrong. `slow` takes the time it wastes;
@@ -836,9 +874,37 @@ fn step_of(step: &Table, id: &str) -> Result<Step, String> {
             path: text(step, "path", "a directory assertion", id)?,
         }),
         "run" => run_of(step, id),
+        "install" => install_of(step, id),
         "calls" => calls_of(step, id),
         other => Err(broke(id, &format!("unknown step: {other}"))),
     }
+}
+
+/// `install { config = "github:you/dotfiles", version = "0.1.2" }`.
+///
+/// Every key is optional, because the installer run with none of them
+/// is the one a person runs from the line the site prints.
+fn install_of(step: &Table, id: &str) -> Result<Step, String> {
+    let options: Table = step
+        .get("options")
+        .map_err(|error| broke(id, &format!("an install step: {error}")))?;
+    only(
+        &options,
+        &["config", "version", "base", "tty"],
+        "an install step",
+        id,
+    )?;
+    let word = |key: &str| -> Result<Option<String>, String> {
+        options
+            .get::<Option<String>>(key)
+            .map_err(|error| broke(id, &format!("an install step: {key}: {error}")))
+    };
+    Ok(Step::Install(Installing {
+        config: word("config")?,
+        version: word("version")?,
+        base: word("base")?,
+        screen: screen_of(&options, id)?,
+    }))
 }
 
 /// One ledger query. Two of the four words carry the whole meaning of
@@ -1187,6 +1253,64 @@ mod tests {
             panic!("the step is the hand");
         };
         assert_eq!(command, "printf x >$HOME/.zshrc");
+    }
+
+    /// Day one, as the file spells it: what the installer is told,
+    /// and what it is watched on.
+    #[test]
+    fn an_install_step_reads_into_what_the_installer_is_told() {
+        let source = header(
+            "\tsteps = { install {\n\
+             \t\tconfig = \"github:you/dotfiles\",\n\
+             \t\tversion = \"0.1.2\",\n\
+             \t\tbase = \"https://drills.invalid/release\",\n\
+             \t} },",
+        );
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Install(options) = &scenario.steps[0] else {
+            panic!("the step is the installer");
+        };
+        assert_eq!(options.config.as_deref(), Some("github:you/dotfiles"));
+        assert_eq!(options.version.as_deref(), Some("0.1.2"));
+        assert_eq!(
+            options.base.as_deref(),
+            Some("https://drills.invalid/release")
+        );
+        assert!(matches!(options.screen, Screen::Terminal(_)));
+    }
+
+    /// The installer a person runs is told nothing at all, and that is
+    /// the run every key here is optional for.
+    #[test]
+    fn an_installer_told_nothing_is_a_whole_step() {
+        let scenario = evaluate(&header("\tsteps = { install {} },"), "walk")
+            .ok()
+            .unwrap();
+        let Step::Install(options) = &scenario.steps[0] else {
+            panic!("the step is the installer");
+        };
+        assert!(options.config.is_none());
+        assert!(options.version.is_none());
+    }
+
+    /// It moves the machine, so it is no question a law may read
+    /// between two marks.
+    #[test]
+    fn an_install_step_is_no_question() {
+        let scenario = evaluate(&header("\tsteps = { install {} },"), "walk")
+            .ok()
+            .unwrap();
+        assert!(!scenario.steps[0].asks());
+    }
+
+    #[test]
+    fn an_unknown_install_key_names_itself() {
+        let source = header("\tsteps = { install { verison = \"0.1.2\" } },");
+        assert!(
+            refusal(&source).contains("unknown key in an install step: verison"),
+            "{}",
+            refusal(&source)
+        );
     }
 
     /// What a file holds is asked of the file, in the same two words

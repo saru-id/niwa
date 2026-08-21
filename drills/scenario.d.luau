@@ -40,6 +40,21 @@ export type RunOptions = {
 	kill: Call?,
 }
 
+-- What the installer is told. Every key is optional, because the
+-- installer told nothing is the one a person runs from the line the
+-- site prints. `version` and `base` are `NIWA_VERSION` and
+-- `NIWA_RELEASE_BASE`; `config` is the one documented argument.
+--
+-- `tty` reads as it does on a run. The installer walks on with a
+-- terminal and prints the steps without one, and it decides which by
+-- opening `/dev/tty`.
+export type InstallOptions = {
+	config: string?,
+	version: string?,
+	base: string?,
+	tty: ({ Turn } | boolean)?,
+}
+
 -- Assertions about one path. `~` resolves inside the scenario's home,
 -- in the path and in a needle alike. `exists` takes a file, a link or
 -- a directory; `dir` takes only a directory, for a path something else
@@ -167,6 +182,12 @@ declare function on_find_generic_password(wound: Wound): Wound
 -- Run a niwa verb. Bare it asserts exit 0; called with options it
 -- asserts what they say.
 declare function run(command: string): Step & ((RunOptions) -> Step)
+
+-- Run `install.sh` on the machine, the way a person runs it. It
+-- carries no hand mark: what the installer asks the machine for is
+-- held to the contracts like every call niwa makes, and
+-- `expect.calls` counts it.
+declare function install(options: InstallOptions): Step
 
 -- Answer a prompt. The keys reach the pty followed by a newline.
 declare function send(keys: string): Turn

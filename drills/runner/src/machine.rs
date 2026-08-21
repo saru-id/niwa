@@ -194,6 +194,15 @@ impl Machine {
         self.root().join("drill")
     }
 
+    /// Where the runner puts what the machine has to run and niwa did
+    /// not build. The installer is the one such file.
+    ///
+    /// It is outside the roots a mark walks, so nothing a law reads
+    /// moves because the runner laid a file on the machine.
+    pub fn payload(&self) -> PathBuf {
+        self.root().join("payload")
+    }
+
     /// Leave the machine standing. A failure is worth reading in the
     /// state that produced it, so nothing is swept away first.
     pub fn keep(self) -> PathBuf {
@@ -219,6 +228,24 @@ impl Machine {
     pub fn shell(&self, command: &str) -> Command {
         self.transport
             .spawn(Path::new("/bin/sh"), &["-c", command], &self.wiring(true))
+    }
+
+    /// One script the machine runs as work of its own, under `knobs`
+    /// on top of the environment every command here gets.
+    ///
+    /// It carries no hand mark. The installer is not niwa and it is
+    /// not the scenario's own hand either: what it asks the machine
+    /// for is niwa's day one, and the contracts answer for it the way
+    /// they answer for a verb.
+    pub fn script(&self, script: &Path, args: &[&str], knobs: &[(String, String)]) -> Command {
+        let mut wiring = self.wiring(false);
+        for (name, value) in knobs {
+            wiring.push((name.clone(), value.into()));
+        }
+        let named = script.display().to_string();
+        let mut told = vec![named.as_str()];
+        told.extend_from_slice(args);
+        self.transport.spawn(Path::new("/bin/sh"), &told, &wiring)
     }
 
     /// Put these bytes on the machine, making the directories above

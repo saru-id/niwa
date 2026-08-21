@@ -937,8 +937,27 @@ mod tests {
             let (path, symbol) = cite.split_once(':').unwrap();
             let source = std::fs::read_to_string(root.join(path))
                 .unwrap_or_else(|_| panic!("{tool}: {named} names no file"));
-            assert!(source.contains(symbol), "{tool}: {named} names no symbol");
+            assert!(
+                resolves(&source, tool, symbol),
+                "{tool}: {named} cites {cite}, and nothing there names it"
+            );
         }
+    }
+
+    /// Does this cite still point at the code that makes the call?
+    ///
+    /// A cite into Rust names a symbol, and a symbol is a word in the
+    /// file. A shell script has no symbols, so a cite into one names a
+    /// line, and what it has to point at is a line that runs the tool.
+    /// A line that moved takes its number with it, which is the whole
+    /// reason this is a gate.
+    fn resolves(source: &str, tool: &str, symbol: &str) -> bool {
+        let Ok(line) = symbol.parse::<usize>() else {
+            return source.contains(symbol);
+        };
+        line.checked_sub(1)
+            .and_then(|at| source.lines().nth(at))
+            .is_some_and(|held| held.contains(tool))
     }
 
     fn shipped() -> Contracts {

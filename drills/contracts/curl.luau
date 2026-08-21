@@ -28,6 +28,12 @@ return contract {
 		-- tell a tarball from a bare binary, and these are neither
 		-- gzip's, so the asset lands as the binary itself.
 		asset = "#!/bin/sh\nprintf 'the release binary of the drill world\\n'\n",
+		-- What the installer's two downloads lay. Neither is read as
+		-- bytes by anything: shasum decides whether they match and
+		-- tar decides what comes out of the archive, and both answer
+		-- from their own contracts.
+		tarball = "the release archive of the drill world\n",
+		checksum = "the checksum of the release archive of the drill world\n",
 	},
 
 	entries = {
@@ -49,6 +55,24 @@ return contract {
 			cite = "src/release.rs:download",
 			argv = { "-fsSL", "--output", "{path}", "{url}" },
 			respond = { exit = 0, effect = { fs.write("{path}", "{asset}") } },
+		},
+
+		-- The installer's two fetches. They are separate entries
+		-- rather than one with a placeholder because the seconds are
+		-- the whole difference: five minutes for an archive, one for
+		-- the line of text beside it.
+		entry {
+			name = "installer-archive",
+			cite = "install.sh:53",
+			argv = { "-fsSL", "--max-time", "300", "{url}", "-o", "{path}" },
+			respond = { exit = 0, effect = { fs.write("{path}", "{tarball}") } },
+		},
+
+		entry {
+			name = "installer-checksum",
+			cite = "install.sh:55",
+			argv = { "-fsSL", "--max-time", "60", "{url}", "-o", "{path}" },
+			respond = { exit = 0, effect = { fs.write("{path}", "{checksum}") } },
 		},
 
 		entry {

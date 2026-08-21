@@ -56,5 +56,32 @@ return contract {
 			argv = { "-C", "{repo}", "init", "-q", "-b", "main" },
 			respond = { exit = 0 },
 		},
+
+		-- The installer's clone of the config repository. It answers
+		-- for any URL, unlike the module clone above: the module
+		-- clone is niwa reaching the network mid-apply, and this is
+		-- the one fetch a person asked for by name on the command
+		-- line. What it lays is the file the installer then tests for.
+		entry {
+			name = "clone-config",
+			cite = "install.sh:98",
+			argv = { "clone", "-q", "{url}", "{into}" },
+			respond = {
+				exit = 0,
+				effect = {
+					fs.write(
+						"{into}/init.luau",
+						"local niwa = require(\"@niwa\")\nniwa.file(\"~/.cloned\", { content = \"from the fleet\" })\n"
+					),
+				},
+			},
+		},
+
+		entry {
+			name = "checkout-config-ref",
+			cite = "install.sh:99",
+			argv = { "-C", "{repo}", "checkout", "-q", "{reference}" },
+			respond = { exit = 0 },
+		},
 	},
 }

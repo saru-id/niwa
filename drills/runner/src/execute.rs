@@ -10,7 +10,7 @@ use crate::laws::{Cited, Judgment, Law};
 use crate::machine::{Machine, World};
 use crate::probe::Mark;
 use crate::report::{Failure, Trouble};
-use crate::scenario::{RunOptions, Scenario, Screen, Step};
+use crate::scenario::{Installing, RunOptions, Scenario, Screen, Step};
 use crate::spawn;
 
 /// Run every step in order, on a machine of this scenario's own. A
@@ -113,6 +113,19 @@ pub fn scenario(
         return Err(Failure {
             id: scenario.id.clone(),
             doing: "the world this scenario declared".to_string(),
+            trouble,
+            source: source.to_path_buf(),
+            machine: Some(machine.keep()),
+        }
+        .render());
+    }
+    // The tool has to answer before anything can say what was asked of
+    // it, so this comes after the run rather than at the call.
+    if let Some(trouble) = unheld(&machine, contracts, &scenario.id) {
+        record(&machine, source, &marks, None, &[], None);
+        return Err(Failure {
+            id: scenario.id.clone(),
+            doing: "the calls this scenario's machine answered".to_string(),
             trouble,
             source: source.to_path_buf(),
             machine: Some(machine.keep()),
@@ -353,6 +366,46 @@ fn unfired(held: &str, declared: &[Behaving]) -> Option<Trouble> {
     })
 }
 
+/// Every shape this machine's own ledger holds that no contract entry
+/// answers for and no exemption names.
+///
+/// The shim refuses an invocation no contract holds while the run is
+/// going, and that is exact wherever a contract is what answers. It is
+/// not the only world: a machine where the real tool answers has
+/// nothing to refuse at the call, and the ledger it leaves is what
+/// says what was asked. So the ledger is folded into shapes here and
+/// held to the check `make verify` runs over the shell drills, which
+/// is the same function, so a shape that goes red in one gate cannot
+/// pass the other.
+fn unheld(machine: &Machine, contracts: &Contracts, id: &str) -> Option<Trouble> {
+    let unread = |happened: String| {
+        Some(Trouble::plain(
+            happened,
+            "the machine answers for the calls it was asked to make".to_string(),
+        ))
+    };
+    let held = match machine.ledger() {
+        Ok(held) => held,
+        Err(happened) => return unread(happened),
+    };
+    let ledger = match crate::calls::read(&held) {
+        Ok(ledger) => ledger,
+        Err(trouble) => return Some(trouble),
+    };
+    let exempt = match crate::exempt::load(&Path::new(crate::REPO).join(crate::exempt::LIST)) {
+        Ok(exempt) => exempt,
+        Err(happened) => return unread(happened),
+    };
+    let shapes = crate::harvest::folded(&ledger, contracts, id);
+    crate::harvest::unaccounted(&shapes, &exempt).map(|stray| Trouble {
+        happened: stray.happened(),
+        expected: "every tool a machine answers with is named and cited in drills/contracts"
+            .to_string(),
+        seen: None,
+        next: Some(crate::harvest::Unaccounted::next()),
+    })
+}
+
 /// Any invocation the machine's contracts did not hold.
 ///
 /// The shim writes these and exits 121. It is niwa's grandchild, so
@@ -391,6 +444,7 @@ fn spoken(step: &Step) -> String {
     match step {
         Step::Config(_) => "given.config".to_string(),
         Step::Sh(command) => format!("sh \"{command}\""),
+        Step::Install(_) => "install { … }".to_string(),
         Step::Run { command, .. } => format!("run \"{}\"", command.join(" ")),
         Step::File { path, present } => format!(
             "expect.file(\"{path}\"):{}()",
@@ -432,6 +486,7 @@ fn perform(
     match step {
         Step::Config(source) => write_config(machine, source).map(|()| None),
         Step::Sh(command) => hand(machine, command, inventoried).map(|()| None),
+        Step::Install(options) => install(machine, options).map(Some),
         Step::Run { command, options } => run(machine, command, options, id, at).map(Some),
         Step::File { path, present } => assert_file(machine, path, *present).map(|()| None),
         Step::Dir { path } => assert_dir(machine, path).map(|()| None),
@@ -481,6 +536,64 @@ fn rescan(home: &Path, inventoried: &[&str]) -> Option<Trouble> {
     let source = std::fs::read_to_string(home.join(".config/niwa/init.luau")).ok()?;
     crate::exempt::refused(&source, inventoried)
 }
+
+/// How long the installer may take. It fetches an archive, checks it
+/// and lays one binary. Every one of those answers at once in the stub
+/// world, so a minute is far past the whole of it and short of a run
+/// that has wedged.
+const INSTALL: Duration = Duration::from_mins(1);
+
+/// The installer, from the payload, the way a person runs it.
+///
+/// The script is the repository's own copy and never a second one:
+/// what a scenario proves about day one has to be what a person
+/// downloads. It goes onto the machine through the transport, so the
+/// same step lands the same file whether the machine is a directory
+/// here or a guest at the far end of an ssh connection.
+fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
+    let unread = |happened: String| {
+        Trouble::plain(
+            happened,
+            "the scenario runs the installer this repository ships".to_string(),
+        )
+    };
+    let source = std::fs::read(Path::new(crate::REPO).join(INSTALLER))
+        .map_err(|error| unread(format!("{INSTALLER} could not be read: {error}")))?;
+    let script = machine.payload().join(INSTALLER);
+    machine.send(&source, &script).map_err(unread)?;
+
+    let mut knobs = Vec::new();
+    for (name, value) in [
+        ("NIWA_VERSION", &options.version),
+        ("NIWA_RELEASE_BASE", &options.base),
+    ] {
+        if let Some(value) = value {
+            knobs.push((name.to_string(), value.clone()));
+        }
+    }
+    let mut args: Vec<&str> = Vec::new();
+    if let Some(config) = &options.config {
+        args.push("--config");
+        args.push(config);
+    }
+    let spawned = machine.script(&script, &args, &knobs);
+    let transcript = match &options.screen {
+        Screen::Terminal(turns) => spawn::converse(spawned, turns, INSTALL)?,
+        Screen::Piped => spawn::piped(spawned, None, INSTALL)?,
+    };
+    if transcript.code == 0 {
+        return Ok(transcript.text);
+    }
+    Err(Trouble {
+        happened: format!("the installer exited {}", transcript.code),
+        expected: "the installer lands the binary and wires the PATH".to_string(),
+        seen: Some(transcript.text),
+        next: None,
+    })
+}
+
+/// The installer, from the repository root. It is the only copy.
+const INSTALLER: &str = "install.sh";
 
 fn write_config(machine: &Machine, source: &str) -> Result<(), Trouble> {
     machine
