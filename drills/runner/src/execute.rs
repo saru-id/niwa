@@ -82,7 +82,7 @@ pub fn scenario(
             })
         });
         if let Some(trouble) = trouble {
-            record(&sandbox, &marks, taken.as_ref().ok(), &[], None);
+            record(&sandbox, source, &marks, taken.as_ref().ok(), &[], None);
             return Err(Failure {
                 id: scenario.id.clone(),
                 doing: format!("step {} · {}", index + 1, spoken(step)),
@@ -100,7 +100,7 @@ pub fn scenario(
     // A world that wounded nothing is a scenario proving whatever it
     // would have proved anyway, and saying so on a green line.
     if let Some(trouble) = unfired(&sandbox.control(), &declared) {
-        record(&sandbox, &marks, None, &[], None);
+        record(&sandbox, source, &marks, None, &[], None);
         return Err(Failure {
             id: scenario.id.clone(),
             doing: "the world this scenario declared".to_string(),
@@ -191,7 +191,7 @@ fn lawful(
     let judged = match crate::laws::judge(&sandbox, &scenario.steps, marks, screens) {
         Ok(judged) => judged,
         Err(trouble) => {
-            record(&sandbox, marks, None, &[], None);
+            record(&sandbox, source, marks, None, &[], None);
             return Err(broke(trouble, sandbox.keep()));
         }
     };
@@ -212,7 +212,14 @@ fn lawful(
             .collect());
     }
     let read = format!("read {}", sandbox.control().join("laws").display());
-    record(&sandbox, marks, None, &judged.injected, Some(&judged.laws));
+    record(
+        &sandbox,
+        source,
+        marks,
+        None,
+        &judged.injected,
+        Some(&judged.laws),
+    );
     Err(broke(
         Trouble {
             happened: violated.join("; "),
@@ -239,14 +246,26 @@ fn lawful(
 /// order it ran them. Each one is diffed from the machine before it,
 /// so a law an injected verb violated has its cause in this file and
 /// not only in the one line the report gives it.
+///
+/// The scenario file goes onto the machine too. A generated case
+/// lives under `target/`, which the next `cargo clean` takes away,
+/// and a kept machine has to hold the case that made it.
 fn record(
     sandbox: &Sandbox,
+    source: &Path,
     marks: &[Mark],
     also: Option<&Mark>,
     injected: &[(&'static str, Mark)],
     judged: Option<&[(&'static Law, Judgment)]>,
 ) {
     use std::fmt::Write as _;
+    // A report spells the source the way a person would retype it,
+    // which is from the repository root. An absolute path joins to
+    // itself, so a replayed file from anywhere else reads the same.
+    let _ = std::fs::copy(
+        Path::new(crate::REPO).join(source),
+        sandbox.control().join("scenario.luau"),
+    );
     let laws = sandbox.control().join("laws");
     if std::fs::create_dir_all(&laws).is_err() {
         return;

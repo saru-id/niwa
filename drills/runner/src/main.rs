@@ -53,6 +53,12 @@ enum Verb {
         /// Print the citations as a document another tool reads
         #[arg(long, value_enum)]
         citations: Option<Citations>,
+        /// Run a generated batch instead of the written scenarios
+        #[arg(long)]
+        generated: bool,
+        /// Which batch to run; without one, the batch generated last
+        #[arg(long)]
+        seed: Option<String>,
     },
     /// Run one scenario file by path
     Replay {
@@ -112,6 +118,8 @@ fn main() -> ExitCode {
             filter,
             world,
             citations,
+            generated,
+            seed,
         } => {
             if world == World::Real {
                 refuse_real_world();
@@ -121,11 +129,25 @@ fn main() -> ExitCode {
                 refuse_filtered_citations();
                 return ExitCode::FAILURE;
             }
-            match discover(&Path::new(REPO).join("drills/scenarios"), filter.as_deref()) {
+            if generated && citations.is_some() {
+                refuse_generated_citations();
+                return ExitCode::FAILURE;
+            }
+            if seed.is_some() && !generated {
+                refuse_a_seed_without_a_batch();
+                return ExitCode::FAILURE;
+            }
+            let from = if generated {
+                batch(seed.as_deref())
+            } else {
+                Ok(Path::new(REPO).join("drills/scenarios"))
+            };
+            match from.and_then(|from| discover(&from, filter.as_deref())) {
                 // A filtered run judges some of the scenarios, and a
                 // citation block from it would be a claim about all
-                // of them.
-                Ok(scenarios) => run(&scenarios, filter.is_none(), citations),
+                // of them. A generated run prints none either: what a
+                // batch reads is a bug hunt, never evidence.
+                Ok(scenarios) => run(&scenarios, !generated && filter.is_none(), citations),
                 Err(refusal) => {
                     eprintln!("{refusal}");
                     ExitCode::FAILURE
@@ -143,6 +165,51 @@ fn main() -> ExitCode {
 /// gate's own frozen batch holds, which is what a person checking the
 /// generator by hand wants to see.
 const BATCH: usize = 8;
+
+/// The directory one generated batch lives in.
+///
+/// Without a seed it is the batch written last. A person who has just
+/// generated one and wants to run it should not have to retype the
+/// word, and a person who names the seed gets that batch whatever has
+/// been written since.
+fn batch(seed: Option<&str>) -> Result<PathBuf, String> {
+    let under = Path::new(REPO).join("target/drills/generated");
+    if let Some(seed) = seed {
+        if let Some(refusal) = generate::unusable(seed) {
+            return Err(unbatched(&refusal));
+        }
+        let named = generate::directory(Path::new(REPO), seed);
+        if !named.is_dir() {
+            return Err(unbatched(&format!("no batch is written under \"{seed}\"")));
+        }
+        return Ok(named);
+    }
+    let listed = std::fs::read_dir(&under).map_err(|error| {
+        unbatched(&format!(
+            "{} could not be read: {error}",
+            shown(&under).display()
+        ))
+    })?;
+    listed
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| {
+            let when = entry.metadata().and_then(|held| held.modified()).ok()?;
+            Some((when, entry.path()))
+        })
+        .max_by_key(|(when, _)| *when)
+        .map(|(_, path)| path)
+        .ok_or_else(|| unbatched("no batch has been generated yet"))
+}
+
+fn unbatched(detail: &str) -> String {
+    format!(
+        "✗ finding the generated batch to run\n  \
+         {detail}\n  \
+         run drills generate --seed <word>, then run the batch\n  \
+         nothing was touched"
+    )
+}
 
 /// Write a batch and say where it went. Nothing is run: a generated
 /// case is a file, and `drills run --generated` is what runs it.
@@ -579,6 +646,26 @@ fn refuse_real_world() {
     eprintln!("  nothing was touched");
 }
 
+/// A generated case cites nothing, and a document made from a batch
+/// would claim evidence that lives in `target/` under a seed that
+/// rotates. A case that finds a real failure is copied into
+/// drills/scenarios and given its cites by hand; that copy is the
+/// evidence, and the batch is the hunt.
+fn refuse_generated_citations() {
+    eprintln!("✗ rendering the citations");
+    eprintln!("  a generated case cites nothing, so a batch has no citations to render");
+    eprintln!("  run drills run --citations json over the written scenarios");
+    eprintln!("  nothing was touched");
+}
+
+/// A seed names a batch, and only a run of a batch has one.
+fn refuse_a_seed_without_a_batch() {
+    eprintln!("✗ running the scenarios");
+    eprintln!("  a seed names a generated batch, and this run is of the written scenarios");
+    eprintln!("  run drills run --generated --seed <word>, or drop the seed");
+    eprintln!("  nothing was touched");
+}
+
 /// The document claims something about the whole suite, so a filter
 /// and the document are never asked for together.
 fn refuse_filtered_citations() {
@@ -608,6 +695,23 @@ mod tests {
             .unwrap();
         assert!(refused.contains("could not be read"), "{refused}");
         assert!(refused.contains("nothing was touched"), "{refused}");
+    }
+
+    /// A seed names a directory, so a seed the generator would not
+    /// write under is a seed no batch can be found under either.
+    #[test]
+    fn a_batch_under_a_seed_nobody_could_retype_is_a_refusal() {
+        let refused = batch(Some("../elsewhere")).err().unwrap();
+        assert!(refused.contains("finding the generated batch"), "{refused}");
+        assert!(refused.contains("nothing was touched"), "{refused}");
+    }
+
+    #[test]
+    fn a_batch_nobody_generated_is_a_refusal() {
+        let refused = batch(Some("no-batch-was-ever-written-under-this"))
+            .err()
+            .unwrap();
+        assert!(refused.contains("no batch is written under"), "{refused}");
     }
 
     #[test]

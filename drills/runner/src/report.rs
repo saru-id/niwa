@@ -67,7 +67,7 @@ impl Failure {
         }
         let _ = writeln!(
             report,
-            "  reproduce: cargo run -q -p drills-runner -- replay {}",
+            "  reproduce: cargo run -q -p drills-runner --bin drills -- replay {}",
             self.source.display()
         );
         let _ = match &self.machine {
