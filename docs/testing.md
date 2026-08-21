@@ -21,17 +21,36 @@ carve-out is documented here.
   pseudo-terminal, and holds what the terminal showed against a
   snapshot. A scenario about a run with no terminal asks for pipes
   instead. `make drills` runs them after the shell drills.
-- **Real-world drills** are scenarios pinned to a real machine. That
-  machine is a clone of a pinned macOS image, reached over ssh, with
+- **Real-world drills** are scenarios pinned to a real machine, with
   no stub in front of anything. The shims still lead its `PATH`, but
   there they write the call down and hand it to the tool standing
   behind them. curl fetches over the network, brew reads the prefix
-  the guest has, and the contracts hold what was asked after the run
+  the machine has, and the contracts hold what was asked after the run
   rather than at the call. They gate releases and not commits.
   `drills doctor` reads this computer and `drills run --world real`
   runs the scenarios, both started by hand. The same six laws judge
   both worlds. A scenario says which world it is for, and a run of
   the other one skips it out loud.
+
+  There are two such machines, and both are somebody's promise to
+  delete them. One is a clone of a pinned macOS image, reached over
+  ssh, which is what a run gets by default. The other is the machine
+  a GitHub job holds: `--runner` consults four facts that say the job
+  is on a hosted runner, refuses by naming the one that fails, and
+  runs the cases in a slot on that machine. A slot is a sequence, and
+  each case in it gets a home and a corner of its own while the
+  system under them stays shared. Nothing is cloned or booted there,
+  and nothing downgrades: a machine that fails a fact is refused, not
+  quietly run somewhere else.
+
+  A scenario says what it needs of its machine with `needs`. Naming
+  nothing is what every scenario in the tree says today, and it means
+  a clone of a pinned image. `dirty-ok` says the scenario holds on a
+  machine somebody else has lived on, which is the one thing a hosted
+  runner can offer. `drills matrix --for runner` turns the set of
+  scenarios into the jobs the nightly expands, and both worlds write
+  a ledger line per scenario so a nightly can join them: green in the
+  stub world and red in the real one is the real world diverging.
 - **Generated cases** are scenarios nobody wrote. `drills generate`
   draws them from a seed and a curated pool of declarations and
   writes them under `target/`. They cite nothing and assert nothing
