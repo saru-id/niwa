@@ -311,10 +311,16 @@ fn recording(control: &Path, tool: &str, args: &[String], record: &Record) -> Ex
     if tool == "niwa" {
         return wrap(&bin, record, args);
     }
-    append(
-        &control.join("trace.log"),
-        &call(tool, args, None, None, 0, by_hand()),
-    );
+    // One line, two ledgers. `calls.log` is the machine's own, and a
+    // scenario reads it the same whether the call was answered from a
+    // contract or passed on to the real tool: there is no entry to
+    // name in the second case, and that absence is what the run's own
+    // enforcement reads afterwards. `trace.log` is the harvest's, and
+    // it is emptied between drills so a shape can name the drill that
+    // produced it.
+    let line = call(tool, args, None, None, step(control), by_hand());
+    append(&control.join("trace.log"), &line);
+    append(&control.join("calls.log"), &line);
     pass(&bin, tool, args)
 }
 
