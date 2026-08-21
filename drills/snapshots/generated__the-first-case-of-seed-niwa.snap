@@ -1,0 +1,38 @@
+---
+source: drills/runner/src/generate/mod.rs
+assertion_line: 126
+expression: "emit::render(&case, \"niwa\", VERSION, 8)"
+---
+--!strict
+-- generated · seed "niwa" · generator 1 · case 000
+-- declares service, npm.global, brew.formula.tree, file.rendered, brew.cask, defaults · runs apply, apply
+-- regenerate: drills generate --seed niwa --count 8
+return scenario {
+	name = "000-apply-apply",
+	cites = {},
+	base = "lived-in",
+
+	steps = {
+		given.config [[
+			local niwa = require("@niwa")
+			niwa.service {
+				label    = "dev.drill.agent",
+				program  = { "/usr/bin/true" },
+				interval = "15m",
+			}
+			niwa.npm.global "json"
+			niwa.brew.formula "tree"
+			niwa.file("~/.drill-rendered", {
+				content = niwa.render("editor={editor} pager={pager}\n",
+				                      { editor = "nvim", pager = "less" }),
+			})
+			niwa.brew.cask "font-jetbrains-mono"
+			niwa.defaults("dev.drill.settings", { keep = true, size = 12 })
+		]],
+
+		sh [[mkdir -p "$HOME/.npm-global/lib/node_modules" "$HOME/Library/LaunchAgents" "$HOME/Library/Preferences" "$HOMEBREW_PREFIX/Caskroom" "$HOMEBREW_PREFIX/Cellar"]],
+
+		run "niwa apply --yes",
+		run "niwa apply --yes",
+	},
+}

@@ -1,0 +1,104 @@
+//! One case, written down as the scenario file a person reads and
+//! `drills replay` runs.
+//!
+//! The header comment is the whole provenance: the seed, the
+//! generator's version, the case's number, what it declares, what it
+//! runs, and the command that writes it again. No new key in the file
+//! format, so the strict loader reads a generated case exactly as it
+//! reads a hand-written one.
+
+use std::fmt::Write as _;
+
+use super::case::Case;
+
+/// How deep the config sits inside the emitted file: the steps list
+/// is two tabs in, and the long string's contents one more.
+const INDENT: &str = "\t\t\t";
+
+pub fn render(case: &Case, seed: &str, version: u32, count: usize) -> String {
+    let declared: Vec<&str> = case.declarations.iter().map(|held| held.shape).collect();
+    let run: Vec<&str> = case.verbs.iter().map(|verb| verb.shape()).collect();
+    let mut file = String::from("--!strict\n");
+    let _ = writeln!(
+        file,
+        "-- generated · seed \"{seed}\" · generator {version} · case {:03}",
+        case.index
+    );
+    let _ = writeln!(
+        file,
+        "-- declares {} · runs {}",
+        declared.join(", "),
+        run.join(", ")
+    );
+    let _ = writeln!(
+        file,
+        "-- regenerate: drills generate --seed {seed} --count {count}"
+    );
+    // A generated case cites nothing. A citation is evidence somebody
+    // can re-run, and a file under target/ with a rotating seed is not
+    // that. One that finds a real failure is copied into
+    // drills/scenarios, named, and given its cites by hand.
+    let _ = writeln!(file, "return scenario {{");
+    let _ = writeln!(file, "\tname = \"{}\",", case.name());
+    let _ = writeln!(file, "\tcites = {{}},");
+    let _ = writeln!(file, "\tbase = \"lived-in\",");
+    let _ = writeln!(file, "\n\tsteps = {{");
+    let _ = writeln!(file, "\t\tgiven.config [[");
+    let _ = writeln!(file, "{INDENT}local niwa = require(\"@niwa\")");
+    for held in &case.declarations {
+        for line in held.body.lines() {
+            let _ = writeln!(file, "{INDENT}{line}");
+        }
+    }
+    let _ = writeln!(file, "\t\t]],");
+    let rooms = case.rooms();
+    if !rooms.is_empty() {
+        let named: Vec<String> = rooms.iter().map(|room| format!("\"{room}\"")).collect();
+        let _ = writeln!(file, "\n\t\tsh [[mkdir -p {}]],", named.join(" "));
+    }
+    let _ = writeln!(file);
+    for verb in &case.verbs {
+        let _ = writeln!(file, "\t\trun \"{}\",", verb.command());
+    }
+    let _ = writeln!(file, "\t}},");
+    let _ = writeln!(file, "}}");
+    file
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generate::case::draw;
+
+    /// The header carries everything a reader needs to make this file
+    /// again, and the name is the one the file's own stem will be.
+    #[test]
+    fn the_header_names_the_seed_the_version_and_the_case() {
+        let case = draw("niwa", 1, 7);
+        let file = render(&case, "niwa", 1, 8);
+        assert!(
+            file.contains("-- generated · seed \"niwa\" · generator 1 · case 007"),
+            "{file}"
+        );
+        assert!(
+            file.contains("-- regenerate: drills generate --seed niwa --count 8"),
+            "{file}"
+        );
+        assert!(
+            file.contains(&format!("name = \"{}\",", case.name())),
+            "{file}"
+        );
+        assert!(file.contains("cites = {},"), "{file}");
+    }
+
+    /// A machine with no rooms to make gets no hand step at all.
+    #[test]
+    fn a_case_that_needs_no_room_runs_no_hand_command() {
+        let case = Case {
+            index: 0,
+            declarations: vec![&crate::generate::pool::POOL[0]],
+            verbs: vec![crate::generate::case::Verb::Apply],
+        };
+        assert!(!render(&case, "niwa", 1, 1).contains("sh [["));
+    }
+}

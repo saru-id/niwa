@@ -18,6 +18,7 @@ mod calls;
 mod contract;
 mod execute;
 mod exempt;
+mod generate;
 mod harvest;
 mod inventory;
 mod laws;
@@ -57,6 +58,21 @@ enum Verb {
     Replay {
         /// Path to a scenario file
         file: PathBuf,
+    },
+    /// Write a batch of scenario files from a seed, and run nothing
+    Generate {
+        /// The word the batch is drawn from. There is no default and
+        /// no clock: a batch nobody can name again is a batch nobody
+        /// can reproduce.
+        #[arg(long)]
+        seed: String,
+        /// How many cases to write
+        #[arg(long, default_value_t = BATCH)]
+        count: usize,
+        /// Where they land; without one they land under
+        /// target/drills/generated/<seed>
+        #[arg(long)]
+        into: Option<PathBuf>,
     },
     /// Run the shell drills with the shim in place, and propose
     /// contract entries from what niwa asked for
@@ -117,8 +133,42 @@ fn main() -> ExitCode {
             }
         }
         Verb::Replay { file } => run(&[file], false, None),
+        Verb::Generate { seed, count, into } => generate(&seed, count, into.as_deref()),
         Verb::Harvest { into, check } => harvest(into.as_deref(), check),
         Verb::Retire { drill, all } => retire(drill.as_deref(), all),
+    }
+}
+
+/// How many cases a batch holds when nobody says. It is what the
+/// gate's own frozen batch holds, which is what a person checking the
+/// generator by hand wants to see.
+const BATCH: usize = 8;
+
+/// Write a batch and say where it went. Nothing is run: a generated
+/// case is a file, and `drills run --generated` is what runs it.
+fn generate(seed: &str, count: usize, into: Option<&Path>) -> ExitCode {
+    let into = into.map_or_else(
+        || generate::directory(Path::new(REPO), seed),
+        Path::to_path_buf,
+    );
+    match generate::write(seed, count, &into) {
+        Ok(written) => {
+            println!(
+                "{} case{} · seed \"{seed}\" · generator {} · {}",
+                written.len(),
+                if written.len() == 1 { "" } else { "s" },
+                generate::VERSION,
+                shown(&into).display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            eprintln!("✗ generating a batch of cases");
+            eprintln!("  {refusal}");
+            eprintln!("  run drills generate --seed <word> again");
+            eprintln!("  nothing was written");
+            ExitCode::FAILURE
+        }
     }
 }
 
