@@ -19,7 +19,7 @@ pub fn scenario(
     source: &Path,
     niwa: &Path,
     contracts: &Contracts,
-) -> Result<Vec<&'static str>, String> {
+) -> Result<Vec<&'static Law>, String> {
     let unbuilt = |happened: String| {
         Failure {
             id: scenario.id.clone(),
@@ -136,7 +136,7 @@ fn lawful(
     source: &Path,
     sandbox: Sandbox,
     marks: &[Mark],
-) -> Result<Vec<&'static str>, String> {
+) -> Result<Vec<&'static Law>, String> {
     let broke = |trouble: Trouble, machine: PathBuf| {
         Failure {
             id: scenario.id.clone(),
@@ -165,7 +165,7 @@ fn lawful(
         return Ok(judged
             .iter()
             .filter(|(_, verdict)| matches!(verdict, crate::laws::Verdict::Judged))
-            .map(|(law, _)| law.id)
+            .map(|(law, _)| *law)
             .collect());
     }
     let read = format!("read {}", sandbox.control().join("laws").display());

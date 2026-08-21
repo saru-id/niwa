@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use contract::Contracts;
+use laws::Law;
 
 mod calls;
 mod contract;
@@ -74,14 +75,17 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             match discover(&Path::new(REPO).join("drills/scenarios"), filter.as_deref()) {
-                Ok(scenarios) => run(&scenarios),
+                // A filtered run judges some of the scenarios, and a
+                // citation block from it would be a claim about all
+                // of them.
+                Ok(scenarios) => run(&scenarios, filter.is_none()),
                 Err(refusal) => {
                     eprintln!("{refusal}");
                     ExitCode::FAILURE
                 }
             }
         }
-        Verb::Replay { file } => run(&[file]),
+        Verb::Replay { file } => run(&[file], false),
         Verb::Harvest { into } => harvest(&into),
     }
 }
@@ -121,7 +125,7 @@ fn harvest(into: &Path) -> ExitCode {
     }
 }
 
-fn run(scenarios: &[PathBuf]) -> ExitCode {
+fn run(scenarios: &[PathBuf], whole: bool) -> ExitCode {
     let (niwa, contracts) = match equipment() {
         Ok(held) => held,
         Err(refusal) => {
@@ -149,13 +153,24 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
             .collect::<Vec<_>>()
     });
     let wall = started.elapsed();
+    // Which scenarios each law judged, for the citation block.
+    let mut cited: std::collections::BTreeMap<&str, (&Law, Vec<String>)> =
+        std::collections::BTreeMap::new();
     for (path, verdict) in scenarios.iter().zip(verdicts) {
         match verdict {
             // The laws that judged the machine are named on the green
             // line: a scenario nothing judged would read the same as
             // one every law held for.
             Ok((Ok((id, judged)), elapsed)) => {
-                println!("✓ {id} · {} · {}", spelled(elapsed), judged.join(" "));
+                let named: Vec<&str> = judged.iter().map(|law| law.id).collect();
+                println!("✓ {id} · {} · {}", spelled(elapsed), named.join(" "));
+                for law in judged {
+                    cited
+                        .entry(law.id)
+                        .or_insert((law, Vec::new()))
+                        .1
+                        .push(id.clone());
+                }
             }
             Ok((Err(report), _)) => {
                 println!("{report}");
@@ -179,10 +194,27 @@ fn run(scenarios: &[PathBuf]) -> ExitCode {
         scenarios.len(),
         spelled(wall)
     );
-    if failed == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    if failed > 0 {
+        return ExitCode::FAILURE;
+    }
+    if whole {
+        citations(&cited);
+    }
+    ExitCode::SUCCESS
+}
+
+/// The lines the claims matrix takes, one per law: what it is bound
+/// to, and every scenario it judged.
+///
+/// It is printed only after a whole green run. A law's tokens are a
+/// claim about the suite, and half a suite cannot make one.
+fn citations(cited: &std::collections::BTreeMap<&str, (&Law, Vec<String>)>) {
+    println!();
+    println!("matrix-ready citations");
+    for (id, (law, judged)) in cited {
+        let mut judged: Vec<String> = judged.iter().map(|id| format!("drill:{id}")).collect();
+        judged.sort();
+        println!("  {id} · {} · {}", law.rows.join(", "), judged.join(", "));
     }
 }
 
@@ -192,7 +224,7 @@ fn one(
     path: &Path,
     niwa: &Path,
     contracts: &Contracts,
-) -> Result<(String, Vec<&'static str>), String> {
+) -> Result<(String, Vec<&'static Law>), String> {
     let named = shown(path);
     let scenario = scenario::load(path).map_err(|detail| report::unreadable(&named, &detail))?;
     let judged = execute::scenario(&scenario, &named, niwa, contracts)?;

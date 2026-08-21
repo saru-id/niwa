@@ -68,6 +68,110 @@ The scenarios that wound their machines are `brew-lock-held`,
 formulae a machine can build is the contract's own fixture, because a
 per-item outcome is a fact about the machine and not damage to it.
 
+## The laws
+
+A scenario asserts what it came to assert. A law asserts what every
+machine owes, whatever the scenario was about. The runner judges the
+six laws after the last step of every scenario that got through its
+steps with every declared behavior fired. A scenario that failed
+already has its report, so no law runs on it.
+
+The machine is read after every step and once before the first, and
+every law is a difference between two of those readings. A reading
+holds each path's kind, its permission bits, and the digest of a
+file's contents or the text a symlink points at. Timestamps and inode
+numbers are left out: they move on their own, and rewriting a file
+with the bytes it already held is not a change any row forbids. File
+contents are hashed, never kept, so no diff the runner writes can
+carry a secret's plaintext.
+
+Before it judges, the pass winds the step counter back to zero, so no
+`during = step(n)` binding matches and the verbs it injects meet a
+healed world. It injects `niwa plan --json` and `niwa doctor`, and
+nothing else. A law may read the machine and never change it.
+`apply`, `undo` and `uninstall` are never injected, because injecting
+one would fabricate behavior the scenario never asked for.
+
+| law | what it says | rows |
+| --- | --- | --- |
+| L1 | applying twice changes almost nothing | C01-01, C05-30 |
+| L2 | undo restores what it claims | C09-03, C09-05 |
+| L3 | niwa's reading agrees with what is on disk | C03-04 |
+| L4 | the plan predicts what apply then does | C07-01, C07-05 |
+| L5 | doctor ends clean | C09-19 |
+| L6 | uninstall leaves nothing beyond the documented survivors | C11-04, C13-02 |
+
+Each law is bound to the claims matrix rows it comes from, and its
+doc comment in `drills/runner/src/laws/mod.rs` quotes those rows word
+for word. The rows are the boundary. A law that asked for more than
+its rows say would fail a niwa that is behaving as designed. L3 holds
+only the plan items whose identity is a file or a link, because a
+package's presence is the package manager's own ledger. L4 claims
+nothing per item, because the row says predictions past the first
+change are approximate. L5 does not run `--deep`, because the row
+names the expensive checks separately.
+
+Every law scopes itself. L1 needs two applies of one config standing
+adjacent, L2 an undo after an apply, L6 an uninstall in the steps;
+where the precondition is absent the law reports that it does not
+apply. L3, L4 and L5 read an injected verb, so they do not apply to a
+scenario that uninstalled niwa: there is no binary left to ask. The
+green line names the laws that judged each scenario.
+
+`drills/runner/src/laws/carve.rs` holds what no law reads as a change
+to the machine, each entry with the row that allows it: niwa's own
+per-machine state, the two XDG directories it makes on the way there,
+and the stamp, which carries the second an apply ran in. Too wide and
+a law can never fail; too narrow and a law is stricter than its rows.
+Each law has a negative-control test that makes it fail against a
+hand-built machine.
+
+A scenario that fails keeps its machine, and the runner writes two
+files into it: `drill/laws/diff.txt`, everything that moved from
+before the first step to the end, and `drill/laws/verdict.txt`, one
+line per law with the rows it is bound to.
+
+After a whole green run, `drills run` prints a citation block: one
+line per law naming its rows and every scenario it judged, in the
+`drill:<scenario-id>` form the matrix checker already resolves. A
+filtered run prints none, because a law's tokens are a claim about
+the suite and half a suite cannot make one.
+
+## Asking the call ledger
+
+Every shim writes one line into the machine's ledger before it acts,
+so the ledger is what niwa asked the machine for, in the order it
+asked. A scenario queries it:
+
+```lua
+expect.calls("brew install broken"):count(1),
+expect.calls("killall cfprefsd"):before("killall Dock"),
+expect.calls("brew outdated"):unchanged_since(step(3)),
+expect.calls():none_since(step(6)),
+```
+
+A query is a step like any other and reads the ledger as it stands
+when its turn comes, so a query placed after step six sees step six's
+calls and nothing later. The pass that judges the laws runs its
+injected verbs at step zero, where no query can see them.
+
+A pattern matches whole words from the start of the invocation, which
+is the same string a refusal prints. `brew install` covers `brew
+install hello broken`, and `hello` matches nothing at all. A pattern whose
+first word names no tool in `drills/contracts` is refused before the
+machine is built, because a query that can never match asserts
+nothing. A line the ledger's own size cap cut is named rather than
+answered. The words it lost may be the words the pattern wanted.
+
+`unchanged_since` counts one pattern and needs one; `none_since` is
+about every call and takes none. One predicate, two words, each bound
+to its one legitimate reading.
+
+Ordering rests on C11-01. Resource work is program-ordered, and the
+only concurrency is the prefetch. A unit test spawns sixteen shims at
+once against a planted machine and holds the ledger to sixteen whole
+lines, so a query never answers from a file a race tore.
+
 ## Harvesting the contracts
 
 `drills harvest <dir>` writes the contracts' raw material. It runs

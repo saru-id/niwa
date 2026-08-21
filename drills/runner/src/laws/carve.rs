@@ -3,7 +3,7 @@
 //! Every entry names the claims matrix rows that allow it. Too wide,
 //! and a law can no longer fail; too narrow, and a law is stricter
 //! than the rows it comes from, which would fail a niwa that is
-//! behaving exactly as designed.
+//! behaving as designed.
 
 use super::snapshot::Change;
 
