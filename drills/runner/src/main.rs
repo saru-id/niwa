@@ -224,6 +224,10 @@ impl Asked {
             refuse_a_batch_outside_the_batch_tier();
             return ExitCode::FAILURE;
         }
+        if self.slots == 0 || self.slot >= self.slots {
+            refuse_a_slot_that_is_in_no_run(self.slot, self.slots);
+            return ExitCode::FAILURE;
+        }
         let from = if self.generated {
             batch(self.seed.as_deref())
         } else {
@@ -252,6 +256,8 @@ impl Asked {
                     vms: self.vms,
                     keep: self.keep,
                     runner: self.runner,
+                    label: self.label.clone(),
+                    slot: self.slot,
                 },
             ),
             Err(refusal) => {
@@ -283,6 +289,8 @@ fn main() -> ExitCode {
                 // the machine it runs on is named the same way every
                 // other run names it.
                 runner: false,
+                label: None,
+                slot: 0,
             },
         ),
         Verb::Generate { seed, count, into } => generate(&seed, count, into.as_deref()),
@@ -373,8 +381,9 @@ fn matrix(generated: bool, seed: Option<&str>) -> ExitCode {
     let jobs = from
         .and_then(|from| discover(&from, None))
         .and_then(|scenarios| needing(&scenarios))
-        .and_then(|held| {
-            serde_json::to_string(&matrix::jobs(&held))
+        .and_then(|held| matrix::jobs(&held))
+        .and_then(|jobs| {
+            serde_json::to_string(&jobs)
                 .map_err(|error| format!("the jobs did not render: {error}"))
         });
     match jobs {
@@ -593,7 +602,12 @@ fn run(
             .iter()
             .map(|path| {
                 if deadline.is_some_and(|deadline| started.elapsed() > deadline) {
-                    return Ok((Answered::Unstarted { id: named(path) }, Duration::ZERO));
+                    let id = named(path);
+                    // The ledger says so too. A case missing from it
+                    // reads the same as a case nobody generated, and
+                    // the night counts what it did not reach.
+                    tier.unstarted(&id);
+                    return Ok((Answered::Unstarted { id }, Duration::ZERO));
                 }
                 std::thread::scope(|scope| scope.spawn(|| judged(path)).join())
             })
@@ -1060,6 +1074,26 @@ fn refuse_a_batch_outside_the_batch_tier() {
         "  --label and --deadline are what one job's batch is told, and this run is not on a runner"
     );
     eprintln!("  run drills run --world real --runner, or drop them");
+    eprintln!("  nothing was touched");
+}
+
+/// A slot is one of a runner's own, counted from nought. A run told a
+/// slot outside its runner's would take no case at all and report a
+/// green of nothing, which is the one verdict a gate must never give
+/// by accident.
+fn refuse_a_slot_that_is_in_no_run(slot: usize, slots: usize) {
+    eprintln!("\u{2717} running the scenarios");
+    if slots == 0 {
+        eprintln!("  this run holds no slots at all, and every case of a batch is in one");
+    } else {
+        eprintln!(
+            "  this is slot {slot} of {slots}, and the slots are numbered 0 to {}",
+            slots - 1
+        );
+    }
+    eprintln!(
+        "  run drills run with --slots at the number drills matrix gave, and --slot inside it"
+    );
     eprintln!("  nothing was touched");
 }
 

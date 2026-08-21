@@ -32,6 +32,12 @@ pub struct Tier {
     /// else, and a real-world run that named none still demands a
     /// clone.
     pub runner: bool,
+    /// The runner this job stands on and which of its slots this job
+    /// is, as `drills matrix` named them. Every ledger line carries
+    /// them, so a line says which machine wrote it without anybody
+    /// reading the name of the artifact it arrived in.
+    pub label: Option<String>,
+    pub slot: usize,
 }
 
 /// Everything a real-world run shares.
@@ -74,6 +80,9 @@ pub struct Run {
     /// No two clones of one run share a number, and a scenario judged
     /// on a second machine has two clones alive at once.
     nonce: AtomicU64,
+    /// The runner and the slot this job is, on every ledger line.
+    label: Option<String>,
+    slot: usize,
 }
 
 /// Whether a second guest was spent on a scenario, and what it said.
@@ -149,6 +158,8 @@ impl Run {
             marked: None,
             churn: None,
             nonce: AtomicU64::new(0),
+            label: tier.label.clone(),
+            slot: tier.slot,
         };
         // The ledger is this run's own. A line left by the run before
         // it would read as a scenario this one judged.
@@ -160,8 +171,11 @@ impl Run {
             return Ok(held);
         }
         if tier.runner {
-            let marked =
-                crate::hosted::marked(&crate::hosted::environment(), &|path| path.is_dir())?;
+            let marked = crate::hosted::marked(
+                &crate::hosted::environment(),
+                &|path| path.is_dir(),
+                &crate::hosted::passwd,
+            )?;
             held.churn = Some(crate::machine::Churn {
                 file: crate::churn::runner(&marked.image_os),
                 paths: crate::churn::hosted(Path::new(crate::REPO), &marked)?,
@@ -242,11 +256,11 @@ impl Run {
 
     /// Why this scenario is not this run's, if it is not.
     ///
-    /// A scenario names one world. A run that quietly judged a
-    /// scenario in the other one would print a green line for a claim
-    /// nothing tried.
+    /// Only a scenario that names the other world is skipped. One that
+    /// names no world runs here and in the other world too, and each
+    /// world writes its own line for it.
     pub fn elsewhere(&self, scenario: &Scenario) -> Option<String> {
-        if scenario.only == self.world {
+        if scenario.only.holds(self.world) {
             return None;
         }
         Some(match self.world {
@@ -284,7 +298,7 @@ impl Run {
                 self.world,
                 crate::machine::Standing::Own,
             );
-            self.ran(scenario, started.elapsed(), &verdict);
+            self.ran(scenario, started.elapsed(), &verdict, Again::None);
             return (verdict, Again::None);
         }
         // The first machine of a scenario that may be judged again
@@ -304,7 +318,7 @@ impl Run {
                 otherwise @ Verdict::Red(_) => (otherwise, Again::Failed),
             }
         });
-        self.ran(scenario, started.elapsed(), &verdict);
+        self.ran(scenario, started.elapsed(), &verdict, again);
         (verdict, again)
     }
 
@@ -327,11 +341,16 @@ impl Run {
     /// line says how its own was pinned. A clone is an image and the
     /// digest under it; a runner has no image to pin, so what it
     /// records is what the runner image says it is.
-    fn ran(&self, scenario: &Scenario, took: Duration, verdict: &Verdict) {
-        use std::io::Write as _;
+    ///
+    /// `tries` is how many machines the verdict cost. A report that
+    /// said only "red" would read the same for a case that failed once
+    /// and a case that failed twice, and the second is the stronger
+    /// claim.
+    fn ran(&self, scenario: &Scenario, took: Duration, verdict: &Verdict, again: Again) {
         let niwa = self.release.as_ref().map(crate::release::Serving::version);
         let seconds = format!("{:.1}", took.as_secs_f64());
         let green = matches!(verdict, Verdict::Green(_));
+        let tries = if again == Again::None { 1 } else { 2 };
         let line = match (self.world, self.marked.as_ref()) {
             // A stub machine is a temporary directory that is already
             // gone. There is nothing to pin and nothing to name.
@@ -343,10 +362,13 @@ impl Run {
             (World::Real, Some(marked)) => serde_json::json!({
                 "scenario": scenario.id,
                 "green": green,
+                "label": self.label,
+                "slot": self.slot,
                 "image": marked.image_os,
                 "version": marked.image_version,
                 "drift": self.drift,
                 "niwa": niwa,
+                "tries": tries,
                 "seconds": seconds,
             }),
             (World::Real, None) => {
@@ -367,10 +389,34 @@ impl Run {
                     "digest": digest,
                     "tart": self.tart,
                     "niwa": niwa,
+                    "tries": tries,
                     "seconds": seconds,
                 })
             }
         };
+        self.wrote(&line);
+    }
+
+    /// One line for a case the deadline stopped before it started.
+    ///
+    /// It carries no verdict, because nothing judged it. The line is
+    /// there so that the night can count what it did not reach: a case
+    /// missing from the ledger reads the same as a case nobody ever
+    /// generated.
+    pub fn unstarted(&self, id: &str) {
+        self.wrote(&serde_json::json!({
+            "scenario": id,
+            "started": false,
+            "label": self.label,
+            "slot": self.slot,
+        }));
+    }
+
+    /// Append one line to this world's ledger, best effort. A ledger
+    /// that could not be written must never stop the run that earned
+    /// it.
+    fn wrote(&self, line: &serde_json::Value) {
+        use std::io::Write as _;
         let at = Path::new(crate::REPO).join(self.under()).join(RAN);
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -609,23 +655,29 @@ fn copied(places: &[String], into: &Path) -> Result<(), String> {
         return Ok(());
     }
     std::fs::create_dir_all(into).map_err(|error| uncopied(error.to_string()))?;
-    let ended = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!(
-            "/usr/bin/tar cf - {} | /usr/bin/tar xf - -C {}",
-            held.join(" "),
-            crate::machine::quoted(&into.display().to_string())
-        ))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|error| uncopied(error.to_string()))?;
-    if ended.success() {
+    let mut command = std::process::Command::new("/bin/sh");
+    // The second tar is what lays the paths out under `into` with the
+    // full path each one had on the machine, which is the layout the
+    // clone tier's own pull leaves. Two tiers whose artifacts read
+    // differently would need two readers.
+    command.arg("-c").arg(format!(
+        "/usr/bin/tar cf - {} | /usr/bin/tar xf - -C {}",
+        held.join(" "),
+        crate::machine::quoted(&into.display().to_string())
+    ));
+    let transcript = crate::spawn::piped(command, None, COPYING)
+        .map_err(|trouble| uncopied(trouble.happened))?;
+    if transcript.code == 0 {
         return Ok(());
     }
-    Err(uncopied(format!("tar exited {ended}")))
+    Err(uncopied(format!("tar exited {}", transcript.code)))
 }
+
+/// How long the artifacts of one failed case may take to copy. They
+/// are a journal, a state directory and a config repository on the
+/// same disk, which is seconds of work; a minute is past any of it and
+/// ends a copy that wedged.
+const COPYING: Duration = Duration::from_mins(1);
 
 /// The address a case on the runner reaches the serving computer at.
 /// The computer is the same one, and the listener stands on the
@@ -707,6 +759,8 @@ mod tests {
             marked: None,
             churn: None,
             nonce: AtomicU64::new(0),
+            label: None,
+            slot: 0,
         }
     }
 
@@ -720,7 +774,9 @@ mod tests {
     }
 
     /// A run says out loud which scenarios it left alone. An empty
-    /// green must never pass for a full one.
+    /// green must never pass for a full one. Only a scenario of the
+    /// other world is left alone: one that names no world is both
+    /// runs', and each of them judges it.
     #[test]
     fn a_scenario_of_the_other_world_is_skipped_with_the_reason() {
         let stub = tier(World::Stub);
@@ -728,7 +784,7 @@ mod tests {
         let mut scenario = Scenario {
             id: "four-answers".to_string(),
             base: "lived-in".to_string(),
-            only: World::Stub,
+            only: crate::machine::Worlds::Stub,
             world: Vec::new(),
             cites: Vec::new(),
             needs: Vec::new(),
@@ -743,13 +799,16 @@ mod tests {
                 .unwrap()
                 .contains("the stub world's")
         );
-        scenario.only = World::Real;
+        scenario.only = crate::machine::Worlds::Real;
         assert!(real.elsewhere(&scenario).is_none());
         assert!(
             stub.elsewhere(&scenario)
                 .unwrap()
                 .contains("the real world's")
         );
+        scenario.only = crate::machine::Worlds::Both;
+        assert!(stub.elsewhere(&scenario).is_none());
+        assert!(real.elsewhere(&scenario).is_none());
     }
 
     /// One failure of a run is read on the machine it happened on,

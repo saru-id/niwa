@@ -24,6 +24,7 @@ return scenario {
 		"C09-05",
 	},
 	base = "lived-in",
+	only = "stub",
 
 	retires = {
 		"13.1",

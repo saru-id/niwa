@@ -61,25 +61,28 @@ impl Need {
 
 /// The runners a batch may go to, and how many slots each one takes.
 ///
-/// Five jobs at once is what a free account is allowed to run on macOS,
-/// and the intel smoke is one of them. So two labels of two slots each
-/// is the whole of the budget, and a third label would push a job into
-/// a queue behind the nightly's own.
-const RUNNERS: [(&str, usize); 3] = [("macos-26", 2), ("macos-15", 2), (INTEL, 1)];
+/// Five macOS jobs at once is the whole of this account's allowance,
+/// and the Intel smoke is always one of them. Two labels of two slots
+/// each is the other four. Only one batch tier is ever in flight: the
+/// generated tier waits on the written one. So whichever tier is
+/// going, four slots and the smoke is the most that can be running.
+const RUNNERS: [(&str, usize); 2] = [("macos-26", 2), ("macos-15", 2)];
 
-/// The Intel runner. It is one label and one slot: what runs there is
-/// the smoke, and nothing else can be proved on a machine of that
-/// architecture.
+/// The Intel runner. Nothing in a batch goes there: what runs on that
+/// machine is the smoke, which is a script of its own, and a scenario
+/// that asked for the label is refused rather than slotted onto it.
 pub const INTEL: &str = "macos-15-intel";
 
-/// One job: a runner, which of that runner's slots it is, and the
-/// cases it runs in the order it runs them.
+/// One job: a runner, and which of that runner's slots it is.
+///
+/// The cases are not in here. The job asks `slotted` for its own, so
+/// the run and the matrix read one function rather than passing a
+/// list of names through a workflow.
 #[derive(Serialize, PartialEq, Eq, Debug)]
 pub struct Job {
     pub label: String,
     pub slot: usize,
     pub slots: usize,
-    pub cases: Vec<String>,
 }
 
 /// Which runner labels a scenario with these needs belongs on.
@@ -90,15 +93,20 @@ pub struct Job {
 /// at once. A label on its own does not put a scenario on a runner
 /// either — being able to run on a lived-in machine is what does, and
 /// the label only narrows which lived-in machine.
+///
+/// The exclusions are read before Intel is. A scenario that asks for
+/// an Intel machine and also for a pristine one or for two machines is
+/// asking for something no hosted runner offers, and reading Intel
+/// first would have sent it to one anyway.
 pub fn labels(needs: &[Need]) -> Vec<&'static str> {
-    if needs.contains(&Need::Intel) {
-        return vec![INTEL];
-    }
     if !needs.contains(&Need::DirtyOk)
         || needs.contains(&Need::MultiMachine)
         || needs.contains(&Need::Pristine)
     {
         return Vec::new();
+    }
+    if needs.contains(&Need::Intel) {
+        return vec![INTEL];
     }
     let named: Vec<&'static str> = RUNNERS
         .iter()
@@ -113,11 +121,7 @@ pub fn labels(needs: &[Need]) -> Vec<&'static str> {
         // A scenario that named no label is asking to be proved on
         // every runner the matrix has, which is what a claim about
         // macOS rather than about one release of it needs.
-        return RUNNERS
-            .iter()
-            .filter(|(label, _)| *label != INTEL)
-            .map(|(label, _)| *label)
-            .collect();
+        return RUNNERS.iter().map(|(label, _)| *label).collect();
     }
     named
 }
@@ -129,30 +133,33 @@ pub fn labels(needs: &[Need]) -> Vec<&'static str> {
 /// sequence run one after another, and a block would put every slow
 /// case in one job. A job with no case in it is left out, because a
 /// job that runs nothing still queues a machine.
-pub fn jobs(scenarios: &[(String, Vec<Need>)]) -> Vec<Job> {
-    let mut jobs = Vec::new();
-    for (label, slots) in RUNNERS {
-        let mut held: Vec<Vec<String>> = vec![Vec::new(); slots];
-        for (index, (id, _)) in scenarios
-            .iter()
-            .filter(|(_, needs)| labels(needs).contains(&label))
-            .enumerate()
-        {
-            held[index % slots].push(id.clone());
-        }
-        for (slot, cases) in held.into_iter().enumerate() {
-            if cases.is_empty() {
-                continue;
-            }
-            jobs.push(Job {
+///
+/// A scenario bound for the Intel runner is refused here. That machine
+/// runs the smoke and nothing else, so a batch job on it would be a
+/// job the nightly has no place for.
+pub fn jobs(scenarios: &[(String, Vec<Need>)]) -> Result<Vec<Job>, String> {
+    if let Some((id, _)) = scenarios
+        .iter()
+        .find(|(_, needs)| labels(needs).contains(&INTEL))
+    {
+        return Err(format!(
+            "\u{2717} reading the jobs this batch becomes\n  \
+             \"{id}\" needs an Intel machine, and the only thing that runs on one is the smoke\n  \
+             take \"intel\" out of what that scenario needs, then ask for the jobs again\n  \
+             nothing was touched"
+        ));
+    }
+    Ok(RUNNERS
+        .into_iter()
+        .flat_map(|(label, slots)| {
+            (0..slots).map(move |slot| Job {
                 label: label.to_string(),
                 slot,
                 slots,
-                cases,
-            });
-        }
-    }
-    jobs
+            })
+        })
+        .filter(|job| !slotted(scenarios, &job.label, job.slot, job.slots).is_empty())
+        .collect())
 }
 
 /// The cases one job runs, out of the whole set.
@@ -222,12 +229,29 @@ mod tests {
         );
     }
 
-    /// Intel is one machine and one label, whatever else is named:
-    /// nothing else can prove what a universal binary does there.
+    /// Intel is one machine and one label, and the exclusions are read
+    /// first: a machine nothing has touched is not on offer there
+    /// either.
     #[test]
     fn intel_goes_to_the_intel_runner_alone() {
-        assert_eq!(labels(&needs(&["intel"])), [INTEL]);
         assert_eq!(labels(&needs(&["intel", "dirty-ok"])), [INTEL]);
+        assert!(labels(&needs(&["intel"])).is_empty());
+        assert!(labels(&needs(&["intel", "dirty-ok", "pristine"])).is_empty());
+        assert!(labels(&needs(&["intel", "dirty-ok", "multi-machine"])).is_empty());
+    }
+
+    /// The Intel machine runs the smoke and no batch. A scenario that
+    /// asks for one is refused by name rather than slotted onto a job
+    /// the nightly has no place for.
+    #[test]
+    fn a_scenario_bound_for_the_intel_runner_is_refused() {
+        let held = vec![("x".to_string(), needs(&["dirty-ok", "intel"]))];
+        let refused = jobs(&held).err().unwrap();
+        assert!(
+            refused.contains("\"x\" needs an Intel machine"),
+            "{refused}"
+        );
+        assert!(refused.contains("nothing was touched"), "{refused}");
     }
 
     /// The cases go round the slots, and the run reading one job's own
@@ -238,13 +262,16 @@ mod tests {
             .iter()
             .map(|id| ((*id).to_string(), needs(&["dirty-ok", "macos-15"])))
             .collect();
-        let jobs = jobs(&held);
+        let jobs = jobs(&held).unwrap();
         assert_eq!(jobs.len(), 2);
-        assert_eq!(jobs[0].cases, ["a", "c"]);
-        assert_eq!(jobs[1].cases, ["b"]);
-        for job in &jobs {
-            assert_eq!(slotted(&held, &job.label, job.slot, job.slots), job.cases);
-        }
+        assert_eq!(
+            slotted(&held, &jobs[0].label, jobs[0].slot, jobs[0].slots),
+            ["a", "c"]
+        );
+        assert_eq!(
+            slotted(&held, &jobs[1].label, jobs[1].slot, jobs[1].slots),
+            ["b"]
+        );
     }
 
     /// The jobs the written scenarios become today, frozen.
@@ -268,7 +295,7 @@ mod tests {
         settings.bind(|| {
             insta::assert_snapshot!(
                 "matrix__the-runner-jobs",
-                serde_json::to_string_pretty(&jobs(&held)).unwrap()
+                serde_json::to_string_pretty(&jobs(&held).unwrap()).unwrap()
             );
         });
     }
@@ -277,9 +304,9 @@ mod tests {
     /// nothing would still queue a machine and report a green.
     #[test]
     fn a_runner_with_nothing_for_it_is_no_job() {
-        assert!(jobs(&[]).is_empty());
+        assert!(jobs(&[]).unwrap().is_empty());
         let held = vec![("a".to_string(), needs(&["dirty-ok", "macos-15"]))];
-        let jobs = jobs(&held);
+        let jobs = jobs(&held).unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].label, "macos-15");
         assert_eq!(jobs[0].slot, 0);

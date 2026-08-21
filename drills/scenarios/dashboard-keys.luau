@@ -7,6 +7,7 @@ return scenario {
 	name = "dashboard-keys",
 	cites = { "C12-13" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		given.config [[

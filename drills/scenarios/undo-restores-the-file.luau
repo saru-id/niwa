@@ -7,6 +7,7 @@ return scenario {
 	name = "undo-restores-the-file",
 	cites = { "C09-03" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		-- 1

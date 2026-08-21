@@ -8,6 +8,7 @@ return scenario {
 	name = "uninstall-keeps-the-journal",
 	cites = { "C11-04", "C13-02" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		-- 1

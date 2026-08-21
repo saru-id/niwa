@@ -15,6 +15,7 @@ return scenario {
 	-- pass built from the config clock kills this run.
 	cites = {},
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "16.1", "16.2", "16.3" },
 

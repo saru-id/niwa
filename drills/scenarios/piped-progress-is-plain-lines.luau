@@ -11,6 +11,7 @@ return scenario {
 	name = "piped-progress-is-plain-lines",
 	cites = { "C06-01", "C07-23", "C12-05", "C12-07" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "14.1", "14.2" },
 	-- What this tier cannot make. A wall-clock budget is true against

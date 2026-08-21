@@ -8,6 +8,7 @@ return scenario {
 	name = "an-orphan-service-is-offered-not-taken",
 	cites = { "C05-18" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "04.20", "04.21" },
 

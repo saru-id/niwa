@@ -7,6 +7,7 @@ return scenario {
 	name = "only-breakage-pings",
 	cites = { "C08-18", "C13-06" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "15.7", "15.10" },
 

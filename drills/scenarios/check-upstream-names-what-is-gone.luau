@@ -8,6 +8,7 @@ return scenario {
 	name = "check-upstream-names-what-is-gone",
 	cites = { "C09-17" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "15.1", "15.2", "15.3", "15.4" },
 

@@ -30,6 +30,29 @@ pub enum World {
     Real,
 }
 
+/// The worlds one scenario runs in.
+///
+/// A scenario that names a world runs in that one alone. A scenario
+/// that names none runs in both: what it claims is about niwa rather
+/// than about a machine, and both machines have to answer for it. The
+/// join between the two ledgers is what the second reading is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Worlds {
+    Stub,
+    Real,
+    Both,
+}
+
+impl Worlds {
+    /// Does this scenario run in that world?
+    pub const fn holds(self, world: World) -> bool {
+        matches!(
+            (self, world),
+            (Self::Both, _) | (Self::Stub, World::Stub) | (Self::Real, World::Real)
+        )
+    }
+}
+
 /// Where this machine keeps what a scenario reaches.
 ///
 /// A stub machine is a temporary directory and every place is under

@@ -164,14 +164,17 @@ export type Header = {
 
 -- The header. `name` is the file's stem, `cites` names claims matrix
 -- rows, `base` is the machine the scenario starts from, `only` is the
--- one world it runs in, `knobs` are the clocks this machine shortens,
+-- one world it runs in when it runs in one, `knobs` are the clocks
+-- this machine shortens,
 -- `world` is how that machine misbehaves. `retires` names the
 -- shell-drill checks this scenario takes over, one check each and
 -- never a range; `residue` names the ones it cannot.
 --
--- A scenario that names no `only` is the stub world's. What a
--- scenario proves on a real machine has to be said out loud, because
--- a real machine costs a boot.
+-- A scenario that names no `only` runs in both worlds, and each world
+-- writes its own ledger line for it. Joining the two lines is what
+-- tells a real machine diverging from a scenario that is broken
+-- outright. A scenario that cannot answer in one of the worlds names
+-- the other one.
 --
 -- `needs` is what the scenario asks of that machine. A scenario that
 -- names nothing runs where every scenario has always run, so putting

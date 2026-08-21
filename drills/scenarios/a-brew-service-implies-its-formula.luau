@@ -7,6 +7,7 @@ return scenario {
 	name = "a-brew-service-implies-its-formula",
 	cites = { "C03-20", "C05-19" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "04.10", "04.11", "04.12", "04.13", "04.14", "04.15" },
 

@@ -29,14 +29,17 @@ carve-out is documented here.
   rather than at the call. They gate releases and not commits.
   `drills doctor` reads this computer and `drills run --world real`
   runs the scenarios, both started by hand. The same six laws judge
-  both worlds. A scenario says which world it is for, and a run of
-  the other one skips it out loud.
+  both worlds. A scenario that runs in one world names it, and a run
+  of the other one skips it out loud. A scenario that names none runs
+  in both, which is what a generated case does.
 
   There are two such machines, and both are somebody's promise to
   delete them. One is a clone of a pinned macOS image, reached over
   ssh, which is what a run gets by default. The other is the machine
-  a GitHub job holds: `--runner` consults four facts that say the job
-  is on a hosted runner, refuses by naming the one that fails, and
+  a GitHub job holds. `--runner` consults five facts that say the job
+  is on a hosted runner. Four of them are in the environment and the
+  fifth is in the machine's own account database, which is what a
+  shell cannot export. It refuses by naming the fact that fails, and
   runs the cases in a slot on that machine. A slot is a sequence, and
   each case in it gets a home and a corner of its own while the
   system under them stays shared. Nothing is cloned or booted there,

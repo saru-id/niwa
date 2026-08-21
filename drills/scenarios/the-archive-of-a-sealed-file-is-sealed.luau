@@ -9,6 +9,7 @@ return scenario {
 	name = "the-archive-of-a-sealed-file-is-sealed",
 	cites = { "C07-14", "C09-01", "C09-02", "C09-11" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "07.10", "07.11", "07.12", "07.13", "07.14", "07.14a" },
 

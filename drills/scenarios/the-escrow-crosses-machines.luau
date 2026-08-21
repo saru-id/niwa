@@ -8,6 +8,7 @@ return scenario {
 	name = "the-escrow-crosses-machines",
 	cites = { "C09-13" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "07.18", "07.19", "07.20", "07.21", "07.22", "07.23" },
 

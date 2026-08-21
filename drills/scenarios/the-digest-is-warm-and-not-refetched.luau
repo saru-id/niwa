@@ -10,6 +10,7 @@ return scenario {
 	name = "the-digest-is-warm-and-not-refetched",
 	cites = { "C08-21", "C09-17", "C10-05", "C13-06" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "15.5", "15.6", "15.8", "15.9" },
 

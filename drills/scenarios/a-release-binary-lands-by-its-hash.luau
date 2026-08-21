@@ -13,6 +13,7 @@ return scenario {
 	name = "a-release-binary-lands-by-its-hash",
 	cites = { "C05-11" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		-- 1

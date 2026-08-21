@@ -16,6 +16,7 @@ return scenario {
 	name = "killed-mid-apply",
 	cites = { "C07-18", "C07-19" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		-- 1 · the file between the two formulae splits the batch, so

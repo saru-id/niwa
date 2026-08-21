@@ -7,6 +7,7 @@ return scenario {
 	name = "providers-land-in-program-order",
 	cites = { "C05-10", "C07-29", "C11-01" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "05.8", "05.9" },
 

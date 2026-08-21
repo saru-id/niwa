@@ -7,6 +7,7 @@ return scenario {
 	name = "brew-garbage",
 	cites = { "C07-15", "C12-10" },
 	base = "lived-in",
+	only = "stub",
 
 	world = stub {
 		brew = on_install { behavior.garbage(), during = step(2) },

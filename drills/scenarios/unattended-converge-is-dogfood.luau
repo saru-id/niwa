@@ -8,6 +8,7 @@ return scenario {
 	name = "unattended-converge-is-dogfood",
 	cites = { "C08-15", "C11-02", "C13-01" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "04.18", "04.19" },
 

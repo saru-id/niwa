@@ -9,6 +9,7 @@ return scenario {
 	name = "four-answers",
 	cites = { "C08-02" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		given.config [[

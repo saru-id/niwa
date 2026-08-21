@@ -6,6 +6,7 @@ return scenario {
 	name = "doctor-deep-proves-the-archives-decrypt",
 	cites = { "C09-12" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "07.14e", "07.14f" },
 

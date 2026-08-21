@@ -11,6 +11,7 @@ return scenario {
 	name = "a-list-is-one-brew-invocation",
 	cites = { "C03-20", "C05-08", "C07-26", "C07-27" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "03.1", "03.2", "03.3", "03.4", "03.19" },
 

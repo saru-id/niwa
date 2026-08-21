@@ -10,6 +10,7 @@ return scenario {
 	name = "slow-run-progress",
 	cites = { "C07-23" },
 	base = "lived-in",
+	only = "stub",
 
 	world = stub {
 		-- Formulae and casks are two invocations, so the run settles

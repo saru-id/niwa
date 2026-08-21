@@ -6,6 +6,7 @@ return scenario {
 	name = "a-file-between-two-formulae-splits-the-batch",
 	cites = { "C05-06", "C07-24", "C11-01" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "03.8", "03.9" },
 

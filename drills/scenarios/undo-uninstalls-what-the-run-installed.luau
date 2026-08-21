@@ -11,6 +11,7 @@ return scenario {
 	name = "undo-uninstalls-what-the-run-installed",
 	cites = { "C03-07", "C09-04" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "03.16", "03.17", "03.18" },
 

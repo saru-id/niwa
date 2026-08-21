@@ -7,6 +7,7 @@ return scenario {
 	name = "a-secret-that-fails-mid-apply-says-what-landed",
 	cites = { "C09-10", "C12-10" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		-- 1

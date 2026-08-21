@@ -10,6 +10,7 @@ return scenario {
 	name = "the-keychain-outranks-the-sealed-file",
 	cites = { "C09-09" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "07.15", "07.16", "07.17", "07.17b" },
 

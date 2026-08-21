@@ -10,6 +10,7 @@ return scenario {
 	name = "interactive-diff",
 	cites = { "C07-03" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		given.config [[

@@ -16,6 +16,7 @@ return scenario {
 	name = "npm-and-mise-batch-into-one-invocation",
 	cites = { "C03-20", "C05-10", "C07-26", "C09-04" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "05.1", "05.2", "05.3", "05.4", "05.5", "05.6", "05.7" },
 

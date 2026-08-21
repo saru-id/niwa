@@ -4,15 +4,22 @@
 //! The tart adapter clones a machine and deletes it. Here there is
 //! nothing to clone: the job is the machine, GitHub takes it away when
 //! the job ends, and what the runner has to establish first is that
-//! this is that machine and not somebody's laptop. So the four facts
+//! this is that machine and not somebody's laptop. So the five facts
 //! below are read together, and every one of them has to hold.
 //!
-//! The read is a function of a map rather than of this process, so
-//! both answers can be had on a computer that is neither: a developer's
-//! Mac must never read as disposable, and a hosted runner must.
+//! Four of them are strings in the environment, and a string in the
+//! environment is a string anybody can export. The fifth is not: it is
+//! read out of the machine's own account database, and it is what
+//! closes that gap.
+//!
+//! The read is a function of a map and of two closures rather than of
+//! this process, so both answers can be had on a computer that is
+//! neither: a developer's Mac must never read as disposable, and a
+//! hosted runner must.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// The environment, as the marker reads it.
 pub type Facts = BTreeMap<String, String>;
@@ -63,6 +70,47 @@ pub fn environment() -> Facts {
     std::env::vars().collect()
 }
 
+/// How long the account database may take to answer. Two commands
+/// that read a local database and print one line each; ten seconds is
+/// far past either and ends one that wedged.
+const ASKING: Duration = Duration::from_secs(10);
+
+/// The home this machine's account database holds for the account this
+/// process runs as.
+///
+/// The login name comes from the kernel and the home from the
+/// directory service, so neither is anything a caller exported. It is
+/// two commands because macOS answers the two questions in two places.
+pub fn passwd() -> Result<PathBuf, String> {
+    let named = asked("/usr/bin/id", &["-un"])?;
+    let read = asked(
+        "/usr/bin/dscl",
+        &[".", "-read", &format!("/Users/{named}"), "NFSHomeDirectory"],
+    )?;
+    // dscl answers with the key and then the value: "NFSHomeDirectory:
+    // /Users/runner".
+    read.split_once(':')
+        .map(|(_, home)| PathBuf::from(home.trim()))
+        .filter(|home| home.is_absolute())
+        .ok_or_else(|| {
+            unmarked(&format!(
+                "the account database answered \"{read}\" for {named}, which names no home"
+            ))
+        })
+}
+
+/// One command, and the one line it printed.
+fn asked(program: &str, args: &[&str]) -> Result<String, String> {
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    let transcript = crate::spawn::piped(command, None, ASKING)
+        .map_err(|trouble| unmarked(&format!("{program} did not answer: {}", trouble.happened)))?;
+    if transcript.code != 0 {
+        return Err(unmarked(&format!("{program} exited {}", transcript.code)));
+    }
+    Ok(transcript.text.trim().to_string())
+}
+
 /// The machine these facts describe, or the fact that failed.
 ///
 /// The facts are read in one order and the first one that fails is the
@@ -70,10 +118,15 @@ pub fn environment() -> Facts {
 /// here downgrades: a machine that fails a fact is refused and never
 /// quietly run against a temporary directory instead.
 ///
-/// `stands` answers whether a path is a directory. It is passed in so
-/// that a synthetic environment can be read on a computer where none
-/// of these paths exist.
-pub fn marked(facts: &Facts, stands: &dyn Fn(&Path) -> bool) -> Result<Marked, String> {
+/// `stands` answers whether a path is a directory, and `passwd` gives
+/// the home the machine's own account database holds for the account
+/// this process runs as. Both are passed in so that a synthetic
+/// environment can be read on a computer where none of it is true.
+pub fn marked(
+    facts: &Facts,
+    stands: &dyn Fn(&Path) -> bool,
+    passwd: &dyn Fn() -> Result<PathBuf, String>,
+) -> Result<Marked, String> {
     let held = |name: &str| facts.get(name).map(String::as_str);
     match held(ACTIONS) {
         Some("true") => {}
@@ -135,6 +188,18 @@ pub fn marked(facts: &Facts, stands: &dyn Fn(&Path) -> bool) -> Result<Marked, S
                 "nothing sets HOME here, and a hosted macOS runner's is {HOME}"
             )));
         }
+    }
+    // The fifth fact, and the only one no environment can spell. For
+    // the account database to answer /Users/runner there has to be an
+    // account on this machine whose home that is, which a laptop with
+    // four variables exported does not have.
+    let held_home = passwd()?;
+    if !temp.starts_with(&held_home) {
+        return Err(unmarked(&format!(
+            "{TEMP} names {}, and the account this runs as has {} for a home",
+            temp.display(),
+            held_home.display()
+        )));
     }
     let image_os = held(IMAGE_OS).unwrap_or_default().to_string();
     let image_version = held(IMAGE_VERSION).unwrap_or_default().to_string();
@@ -207,6 +272,10 @@ fn unmarked(happened: &str) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+    #![allow(
+        clippy::unnecessary_wraps,
+        reason = "the marker takes an account database that may not answer, and these stand in for one"
+    )]
 
     use super::*;
 
@@ -218,6 +287,18 @@ mod tests {
     /// Nothing stands anywhere, whatever a synthetic environment says.
     fn nowhere(_: &Path) -> bool {
         false
+    }
+
+    /// The account database of a hosted runner.
+    fn runners_own() -> Result<PathBuf, String> {
+        Ok(PathBuf::from(HOME))
+    }
+
+    /// The account database of a person's own Mac, which says what
+    /// their account really is whatever their shell was told to
+    /// export.
+    fn somebodys_own() -> Result<PathBuf, String> {
+        Ok(PathBuf::from("/Users/saru"))
     }
 
     fn hosted() -> Facts {
@@ -246,10 +327,10 @@ mod tests {
         facts
     }
 
-    /// The machine the batch tier is for: all four facts, together.
+    /// The machine the batch tier is for: all five facts, together.
     #[test]
     fn a_hosted_runner_reads_as_disposable() {
-        let marked = marked(&hosted(), &anywhere).unwrap();
+        let marked = marked(&hosted(), &anywhere, &runners_own).unwrap();
         assert_eq!(marked.temp, Path::new("/Users/runner/work/_temp"));
         assert_eq!(marked.home, Path::new(HOME));
         assert_eq!(marked.image_os, "macos15");
@@ -281,7 +362,7 @@ mod tests {
                 "the process home is /Users/saru",
             ),
         ] {
-            let refused = marked(&facts, &anywhere)
+            let refused = marked(&facts, &anywhere, &runners_own)
                 .err()
                 .unwrap_or_else(|| panic!("{named} is a refusal"));
             assert!(refused.contains(named), "{refused}");
@@ -297,8 +378,35 @@ mod tests {
         let mut facts = Facts::new();
         facts.insert("HOME".to_string(), "/Users/saru".to_string());
         facts.insert("TERM".to_string(), "xterm-256color".to_string());
-        let refused = marked(&facts, &anywhere).err().unwrap();
+        let refused = marked(&facts, &anywhere, &runners_own).err().unwrap();
         assert!(refused.contains("nothing sets GITHUB_ACTIONS"), "{refused}");
+    }
+
+    /// The one fact no environment can spell. A person who exported
+    /// every variable a runner sets, and made the directories to go
+    /// with them, still runs as their own account, and the account
+    /// database is what says so.
+    #[test]
+    fn a_machine_wearing_a_runners_environment_is_refused_by_its_own_account() {
+        let refused = marked(&hosted(), &anywhere, &somebodys_own).err().unwrap();
+        assert!(
+            refused.contains("the account this runs as has /Users/saru for a home"),
+            "{refused}"
+        );
+        assert!(refused.contains("nothing was touched"), "{refused}");
+    }
+
+    /// The account database is asked and may not answer. A machine
+    /// that cannot say whose it is is refused like any other: nothing
+    /// here downgrades.
+    #[test]
+    fn a_machine_whose_account_database_says_nothing_is_refused() {
+        let refused = marked(&hosted(), &anywhere, &|| {
+            Err(unmarked("the account database did not answer"))
+        })
+        .err()
+        .unwrap();
+        assert!(refused.contains("did not answer"), "{refused}");
     }
 
     /// The temporary directory is a directory that is there, not a
@@ -306,7 +414,7 @@ mod tests {
     /// adapter has not read.
     #[test]
     fn a_temporary_directory_that_is_not_there_is_refused() {
-        let refused = marked(&hosted(), &nowhere).err().unwrap();
+        let refused = marked(&hosted(), &nowhere, &runners_own).err().unwrap();
         assert!(refused.contains("no directory stands there"), "{refused}");
     }
 
@@ -317,10 +425,10 @@ mod tests {
     /// and the refusal names it, which is the whole of what stands
     /// between `--runner` and a scenario running against somebody's
     /// own home. The gate itself runs on a hosted runner, where the
-    /// four facts hold and the places are the runner's.
+    /// five facts hold and the places are the runner's.
     #[test]
     fn this_computer_is_read_for_what_it_is() {
-        match marked(&environment(), &|path| path.is_dir()) {
+        match marked(&environment(), &|path| path.is_dir(), &passwd) {
             Err(refused) => {
                 assert!(
                     [ACTIONS, ENVIRONMENT, TEMP, "HOME"]

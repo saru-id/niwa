@@ -19,6 +19,7 @@ return scenario {
 	name = "the-installer-wires-the-path-once",
 	cites = { "C13-03" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		-- 1

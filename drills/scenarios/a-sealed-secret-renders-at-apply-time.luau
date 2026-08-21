@@ -8,6 +8,7 @@ return scenario {
 	name = "a-sealed-secret-renders-at-apply-time",
 	cites = { "C09-07", "C09-08", "C09-11", "C09-13" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "07.5", "07.6", "07.7", "07.8", "07.9" },
 

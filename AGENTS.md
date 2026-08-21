@@ -58,8 +58,10 @@ checksum.
   something attests can be thrown away. `Disposal` in the drill runner
   is that attestation, and it holds two things today: a virtual
   machine the runner cloned and will delete, and a GitHub-hosted
-  runner, which four facts read together identify and which GitHub
-  deletes when the job ends. The second is consulted only under an
+  runner, which five facts read together identify and which GitHub
+  deletes when the job ends. Four of those facts are in the
+  environment and the fifth is in the machine's own account database,
+  which is what a shell cannot export. The second is consulted only under an
   explicit flag. The runner refuses a real-world drill on any other
   machine, before it builds anything. Three
   things hold there as they hold everywhere: every spawned process

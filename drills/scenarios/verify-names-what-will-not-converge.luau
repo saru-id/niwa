@@ -7,6 +7,7 @@ return scenario {
 	name = "verify-names-what-will-not-converge",
 	cites = { "C09-07" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "13.16", "13.17" },
 

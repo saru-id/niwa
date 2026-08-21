@@ -6,6 +6,7 @@ return scenario {
 	name = "brew-hangs",
 	cites = { "C07-15" },
 	base = "lived-in",
+	only = "stub",
 
 	world = stub {
 		brew = on_install { behavior.hang(), during = step(2) },

@@ -16,6 +16,7 @@ return scenario {
 	name = "partial-apply-failure",
 	cites = { "C07-15", "C07-16", "C07-17", "C07-18" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = {
 		"03.10",

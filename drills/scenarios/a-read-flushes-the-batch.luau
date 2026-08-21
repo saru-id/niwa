@@ -6,6 +6,7 @@ return scenario {
 	name = "a-read-flushes-the-batch",
 	cites = { "C05-07", "C07-29", "C11-01" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "03.5", "03.6", "03.7" },
 

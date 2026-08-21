@@ -11,6 +11,7 @@ return scenario {
 	name = "plan-sees-pending-then-converged",
 	cites = { "C03-01", "C03-05", "C03-08", "C07-25", "X-03" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "01.1", "01.2", "01.3", "01.4", "01.5", "01.6" },
 

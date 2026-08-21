@@ -837,6 +837,8 @@ fn harvested(repo: &Path, state: &str, unseeded: bool, busy: bool) -> Result<Str
             keep: false,
             // A harvest reads one pinned image on a guest of its own.
             runner: false,
+            label: None,
+            slot: 0,
         },
         &niwa,
     )?;
@@ -876,9 +878,10 @@ fn harvested(repo: &Path, state: &str, unseeded: bool, busy: bool) -> Result<Str
 ///
 /// An idle window is the machine alone, so everything in it is the
 /// operating system's. A busy window ran the catalog, so it also holds
-/// what the cases themselves did, and the line says so: what goes in
-/// the list is what the operating system moved, and a person is the
-/// one who decides which is which.
+/// what the cases themselves did. Every path a case was running for is
+/// marked with that case, so the lines left unmarked are the ones the
+/// machine moved with nothing of ours going: those are the candidates,
+/// and a person is still the one who decides.
 fn told(state: &str, moved: &[String], against: &str, busy: bool) -> String {
     use std::fmt::Write as _;
     let window = if busy {
@@ -897,22 +900,66 @@ fn told(state: &str, moved: &[String], against: &str, busy: bool) -> String {
     if busy {
         let _ = writeln!(
             report,
-            "a busy window holds what the cases did as well as what the machine did, so read \
-             every line before freezing it"
+            "a line naming a case moved while that case was running, so it is the case's work \
+             until somebody shows otherwise; freeze the unmarked ones"
         );
     }
     report
 }
 
+/// Which case was running when a path moved, for the lines of a busy
+/// window.
+///
+/// It is attribution by the clock and not by what a config declared:
+/// what a case declares is Luau, and the machine cannot read it. A
+/// path that moved inside one case's marks is that case's until
+/// somebody shows the machine moves it anyway.
+type Attributed = std::collections::BTreeMap<String, String>;
+
+/// The window's changes, each one marked with the case that was
+/// running when it moved.
+fn spoken(moved: &[crate::laws::snapshot::Change], attributed: &Attributed) -> Vec<String> {
+    moved
+        .iter()
+        .map(|change| {
+            attributed.get(change.path()).map_or_else(
+                || change.spoken(),
+                |case| format!("{} · {case} was running", change.spoken()),
+            )
+        })
+        .collect()
+}
+
+/// One login shell on this computer, opened and closed. It is what an
+/// idle window is filled with, and it is the same thing the clone tier
+/// asks its guest for over the connection.
+fn shell() -> Result<(), String> {
+    let mut command = std::process::Command::new("/bin/zsh");
+    command.args(["-lc", "true"]);
+    crate::spawn::piped(command, None, ASK)
+        .map(|_| ())
+        .map_err(|trouble| {
+            refusal(
+                "opening one login shell inside the window",
+                &trouble.happened,
+                "run zsh -lc true by hand and fix what it says",
+            )
+        })
+}
+
 /// Harvest the machine this process is on.
 ///
 /// A hosted runner is not cloned and not booted: it is already the
-/// machine, and the four facts `hosted.rs` reads are what say it may
-/// be treated as one. The marks are taken through a slot, so what is
+/// machine, and the facts `hosted.rs` reads are what say it may be
+/// treated as one. The marks are taken through a slot, so what is
 /// read is exactly what a case's own laws read and nothing else.
 fn here(repo: &Path, unseeded: bool, busy: bool) -> Result<String, String> {
     use std::fmt::Write as _;
-    let marked = crate::hosted::marked(&crate::hosted::environment(), &|path| path.is_dir())?;
+    let marked = crate::hosted::marked(
+        &crate::hosted::environment(),
+        &|path| path.is_dir(),
+        &crate::hosted::passwd,
+    )?;
     let file = crate::churn::runner(&marked.image_os);
     let (niwa, contracts) = crate::equipment()?;
     let seeded = if unseeded || !crate::churn::frozen(repo, &file) {
@@ -943,12 +990,19 @@ fn here(repo: &Path, unseeded: bool, busy: bool) -> Result<String, String> {
         slot("churn"),
     )?;
     let before = machine.mark()?;
-    window(&niwa, &contracts, busy, &|case| slot(case), None)?;
+    let attributed = window(
+        &niwa,
+        &contracts,
+        busy,
+        &|case| slot(case),
+        &machine,
+        &shell,
+    )?;
     let after = machine.mark()?;
-    let moved: Vec<String> = crate::laws::snapshot::diff(&before.held, &after.held)
-        .iter()
-        .map(crate::laws::snapshot::Change::spoken)
-        .collect();
+    let moved = spoken(
+        &crate::laws::snapshot::diff(&before.held, &after.held),
+        &attributed,
+    );
     let against = if seeded.is_empty() {
         "no frozen list at all".to_string()
     } else {
@@ -966,36 +1020,40 @@ fn here(repo: &Path, unseeded: bool, busy: bool) -> Result<String, String> {
     Ok(report)
 }
 
-/// What fills the window between the two marks.
+/// What fills the window between the two marks, and which case was
+/// running for each path that moved inside it.
 ///
 /// An idle window is the machine left alone with one login shell
 /// opened and closed, which is the smallest thing that stands for a
-/// person using it. A busy window is the real-world catalog run on
-/// that machine: what an image moves while work is happening is not
-/// what it moves while nothing is, and the machines this tier judges
-/// are always working. The verdicts are thrown away — a harvest is a
-/// load and never a gate.
+/// person using it, and nothing in it is attributable to anything.
+/// A busy window is the real-world catalog run on that machine: what
+/// an image moves while work is happening is not what it moves while
+/// nothing is, and the machines this tier judges are always working.
+/// The verdicts are thrown away, because a harvest is a load and never
+/// a gate. The marks either side of each case are kept: they are what
+/// tells the machine's own work from the catalog's.
 fn window(
     niwa: &Path,
     contracts: &crate::contract::Contracts,
     busy: bool,
     standing: &dyn Fn(&str) -> crate::machine::Standing,
-    idle: Option<&dyn Fn() -> Result<(), String>>,
-) -> Result<(), String> {
+    marking: &crate::machine::Machine,
+    idle: &dyn Fn() -> Result<(), String>,
+) -> Result<Attributed, String> {
+    let mut attributed = Attributed::new();
     if !busy {
         std::thread::sleep(WINDOW / 2);
-        if let Some(idle) = idle {
-            idle()?;
-        }
+        idle()?;
         std::thread::sleep(WINDOW / 2);
-        return Ok(());
+        return Ok(attributed);
     }
     for path in crate::discover(&Path::new(crate::REPO).join("drills/scenarios"), None)? {
         let scenario = crate::scenario::load(&path)?;
-        if scenario.only != crate::machine::World::Real {
+        if !scenario.only.holds(crate::machine::World::Real) {
             continue;
         }
         let standing = standing(&scenario.id);
+        let before = marking.mark()?;
         let _ = crate::execute::scenario(
             &scenario,
             &path,
@@ -1004,8 +1062,17 @@ fn window(
             crate::machine::World::Real,
             standing,
         );
+        let after = marking.mark()?;
+        for change in crate::laws::snapshot::diff(&before.held, &after.held) {
+            // The first case to move a path keeps it. A path two cases
+            // both moved is one the machine is likely moving anyway,
+            // and naming one case is enough to send a person looking.
+            attributed
+                .entry(change.path().to_string())
+                .or_insert_with(|| scenario.id.clone());
+        }
     }
-    Ok(())
+    Ok(attributed)
 }
 
 /// The two marks, five minutes apart, and what moved between them.
@@ -1039,18 +1106,19 @@ fn read_the_window(
         crate::machine::Standing::Guest(guest.clone()),
     )?;
     let before = machine.mark()?;
-    window(
+    let attributed = window(
         niwa,
         contracts,
         busy,
         &|_| crate::machine::Standing::Guest(guest.clone()),
-        Some(&|| vm::drive::asked(host, &running.key, "zsh -lc true").map(|_| ())),
+        &machine,
+        &|| vm::drive::asked(host, &running.key, "zsh -lc true").map(|_| ()),
     )?;
     let after = machine.mark()?;
-    Ok(crate::laws::snapshot::diff(&before.held, &after.held)
-        .iter()
-        .map(crate::laws::snapshot::Change::spoken)
-        .collect())
+    Ok(spoken(
+        &crate::laws::snapshot::diff(&before.held, &after.held),
+        &attributed,
+    ))
 }
 
 /// Every machine this computer holds, image and clone alike.

@@ -8,6 +8,7 @@ return scenario {
 	name = "five-writes-bounce-the-dock-once",
 	cites = { "C05-01", "C05-02", "C07-22" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "04.16", "04.17", "04.17b" },
 

@@ -7,6 +7,7 @@ return scenario {
 	name = "keychain-denied",
 	cites = { "C09-09", "C09-10" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "07.1", "07.2", "07.3", "07.4" },
 

@@ -7,6 +7,7 @@ return scenario {
 	name = "batched-and-split-land-the-same-machine",
 	cites = { "C07-28", "X-04" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "03.20" },
 

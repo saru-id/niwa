@@ -83,24 +83,36 @@ pub fn runner(image_os: &str) -> String {
 /// the wrong machine's behavior.
 pub fn hosted(repo: &Path, marked: &crate::hosted::Marked) -> Result<Vec<String>, String> {
     if marked.image_os.is_empty() {
-        return Err(luau::broke(
-            ID,
-            "the runner names no ImageOS, so there is no list to hold it to",
+        return Err(unharvested(
+            "the runner names no ImageOS, and the list is keyed by it",
         ));
     }
     let file = runner(&marked.image_os);
     let path = repo.join(DIRECTORY).join(format!("{file}.luau"));
-    let source = std::fs::read_to_string(&path).map_err(|error| {
-        luau::broke(
-            ID,
-            &format!(
-                "{} could not be read: {error}; harvest one with drills doctor --churn {} --busy \
-                 on an idle runner",
-                path.display(),
-                marked.image_os
-            ),
-        )
-    })?;
+    let source = match std::fs::read_to_string(&path) {
+        Ok(source) => source,
+        // A list nobody has harvested yet is a machine this tier
+        // cannot judge on, and the way to get one is a job of its own
+        // on a runner of this image. The harvest is a busy one: the
+        // word is `runner`, which is what says the machine to read is
+        // the one this process is on.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(unharvested(&format!(
+                "no list is frozen for {} at {}",
+                marked.image_os,
+                path.display()
+            )));
+        }
+        // A list that is there and unreadable is not a list nobody
+        // harvested. Reading it as an empty one would hand a law a
+        // machine that moves under it.
+        Err(error) => {
+            return Err(unharvested(&format!(
+                "{} could not be read: {error}",
+                path.display()
+            )));
+        }
+    };
     let (harvested, moves) = read(&source)?;
     if harvested.image != marked.image_os {
         return Err(luau::broke(
@@ -114,6 +126,19 @@ pub fn hosted(repo: &Path, marked: &crate::hosted::Marked) -> Result<Vec<String>
         ));
     }
     Ok(moves)
+}
+
+/// The four questions, for a runner whose list is missing or will not
+/// read. Nothing has been built when this is read: the list is taken
+/// before the first case gets a home.
+fn unharvested(happened: &str) -> String {
+    format!(
+        "\u{2717} reading what this runner moves on its own\n  \
+         {happened}\n  \
+         harvest one with drills doctor --churn runner --busy on a runner of this image, freeze \
+         what the operating system moved, and run the batch again\n  \
+         nothing was touched"
+    )
 }
 
 /// How far the runner image has moved past the list, when it has.

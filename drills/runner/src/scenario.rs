@@ -9,7 +9,7 @@ use mlua::{Lua, Table, Value};
 use crate::calls::Check;
 use crate::inventory::Behavior;
 use crate::luau::{broke, only, text, unknown_word};
-use crate::machine::World;
+use crate::machine::Worlds;
 
 /// One scenario, read and ready to run.
 pub struct Scenario {
@@ -17,8 +17,8 @@ pub struct Scenario {
     /// The base state this scenario's machine starts from, as
     /// `drills/images.luau` pins it.
     pub base: String,
-    /// The one world this scenario runs in.
-    pub only: World,
+    /// The worlds this scenario runs in.
+    pub only: Worlds,
     /// How this scenario's machine misbehaves, and when.
     pub world: Vec<Binding>,
     /// The claims matrix rows this scenario answers for by itself.
@@ -577,25 +577,30 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     })
 }
 
-/// `only = "real"`: the one world this scenario runs in.
+/// `only = "real"`: the one world this scenario runs in, when it runs
+/// in one.
 ///
-/// A scenario that names none is the stub world's. What a scenario
-/// proves on a real machine has to be said out loud, because a real
-/// machine costs a boot and because a scenario that quietly ran in
-/// both worlds would report one line for two claims.
-fn only_of(header: &Table, id: &str) -> Result<World, String> {
+/// A scenario that names none runs in both. Each world writes its own
+/// ledger line for it, and the join between the two is what tells a
+/// real machine diverging from a scenario that is broken outright. A
+/// scenario that cannot answer in one of the worlds says which one,
+/// and that is a claim about the scenario rather than a default.
+fn only_of(header: &Table, id: &str) -> Result<Worlds, String> {
     let Some(named) = header
         .get::<Option<String>>("only")
         .map_err(|error| broke(id, &format!("only: {error}")))?
     else {
-        return Ok(World::Stub);
+        return Ok(Worlds::Both);
     };
     match named.as_str() {
-        "stub" => Ok(World::Stub),
-        "real" => Ok(World::Real),
+        "stub" => Ok(Worlds::Stub),
+        "real" => Ok(Worlds::Real),
         otherwise => Err(broke(
             id,
-            &format!("only = \"{otherwise}\"; a scenario runs in the stub world or the real one"),
+            &format!(
+                "only = \"{otherwise}\"; only names the stub world or the real one, and a \
+                 scenario that runs in both names no world at all"
+            ),
         )),
     }
 }
@@ -1633,30 +1638,35 @@ mod tests {
         );
     }
 
-    /// A scenario names one world. A scenario that named none is the
-    /// stub world's, which is where every scenario written before the
-    /// real one existed belongs.
+    /// A scenario names the one world it runs in, or names none and
+    /// runs in both. "both" is not a word: a scenario says it by
+    /// saying nothing, so there is one spelling and not two.
     #[test]
-    fn a_scenario_names_the_one_world_it_runs_in() {
+    fn a_scenario_that_names_no_world_runs_in_both() {
         let source = "return scenario {\n\
              \tname = \"x\",\n\
              \tcites = {},\n\
              \tbase = \"lived-in\",\n\
              \tsteps = { run \"niwa plan\" {} },\n\
              }\n";
-        assert!(evaluate(source, "x").unwrap().only == World::Stub);
+        let both = evaluate(source, "x").unwrap().only;
+        assert!(both == Worlds::Both);
+        assert!(both.holds(crate::machine::World::Stub));
+        assert!(both.holds(crate::machine::World::Real));
         let named = source.replace(
             "base = \"lived-in\",",
             "base = \"lived-in\",\n\tonly = \"real\",",
         );
-        assert!(evaluate(&named, "x").unwrap().only == World::Real);
+        let real = evaluate(&named, "x").unwrap().only;
+        assert!(real == Worlds::Real);
+        assert!(!real.holds(crate::machine::World::Stub));
         let otherwise = source.replace(
             "base = \"lived-in\",",
             "base = \"lived-in\",\n\tonly = \"both\",",
         );
         let refused = evaluate(&otherwise, "x").err().unwrap();
         assert!(
-            refused.contains("the stub world or the real one"),
+            refused.contains("a scenario that runs in both names no world at all"),
             "{refused}"
         );
     }

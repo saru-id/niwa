@@ -6,6 +6,7 @@ return scenario {
 	name = "interactive-apply-walk",
 	cites = { "C07-02" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		given.config [[

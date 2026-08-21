@@ -11,6 +11,7 @@ return scenario {
 	name = "service-lifecycle",
 	cites = { "C05-16", "C05-17" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "04.1", "04.2", "04.3", "04.4", "04.5", "04.6", "04.7", "04.8", "04.9" },
 

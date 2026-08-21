@@ -10,6 +10,7 @@ return scenario {
 	name = "custom-queries-are-memoised",
 	cites = { "C03-21", "C05-28" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "13.15" },
 

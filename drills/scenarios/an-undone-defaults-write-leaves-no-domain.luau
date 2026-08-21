@@ -15,6 +15,7 @@ return scenario {
 	name = "an-undone-defaults-write-leaves-no-domain",
 	cites = { "C09-03", "C09-04" },
 	base = "lived-in",
+	only = "stub",
 
 	steps = {
 		-- 1

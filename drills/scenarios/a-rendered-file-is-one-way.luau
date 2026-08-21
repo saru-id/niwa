@@ -7,6 +7,7 @@ return scenario {
 	name = "a-rendered-file-is-one-way",
 	cites = { "C08-11" },
 	base = "lived-in",
+	only = "stub",
 
 	retires = { "07.14b", "07.14c", "07.14d" },
 

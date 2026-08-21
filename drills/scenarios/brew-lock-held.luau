@@ -6,6 +6,7 @@ return scenario {
 	name = "brew-lock-held",
 	cites = { "C07-15", "C07-17", "C07-18" },
 	base = "lived-in",
+	only = "stub",
 
 	world = stub {
 		brew = on_install { behavior.hold_lock(), during = step(3) },
