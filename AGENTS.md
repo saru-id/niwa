@@ -50,9 +50,10 @@ checksum.
   something attests can be thrown away. `Disposal` in the drill runner
   is that attestation, and it holds one thing today, a virtual machine
   the runner cloned and will delete. The runner refuses a real-world
-  drill on any other machine, before it builds anything. Everything
-  else in the first rule still applies: bounded processes, no real
-  Apple ID, no real remote. Such a drill reaches the network only
+  drill on any other machine, before it builds anything. Three
+  things hold there as they hold everywhere: every spawned process
+  has a timeout, no drill signs in with a real Apple ID, and no
+  drill reaches a real remote. Such a drill reaches the network only
   where the claim is about the network, which is the release the
   installer fetches.
 

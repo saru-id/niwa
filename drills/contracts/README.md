@@ -32,6 +32,21 @@ list lives in `drills/runner/src/harvest.rs` as `INTERIOR`, and
 `drills harvest --check` reads `install.sh` and refuses any tool in
 neither place.
 
+## What a real tool's own children are
+
+The ledger holds niwa's direct surface and nothing under it. On a real
+machine every tool is a symlink to the shim, and the shim writes the
+call down and hands it to the real tool with the shim directory taken
+off the PATH first. So `curl` runs as itself, and whatever `curl` or
+`git` spawns resolves past the machine's shims to the real tool and
+writes no line at all.
+
+That is the same mechanism the harvest uses, and it is why a contract
+covers the invocations niwa makes rather than every process a machine
+ran. `drills/runner/src/shim.rs` holds it, in `pass` and `without`,
+with the test that says the handed-back PATH no longer names the
+machine's own bin.
+
 ## The tool that has no contract
 
 The editor has no file here and can never have one. `src/verbs/pull.rs`
