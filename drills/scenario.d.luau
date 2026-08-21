@@ -53,7 +53,11 @@ export type RunOptions = {
 --
 -- `tty` reads as it does on a run. The installer walks on with a
 -- terminal and prints the steps without one, and it decides which by
--- opening `/dev/tty`.
+-- opening `/dev/tty`. A machine at the far end always has one: the
+-- runner reaches it over ssh, which gives every command a terminal.
+-- So a real-world scenario whose machine already holds a config
+-- answers the walk's question, or the installer waits for an answer
+-- nobody is there to give.
 export type InstallOptions = {
 	config: string?,
 	version: string?,

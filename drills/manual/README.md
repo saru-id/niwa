@@ -1,9 +1,12 @@
 # The manual tier
 
-These checks need a real machine, so no gate runs them: the automated
-drills stop where the sandbox stops. Run them by hand on a machine you
-own before a release, and record the date and result in the release
-notes. The `drills/[0-9]*.sh` glob never matches this directory.
+These are the checks no gate runs. Most of them need something no
+machine the drills boot can give: an Apple ID, a screen somebody is
+looking at, a terminal a person is typing into. The rest are waiting
+for a real-world drill to take them over, one check at a time. Run
+them by hand on a machine you own before a release, and record the
+date and result in the release notes. The `drills/[0-9]*.sh` glob
+never matches this directory.
 
 ## Checks
 

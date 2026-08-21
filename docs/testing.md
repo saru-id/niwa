@@ -54,12 +54,13 @@ carve-out is documented here.
 - **Simulations** run property-based converge, drift, and undo cycles
   against the model's invariants.
 
-The manual tier is what no machine this repository boots can check: a
-real App Store install, because no Apple ID enters a disposable
-machine; a Settings pane opening from a deep link; a notification
-visibly posted; and a hyperlink rendering in a real terminal.
-`drills/manual/README.md` holds them, and it shrinks one check at a
-time as a real-world scenario takes one over.
+The manual tier is the checks no gate runs, and
+`drills/manual/README.md` holds them. Most are what no machine this
+repository boots can check: a real App Store install, because no Apple
+ID enters a disposable machine; a Settings pane opening from a deep
+link; a notification visibly posted; a screen rendering in the
+terminals a person uses. The rest are waiting for a real-world
+scenario, and the list shrinks one check at a time as one arrives.
 
 ## What a contract answers with
 
@@ -308,7 +309,10 @@ so the needle is expanded the same way before the search.
 
 `tty = false` runs the verb on plain pipes, so niwa takes the path it
 takes in CI. Everything else runs on a real pseudo-terminal, which is
-what a person has.
+what a person has. It is the stub world's switch. A machine at the far
+end is reached over ssh, which gives every command a terminal of its
+own, so a real-world scenario that wants the pipe path has nothing to
+ask for.
 
 `stdin = [[value]]` hands the run its own input. `niwa add secret`
 reads the value there rather than from an argument, because an argument

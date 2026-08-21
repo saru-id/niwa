@@ -20,34 +20,40 @@ return scenario {
 	only = "real",
 
 	steps = {
-		-- 1
+		-- 1 · the machine starts with no release on it. The runner
+		-- stands its own binary where a real install puts one, so
+		-- that a verb can be run at all; this scenario is about the
+		-- installer putting it there.
+		sh [[rm -rf "$HOME/.local/bin"]],
+
+		-- 2
 		given.config [[
 			local niwa = require("@niwa")
 			niwa.file("~/.hushlogin", { content = "\n" })
 		]],
 
-		-- 2 · the installer, on a terminal, so its walk goes on
+		-- 3 · the installer, on a terminal, so its walk goes on
 		install {
 			base = "drills:release",
 			tty = { expect "apply 1 change? [y/N] ", send "y" },
 		},
 
-		-- 3
+		-- 4
 		expect.file("~/.local/bin/niwa"):exists(),
 
-		-- 4 · the marker is the guard, and it is in the profile once
+		-- 5 · the marker is the guard, and it is in the profile once
 		expect.file("~/.zshrc"):contains("# added by niwa"),
 
-		-- 5 · the walk applied the config the machine already held
+		-- 6 · the walk applied the config the machine already held
 		expect.file("~/.hushlogin"):exists(),
 
-		-- 6 · one archive, and the checksum beside it
+		-- 7 · one archive, and the checksum beside it
 		expect.calls("curl -fsSL --max-time 300"):count(1),
 
-		-- 7 · nothing on the machine changes before the checksum
+		-- 8 · nothing on the machine changes before the checksum
 		expect.calls("curl -fsSL --max-time 300"):before("shasum -a 256"),
 
-		-- 8
+		-- 9
 		expect.calls("tar -xzf"):count(1),
 	},
 }
