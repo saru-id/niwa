@@ -61,6 +61,9 @@ ID enters a disposable machine; a Settings pane opening from a deep
 link; a notification visibly posted; a screen rendering in the
 terminals a person uses. The rest are waiting for a real-world
 scenario, and the list shrinks one check at a time as one arrives.
+The privileged-steps check went that way in phase 7: what it asked a
+person to read is what `privileged-prompt-once` and
+`no-privileged-skip` now read on a machine of their own.
 
 ## What a contract answers with
 
