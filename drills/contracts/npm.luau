@@ -35,15 +35,23 @@ return contract {
 			exit = { ok = 0, any_failed = 1 },
 		},
 
+		-- A scoped package is a directory inside its scope's own
+		-- directory, and npm takes the scope with it. The split is how
+		-- the scope is named: `{item}` is `@biomejs` for
+		-- `@biomejs/biome`, and the whole word for a package with no
+		-- scope. No config the drills carry names two packages in one
+		-- scope.
 		entry {
 			name = "uninstall-global",
 			cite = "src/npm.rs:uninstall",
 			argv = { "uninstall", "-g", "{package}" },
 			types = { package = "name" },
-			respond = {
-				exit = 0,
-				effect = { fs.remove("{home}/.npm-global/{package}") },
+			each = "package",
+			split = "/",
+			item = {
+				{ when = otherwise, effect = { fs.remove("{home}/.npm-global/{item}") } },
 			},
+			exit = { ok = 0, any_failed = 1 },
 		},
 
 		-- Does the registry still know this package? Exit 0 is yes,
