@@ -34,9 +34,18 @@ pub fn directory(root: &Path, seed: &str) -> PathBuf {
 /// A seed is a directory name and it is quoted in every header, so it
 /// holds only what both can carry. A seed that had to be escaped
 /// somewhere would be a seed nobody could retype from a report.
+/// An upper-case letter is refused for the same reason. A Mac's boot
+/// volume tells no two names apart by case, so a batch under "Niwa"
+/// would write over the batch under "niwa" and a run of either would
+/// get whichever was generated last.
 pub fn unusable(seed: &str) -> Option<String> {
     if seed.is_empty() {
         return Some("a batch is generated from a seed, and this one is empty".to_string());
+    }
+    if let Some(upper) = seed.chars().find(char::is_ascii_uppercase) {
+        return Some(format!(
+            "the seed \"{seed}\" holds {upper}, and two seeds that differ only by case name one directory on this machine"
+        ));
     }
     let unfit = |letter: char| {
         !(letter.is_ascii_alphanumeric() || letter == '.' || letter == '_' || letter == '-')
@@ -54,7 +63,10 @@ pub fn unusable(seed: &str) -> Option<String> {
 /// writes the same bytes it wrote before, and a batch cut shorter
 /// must not leave the tail of a longer one standing to be run beside
 /// it.
-pub fn write(seed: &str, count: usize, into: &Path) -> Result<Vec<PathBuf>, String> {
+///
+/// `named` says the command line spelled the directory, which is what
+/// every case's regenerate line then has to carry.
+pub fn write(seed: &str, count: usize, into: &Path, named: bool) -> Result<Vec<PathBuf>, String> {
     if let Some(refusal) = unusable(seed) {
         return Err(refusal);
     }
@@ -71,7 +83,8 @@ pub fn write(seed: &str, count: usize, into: &Path) -> Result<Vec<PathBuf>, Stri
     for index in 0..count {
         let case = case::draw(seed, VERSION, index);
         let path = into.join(format!("{}.luau", case.name()));
-        std::fs::write(&path, emit::render(&case, seed, VERSION, count))
+        let spelled = named.then_some(into);
+        std::fs::write(&path, emit::render(&case, seed, VERSION, count, spelled))
             .map_err(|error| format!("{} was not written: {error}", path.display()))?;
         written.push(path);
     }
@@ -79,6 +92,11 @@ pub fn write(seed: &str, count: usize, into: &Path) -> Result<Vec<PathBuf>, Stri
 }
 
 /// Every case file in a directory, in the order they run.
+///
+/// A case is ordered by the number its name starts with, not by the
+/// name itself. The number is padded to three digits, so a batch of a
+/// thousand or more holds names of two lengths, and sorting those
+/// names is not sorting the cases.
 pub fn cases(directory: &Path) -> Result<Vec<PathBuf>, String> {
     let listed = std::fs::read_dir(directory)
         .map_err(|error| format!("{} could not be read: {error}", directory.display()))?;
@@ -87,8 +105,18 @@ pub fn cases(directory: &Path) -> Result<Vec<PathBuf>, String> {
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|held| held == "luau"))
         .collect();
-    found.sort();
+    found.sort_by_key(|path| (drawn(path), path.clone()));
     Ok(found)
+}
+
+/// The number a case's file name starts with. A file the generator did
+/// not write has none, and sorts after every case that has one.
+fn drawn(path: &Path) -> usize {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.split('-').next())
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]
@@ -109,7 +137,7 @@ mod tests {
 
     fn batch(seed: &str, count: usize) -> (tempfile::TempDir, Vec<PathBuf>) {
         let into = tempfile::tempdir().unwrap();
-        let written = write(seed, count, into.path()).unwrap();
+        let written = write(seed, count, into.path(), false).unwrap();
         (into, written)
     }
 
@@ -125,7 +153,7 @@ mod tests {
         settings.bind(|| {
             insta::assert_snapshot!(
                 "generated__the-first-case-of-seed-niwa",
-                emit::render(&case, "niwa", VERSION, 8)
+                emit::render(&case, "niwa", VERSION, 8, None)
             );
         });
     }
@@ -160,8 +188,8 @@ mod tests {
     #[test]
     fn a_shorter_batch_clears_the_tail_of_a_longer_one() {
         let into = tempfile::tempdir().unwrap();
-        write("niwa", 8, into.path()).unwrap();
-        write("niwa", 3, into.path()).unwrap();
+        write("niwa", 8, into.path(), false).unwrap();
+        write("niwa", 3, into.path(), false).unwrap();
         assert_eq!(cases(into.path()).unwrap().len(), 3);
     }
 
@@ -173,10 +201,37 @@ mod tests {
         assert!(unusable("2026-08-21").is_none());
     }
 
+    /// Two seeds that differ only by case name one directory on a
+    /// Mac's own volume, so one batch would write over the other.
+    #[test]
+    fn a_seed_a_case_insensitive_volume_cannot_tell_apart_is_refused() {
+        assert!(unusable("Niwa").unwrap().contains("differ only by case"));
+        assert!(unusable("niwa").is_none());
+    }
+
+    /// A case runs in the order it was drawn, and past the pad its
+    /// name carries that is not the order the names sort in.
+    #[test]
+    fn a_batch_past_the_pad_still_runs_in_the_order_it_was_drawn() {
+        let into = tempfile::tempdir().unwrap();
+        for name in ["0002-apply.luau", "1000-apply.luau", "010-apply.luau"] {
+            std::fs::write(into.path().join(name), "").unwrap();
+        }
+        let ordered: Vec<String> = cases(into.path())
+            .unwrap()
+            .iter()
+            .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(
+            ordered,
+            ["0002-apply.luau", "010-apply.luau", "1000-apply.luau"]
+        );
+    }
+
     #[test]
     fn a_batch_of_nothing_is_refused() {
         let into = tempfile::tempdir().unwrap();
-        let refused = write("niwa", 0, into.path()).err().unwrap();
+        let refused = write("niwa", 0, into.path(), false).err().unwrap();
         assert!(refused.contains("would run nothing"), "{refused}");
     }
 

@@ -8,6 +8,7 @@
 //! reads a hand-written one.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use super::case::{Case, Verb};
 
@@ -15,7 +16,11 @@ use super::case::{Case, Verb};
 /// is two tabs in, and the long string's contents one more.
 const INDENT: &str = "\t\t\t";
 
-pub fn render(case: &Case, seed: &str, version: u32, count: usize) -> String {
+/// `named` is the directory the command line spelled, when it spelled
+/// one. The regenerate line has to write this file back where it
+/// stands, and a batch written into a named directory is nowhere the
+/// seed alone would put it.
+pub fn render(case: &Case, seed: &str, version: u32, count: usize, named: Option<&Path>) -> String {
     let declared: Vec<&str> = case.declarations.iter().map(|held| held.shape).collect();
     let run: Vec<&str> = case.verbs.iter().map(|verb| verb.shape()).collect();
     let mut file = String::from("--!strict\n");
@@ -30,9 +35,10 @@ pub fn render(case: &Case, seed: &str, version: u32, count: usize) -> String {
         declared.join(", "),
         run.join(", ")
     );
+    let into = named.map_or_else(String::new, |named| format!(" --into {}", named.display()));
     let _ = writeln!(
         file,
-        "-- regenerate: drills generate --seed {seed} --count {count}"
+        "-- regenerate: drills generate --seed {seed} --count {count}{into}"
     );
     // A generated case cites nothing. A citation is evidence somebody
     // can re-run, and a file under target/ with a rotating seed is not
@@ -89,7 +95,7 @@ mod tests {
     #[test]
     fn the_header_names_the_seed_the_version_and_the_case() {
         let case = draw("niwa", 1, 7);
-        let file = render(&case, "niwa", 1, 8);
+        let file = render(&case, "niwa", 1, 8, None);
         assert!(
             file.contains("-- generated · seed \"niwa\" · generator 1 · case 007"),
             "{file}"
@@ -105,6 +111,18 @@ mod tests {
         assert!(file.contains("cites = {},"), "{file}");
     }
 
+    /// A batch written somewhere the seed alone would not put it
+    /// carries that directory in the line that writes it again.
+    #[test]
+    fn the_regenerate_line_carries_a_named_directory() {
+        let case = draw("niwa", 1, 7);
+        let file = render(&case, "niwa", 1, 8, Some(Path::new("/tmp/batch")));
+        assert!(
+            file.contains("-- regenerate: drills generate --seed niwa --count 8 --into /tmp/batch"),
+            "{file}"
+        );
+    }
+
     /// A machine with no rooms to make gets no hand step at all.
     #[test]
     fn a_case_that_needs_no_room_runs_no_hand_command() {
@@ -113,6 +131,6 @@ mod tests {
             declarations: vec![&crate::generate::pool::POOL[0]],
             verbs: vec![crate::generate::case::Verb::Apply],
         };
-        assert!(!render(&case, "niwa", 1, 1).contains("sh [["));
+        assert!(!render(&case, "niwa", 1, 1, None).contains("sh [["));
     }
 }

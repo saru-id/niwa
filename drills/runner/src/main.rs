@@ -214,11 +214,12 @@ fn unbatched(detail: &str) -> String {
 /// Write a batch and say where it went. Nothing is run: a generated
 /// case is a file, and `drills run --generated` is what runs it.
 fn generate(seed: &str, count: usize, into: Option<&Path>) -> ExitCode {
+    let named = into.is_some();
     let into = into.map_or_else(
         || generate::directory(Path::new(REPO), seed),
         Path::to_path_buf,
     );
-    match generate::write(seed, count, &into) {
+    match generate::write(seed, count, &into, named) {
         Ok(written) => {
             println!(
                 "{} case{} · seed \"{seed}\" · generator {} · {}",
