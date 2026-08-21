@@ -106,19 +106,19 @@ pub fn holds(machines: &[Listed], name: &str) -> bool {
 
 /// What a run does to a guest, from the clone to the teardown.
 ///
-/// A drill reaches a guest over its own network, which macOS gates
-/// behind a permission no interface can read and no gate can grant.
-/// Until that grant is in place nothing here can be run on this
-/// computer, only read, so the tests below hold the decisions rather
-/// than the boots.
-#[allow(
-    dead_code,
-    reason = "the run that drives a guest waits on the Local Network grant"
-)]
+/// Every decision is a function of its own, so what the adapter does
+/// is readable and testable on a computer with no guest on it at all.
+/// The boots are in `Running::boot`, and everything it calls is
+/// frozen by the tests at the foot of the module.
 pub mod drive {
-    use std::path::Path;
+    use std::net::{SocketAddr, TcpStream};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
     use std::sync::{Condvar, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    use crate::scenario::Turn;
+    use crate::spawn;
 
     /// How many guests may run at once.
     ///
@@ -254,6 +254,360 @@ pub mod drive {
         vec![Teardown::Pull, Teardown::Stop, Teardown::Delete]
     }
 
+    /// How long one `tart` invocation that is not a boot may take. A
+    /// clone is copy on write and a delete unlinks; a minute is far
+    /// past either and ends a tart that has wedged.
+    const TART: Duration = Duration::from_mins(1);
+
+    /// How often the runner knocks on the guest's ssh port. A boot is
+    /// minutes long, so a second between knocks costs nothing and
+    /// places the answer to the second.
+    const KNOCK: Duration = Duration::from_secs(1);
+
+    /// How long one knock waits for an answer.
+    ///
+    /// A guest still booting drops the packet and the connection
+    /// times out; a guest behind the Local Network gate refuses the
+    /// route at once. Telling those two apart is what `doctor` reads,
+    /// so the wait has to be long enough that a slow answer is not
+    /// mistaken for a refusal.
+    const ANSWER: Duration = Duration::from_secs(2);
+
+    /// How long the runner waits for the guest to take its key. One
+    /// password prompt and one `printf`, over a connection that is
+    /// already up.
+    const KEYING: Duration = Duration::from_mins(1);
+
+    /// What the guest prints once it has taken the key. It is
+    /// deliberately not a word any part of ssh's own output holds.
+    const KEYED: &str = "the-key-is-in";
+
+    /// A guest that is up: the clone it is, the address it answered
+    /// on, and the `tart run` holding it open.
+    pub struct Running {
+        pub name: String,
+        pub ip: String,
+        /// The private key the runner authenticates with. It is the
+        /// only credential the guest takes from here on.
+        pub key: PathBuf,
+        /// The `tart run` that holds the guest open. A guest whose
+        /// run is gone is a guest that is gone.
+        held: Option<Child>,
+    }
+
+    /// Everything a boot needs to know about the image it is cloning.
+    pub struct Pin<'a> {
+        /// The image as tart knows it, digest and all.
+        pub image: &'a str,
+        pub user: &'a str,
+        pub password: &'a str,
+    }
+
+    impl Running {
+        /// Clone the image, boot it, and come back when the guest
+        /// answers to a key of its own.
+        ///
+        /// The order is what makes the report honest. A clone that
+        /// never took an address never booted; one that took an
+        /// address and refused port 22 at once is the Local Network
+        /// gate; one that took an address and never answered is still
+        /// booting. Each of the three says so.
+        pub fn boot(pin: &Pin, name: &str, payload: &Path, keys: &Path) -> Result<Self, String> {
+            ran(&clone(pin.image, name), TART)?;
+            let mut held = Command::new("tart");
+            held.args(run(name, payload))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let held = held
+                .spawn()
+                .map_err(|error| format!("the guest was not started: {error}"))?;
+            let mut guest = Self {
+                name: name.to_string(),
+                ip: String::new(),
+                key: keys.join(name),
+                held: Some(held),
+            };
+            guest.ip = ran(&ip(name), BOOT)?.trim().to_string();
+            guest.reachable()?;
+            guest.key(pin)?;
+            // A Mac that has just logged in is still writing its own
+            // ~/Library, and a law that read the machine through that
+            // would fail on the system's work rather than on niwa's.
+            std::thread::sleep(SETTLE);
+            Ok(guest)
+        }
+
+        /// `user@address`, as ssh takes it.
+        pub fn host(&self, user: &str) -> String {
+            format!("{user}@{}", self.ip)
+        }
+
+        /// Wait for the guest's ssh port to answer, and say which of
+        /// the three things a silence was.
+        fn reachable(&self) -> Result<(), String> {
+            let address: SocketAddr = format!("{}:22", self.ip)
+                .parse()
+                .map_err(|_| format!("{} is no address", self.ip))?;
+            let until = Instant::now() + BOOT;
+            let mut refused = 0usize;
+            while Instant::now() < until {
+                match TcpStream::connect_timeout(&address, ANSWER) {
+                    Ok(_) => return Ok(()),
+                    // A route that is refused outright is the gate:
+                    // macOS answers a process with no Local Network
+                    // permission before the packet ever leaves.
+                    Err(error) if unroutable(&error) => refused += 1,
+                    Err(_) => {}
+                }
+                std::thread::sleep(KNOCK);
+            }
+            if refused > 0 {
+                return Err(format!(
+                    "{} took an address and then refused port 22 at once, {refused} times over; \
+                     that is the Local Network permission and not the guest",
+                    self.name
+                ));
+            }
+            Err(format!(
+                "{} took an address and never answered on port 22 inside {} seconds",
+                self.name,
+                BOOT.as_secs()
+            ))
+        }
+
+        /// Put a key of this run's own into the guest, and use the
+        /// password once to do it.
+        ///
+        /// The vanilla image takes a password and nothing else, so
+        /// the first connection is the only one that answers a
+        /// prompt. Everything after it is `BatchMode=yes` and this
+        /// key: a run that could still fall back to a password would
+        /// hang on a prompt nobody is there to answer.
+        fn key(&self, pin: &Pin) -> Result<(), String> {
+            made(&self.key)?;
+            let public = std::fs::read_to_string(self.key.with_extension("pub"))
+                .map_err(|error| format!("the key the guest is given was not read: {error}"))?;
+            let told = format!(
+                "mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf '%s\\n' {} >> \
+                 ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && echo {KEYED}",
+                crate::machine::quoted(public.trim())
+            );
+            let mut spawned = Command::new("ssh");
+            spawned
+                .args(FIRST)
+                .arg(self.host(pin.user))
+                .arg("--")
+                .arg(told)
+                .env_clear()
+                // ssh reads the user's own configuration and agent
+                // otherwise, and a drill's connection is the drills'
+                // alone.
+                .env("HOME", "/var/empty");
+            let turns = [
+                Turn::Expect("assword:".to_string()),
+                Turn::Send(pin.password.to_string()),
+                Turn::Expect(KEYED.to_string()),
+            ];
+            let transcript = spawn::converse(spawned, &turns, KEYING).map_err(|trouble| {
+                format!(
+                    "{} never took the key this run made: {}",
+                    self.name, trouble.happened
+                )
+            })?;
+            if transcript.text.contains(KEYED) {
+                return Ok(());
+            }
+            Err(format!(
+                "{} never said it took the key · {}",
+                self.name,
+                transcript.text.trim()
+            ))
+        }
+
+        /// Stop the guest and delete it, in the order `teardown` says.
+        /// What could not be done is named; nothing here stops the
+        /// rest of it happening.
+        pub fn take_away(&mut self, steps: &[Teardown]) -> Vec<String> {
+            let mut trouble = Vec::new();
+            for step in steps {
+                let done = match step {
+                    Teardown::Pull => Ok(String::new()),
+                    Teardown::Stop => ran(&stop(&self.name), TART),
+                    Teardown::Delete => ran(&delete(&self.name), TART),
+                };
+                if let Err(happened) = done {
+                    trouble.push(happened);
+                }
+            }
+            if let Some(mut held) = self.held.take() {
+                let _ = held.wait();
+            }
+            trouble
+        }
+    }
+
+    /// The one connection that answers a prompt: no known-hosts file,
+    /// no key of anybody's, and the password the image ships with.
+    ///
+    /// The agent is shut out here for the reason it is shut out of
+    /// every other connection: a guest that refused the person's own
+    /// keys first would close the connection before the password was
+    /// ever offered.
+    const FIRST: [&str; 12] = [
+        "-o",
+        "LogLevel=ERROR",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-o",
+        "PubkeyAuthentication=no",
+        "-o",
+        "IdentityAgent=none",
+        "-o",
+        "PreferredAuthentications=password",
+    ];
+
+    /// Is this the operating system saying the address cannot be
+    /// reached at all? That is the Local Network gate's own answer,
+    /// and it is not a guest that is still booting.
+    fn unroutable(error: &std::io::Error) -> bool {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::HostUnreachable
+                | std::io::ErrorKind::NetworkUnreachable
+                | std::io::ErrorKind::ConnectionRefused
+        )
+    }
+
+    /// One key pair, for one run and one guest.
+    fn made(key: &Path) -> Result<(), String> {
+        if let Some(above) = key.parent() {
+            std::fs::create_dir_all(above)
+                .map_err(|error| format!("the keys directory was not made: {error}"))?;
+        }
+        // ssh-keygen refuses to overwrite, and a run that reused a
+        // name has a key from the run before it.
+        let _ = std::fs::remove_file(key);
+        let _ = std::fs::remove_file(key.with_extension("pub"));
+        let mut spawned = Command::new("ssh-keygen");
+        spawned
+            .arg("-t")
+            .arg("ed25519")
+            .arg("-N")
+            .arg("")
+            .arg("-C")
+            .arg("niwa-drills")
+            .arg("-q")
+            .arg("-f")
+            .arg(key)
+            .env_clear();
+        let transcript = spawn::piped(spawned, None, TART).map_err(|trouble| trouble.happened)?;
+        if transcript.code == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "no key was made for the guest: ssh-keygen exited {} · {}",
+            transcript.code,
+            transcript.text.trim()
+        ))
+    }
+
+    /// One tart invocation, and what it printed.
+    fn ran(argv: &[String], deadline: Duration) -> Result<String, String> {
+        let transcript = spawn::piped(super::tart(argv), None, deadline)
+            .map_err(|trouble| format!("tart {} · {}", argv.join(" "), trouble.happened))?;
+        if transcript.code == 0 {
+            return Ok(transcript.text);
+        }
+        Err(format!(
+            "tart {} exited {} · {}",
+            argv.join(" "),
+            transcript.code,
+            transcript.text.trim()
+        ))
+    }
+
+    /// One command on a guest that is already up, key-only, and what
+    /// it printed.
+    ///
+    /// It is the runner asking the guest about itself rather than a
+    /// scenario running anything: nothing here is recorded and
+    /// nothing here is niwa.
+    pub fn asked(host: &str, key: &Path, told: &str) -> Result<String, String> {
+        let mut spawned = Command::new("ssh");
+        spawned
+            .args(crate::machine::DIALED)
+            .arg(key)
+            .arg(host)
+            .arg("--")
+            .arg(crate::machine::remotely(told))
+            .env_clear();
+        let transcript = spawn::piped(spawned, None, TART).map_err(|trouble| trouble.happened)?;
+        if transcript.code == 0 {
+            return Ok(transcript.text);
+        }
+        Err(format!(
+            "the guest exited {} \u{b7} {}",
+            transcript.code,
+            transcript.text.trim()
+        ))
+    }
+
+    /// Copy what a failure left on the guest back onto this computer,
+    /// under `target/drills/real/<scenario>/`.
+    ///
+    /// A machine that is kept can still be read from here, and a
+    /// machine that is not is only this. It is one `tar` over the
+    /// connection because the journal and the archive are trees, and
+    /// what comes back is bytes rather than text.
+    pub fn pull(host: &str, key: &Path, places: &[String], into: &Path) -> Result<(), String> {
+        let unpulled = |detail: String| format!("the artifacts were not pulled: {detail}");
+        std::fs::create_dir_all(into).map_err(|error| unpulled(error.to_string()))?;
+        let held = into.join("machine.tar");
+        let file = std::fs::File::create(&held).map_err(|error| unpulled(error.to_string()))?;
+        // A path the scenario never made is not an error: what it
+        // proves is that the verb never got that far.
+        let listed: Vec<String> = places
+            .iter()
+            .map(|place| crate::machine::quoted(place))
+            .collect();
+        let told = format!(
+            "held=\"\"; for p in {}; do [ -e \"$p\" ] && held=\"$held $p\"; done; \
+             [ -n \"$held\" ] || exit 0; tar cf - $held 2>/dev/null",
+            listed.join(" ")
+        );
+        let ended = Command::new("ssh")
+            .args(crate::machine::DIALED)
+            .arg(key)
+            .arg(host)
+            .arg("--")
+            .arg(crate::machine::remotely(&told))
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(file))
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| unpulled(error.to_string()))?;
+        if !ended.success() {
+            return Err(unpulled(format!("the far end exited {ended}")));
+        }
+        let opened = Command::new("/usr/bin/tar")
+            .arg("xf")
+            .arg(&held)
+            .current_dir(into)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| unpulled(error.to_string()))?;
+        let _ = std::fs::remove_file(&held);
+        if opened.success() {
+            return Ok(());
+        }
+        Err(unpulled(format!("the archive did not open: {opened}")))
+    }
+
     /// How many guests may run at once, and the queue for them.
     ///
     /// A scenario takes a permit before it clones and gives it back
@@ -298,8 +652,10 @@ pub mod drive {
             Permit(self)
         }
 
-        /// How many places are free, for a report that says how many
-        /// guests a run is waiting on.
+        /// How many places are free. It is what the tests below read
+        /// the queue through: a permit is a number, and the number is
+        /// the only thing about it that can be seen from outside.
+        #[cfg(test)]
         pub fn free(&self) -> usize {
             *self
                 .free

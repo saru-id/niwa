@@ -39,8 +39,10 @@ pub struct Failure {
     /// replayed scenario lives wherever it was given from, which is
     /// not always under `drills/scenarios`.
     pub source: PathBuf,
-    /// Where the machine was left standing, for reading afterwards.
-    pub machine: Option<PathBuf>,
+    /// Where the machine was left standing, as a person reaches it: a
+    /// directory on this computer, or the commands that open a guest
+    /// again.
+    pub machine: Option<String>,
 }
 
 /// Enough of the transcript to place the failure, and short enough to
@@ -71,7 +73,7 @@ impl Failure {
             self.source.display()
         );
         let _ = match &self.machine {
-            Some(machine) => write!(report, "  the machine is kept at {}", machine.display()),
+            Some(machine) => write!(report, "  the machine is kept at {machine}"),
             None => write!(report, "  no machine was built"),
         };
         report

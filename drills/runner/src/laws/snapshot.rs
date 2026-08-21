@@ -72,7 +72,7 @@ fn how(was: &Entry, now: &Entry) -> String {
     if was.held != now.held {
         told.push(match now.held {
             Held::Link { .. } => "target".to_string(),
-            Held::Dir | Held::File { .. } => "content".to_string(),
+            Held::Dir | Held::File { .. } | Held::Other => "content".to_string(),
         });
     }
     told.join(" · ")
@@ -84,6 +84,7 @@ const fn kind(held: &Held) -> &'static str {
         Held::Dir => "dir",
         Held::File { .. } => "file",
         Held::Link { .. } => "symlink",
+        Held::Other => "socket",
     }
 }
 
@@ -106,9 +107,15 @@ mod tests {
 
     /// The mark of a tree, as the machine's own probe answers it.
     fn take(root: &Path) -> Mark {
-        match crate::probe::answer(&crate::probe::Request::Mark {
-            root: root.display().to_string(),
-        }) {
+        let roots = [("home", "~"), ("bin", "[bin]")]
+            .into_iter()
+            .map(|(directory, shown)| crate::probe::Root {
+                place: root.join(directory).display().to_string(),
+                shown: shown.to_string(),
+                depth: None,
+            })
+            .collect();
+        match crate::probe::answer(&crate::probe::Request::Mark { roots }) {
             crate::probe::Response::Mark(mark) => mark.unwrap(),
             _ => panic!("the probe answered a different question"),
         }

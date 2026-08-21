@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 /// One question about a machine.
 #[derive(Serialize, Deserialize)]
 pub enum Request {
-    /// Everything the machine holds under the roots.
-    Mark { root: String },
+    /// Everything the machine holds under the roots it names.
+    Mark { roots: Vec<Root> },
     /// What stands at one path.
     Stat { path: String },
     /// What one file holds, as text.
@@ -55,16 +55,23 @@ pub enum Response {
 /// One machine, keyed by the path as a report spells it.
 pub type Mark = BTreeMap<String, Entry>;
 
-/// The four places a scenario's machine lives, and how each is
-/// spelled. `root/tmp` is left out because atomic writes churn it by
-/// design, and `root/drill` because the ledger is the observer's, not
-/// the machine's.
-const ROOTS: [(&str, &str); 4] = [
-    ("home", "~"),
-    ("bin", "[bin]"),
-    ("brew", "[brew]"),
-    ("managed", "[managed]"),
-];
+/// One place a mark walks, and how far down it goes.
+///
+/// `machine.rs` says which places a machine has and how each is
+/// spelled; this file only walks them. A depth is what makes a root
+/// like `/opt/homebrew` readable at all: the whole of it is a hundred
+/// thousand files, and what a law is about is which formulae and casks
+/// stand there.
+#[derive(Serialize, Deserialize)]
+pub struct Root {
+    /// The place on the machine.
+    pub place: String,
+    /// How a report spells it.
+    pub shown: String,
+    /// How many levels of names below the place a mark records.
+    /// Nothing here is the whole tree.
+    pub depth: Option<usize>,
+}
 
 /// One path, as it stood.
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
@@ -80,8 +87,16 @@ pub struct Entry {
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub enum Held {
     Dir,
-    File { size: u64, sha: String },
-    Link { target: String },
+    File {
+        size: u64,
+        sha: String,
+    },
+    Link {
+        target: String,
+    },
+    /// A socket or a pipe. A real machine's home holds them and a
+    /// scenario's own never does.
+    Other,
 }
 
 /// What stands at one path, without following a link: a link standing
@@ -96,7 +111,7 @@ pub struct Stat {
 /// Answer one question about the machine this process is running on.
 pub fn answer(request: &Request) -> Response {
     match request {
-        Request::Mark { root } => Response::Mark(mark(Path::new(root))),
+        Request::Mark { roots } => Response::Mark(mark(roots)),
         Request::Stat { path } => Response::Stat(stat(Path::new(path))),
         Request::Text { path } => Response::Text(text(Path::new(path))),
         Request::Holder { path, needle } => {
@@ -106,32 +121,53 @@ pub fn answer(request: &Request) -> Response {
     }
 }
 
-/// Everything the machine holds under the four roots.
-fn mark(root: &Path) -> Result<Mark, String> {
+/// Everything the machine holds under the roots it was asked about.
+fn mark(roots: &[Root]) -> Result<Mark, String> {
     let mut mark = Mark::new();
-    for (directory, shown) in ROOTS {
-        walk(&root.join(directory), shown, &mut mark)?;
+    for root in roots {
+        let place = Path::new(&root.place);
+        // A root that names one file is that file, under the name the
+        // root was spelled with. `/etc/hosts` is a root of its own
+        // because the directory around it is the system's and only the
+        // one file is niwa's to change.
+        if place.is_file() {
+            if let Some(held) = one(place)? {
+                mark.insert(root.shown.clone(), held);
+            }
+            continue;
+        }
+        walk(place, &root.shown, root.depth, &mut mark)?;
     }
     Ok(mark)
 }
 
-/// One directory and everything under it. A symlink is recorded by
-/// its target and never followed, which is the stance `expect.file`
-/// already takes.
-fn walk(place: &Path, shown: &str, mark: &mut Mark) -> Result<(), String> {
+/// One directory and what stands under it, down to the depth the root
+/// allows. A symlink is recorded by its target and never followed,
+/// which is the stance `expect.file` already takes.
+fn walk(place: &Path, shown: &str, depth: Option<usize>, mark: &mut Mark) -> Result<(), String> {
+    // A depth counts levels of names, so nought is a root nothing
+    // under it is recorded from.
+    if depth == Some(0) {
+        return Ok(());
+    }
+    let below = depth.map(|held| held - 1);
     let listed = match std::fs::read_dir(place) {
         Ok(listed) => listed,
         // A root a scenario never made is a machine holding nothing
         // there, not a machine that could not be read.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        // A place the account cannot open is one it cannot change
+        // either, so it holds nothing this machine is answerable for.
+        // macOS answers for a sandboxed container the account may not
+        // enter with an interrupted call rather than a refusal, and
+        // both mean the same thing here.
+        Err(error) if unopenable(&error) => return Ok(()),
         Err(error) => return Err(format!("{} could not be read: {error}", place.display())),
     };
     for found in listed {
         let found =
             found.map_err(|error| format!("{} could not be read: {error}", place.display()))?;
         let path = found.path();
-        let meta = std::fs::symlink_metadata(&path)
-            .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
         // A name a mark could only spell lossily would collapse two
         // paths into one key, and a law would then read a change that
         // never happened. Nothing niwa writes is named outside UTF-8,
@@ -143,39 +179,82 @@ fn walk(place: &Path, shown: &str, mark: &mut Mark) -> Result<(), String> {
         else {
             return Err(format!("{} is not named in UTF-8", path.display()));
         };
-        let mode = meta.permissions().mode() & MODE;
-        let held = if meta.is_symlink() {
-            let target = std::fs::read_link(&path)
-                .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
-            let Some(target) = target.to_str() else {
-                return Err(format!("{} points outside UTF-8", path.display()));
-            };
-            Held::Link {
-                target: target.to_string(),
-            }
-        } else if meta.is_dir() {
-            walk(&path, &name, mark)?;
-            Held::Dir
-        } else if meta.is_file() {
-            let bytes = std::fs::read(&path)
-                .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
-            Held::File {
-                size: meta.len(),
-                sha: digest(&bytes),
-            }
-        } else {
-            // A pipe or a socket would be read forever. Nothing niwa
-            // does makes one, so meeting one is a surprise worth a
-            // red gate rather than a hang.
-            return Err(format!(
-                "{} is neither a file nor a directory",
-                path.display()
-            ));
+        let Some(held) = one(&path)? else {
+            continue;
         };
-        mark.insert(name, Entry { mode, held });
+        if matches!(held.held, Held::Dir) {
+            walk(&path, &name, below, mark)?;
+        }
+        mark.insert(name, held);
     }
     Ok(())
 }
+
+/// What stands at one path, as a mark records it, or nothing at all
+/// when it went away while the mark was being taken.
+///
+/// A real machine writes and unlinks its own caches the whole time a
+/// scenario runs. A file that is gone by the time it is read was never
+/// part of the machine the mark is of, and reading one is not a
+/// failure.
+fn one(path: &Path) -> Result<Option<Entry>, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{} could not be read: {error}", path.display())),
+    };
+    let mode = meta.permissions().mode() & MODE;
+    let held = if meta.is_symlink() {
+        let target = std::fs::read_link(path)
+            .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
+        let Some(target) = target.to_str() else {
+            return Err(format!("{} points outside UTF-8", path.display()));
+        };
+        Held::Link {
+            target: target.to_string(),
+        }
+    } else if meta.is_dir() {
+        Held::Dir
+    } else if meta.is_file() {
+        // A file the account cannot open still stands there, and what
+        // it holds is not this machine's to answer for. Its size and
+        // its bits are, and they are what a law then reads.
+        let sha = match std::fs::read(path) {
+            Ok(bytes) => digest(&bytes),
+            Err(error) if unopenable(&error) => UNREADABLE.to_string(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("{} could not be read: {error}", path.display())),
+        };
+        Held::File {
+            size: meta.len(),
+            sha,
+        }
+    } else {
+        // A socket or a pipe, which a real Mac's home holds and a
+        // scenario's own never does. It is recorded by standing there
+        // and not by what it holds: reading one would never end.
+        Held::Other
+    };
+    Ok(Some(Entry { mode, held }))
+}
+
+/// Is this the machine saying the account may not open the path?
+///
+/// A refusal is the plain answer. An interrupted call is what macOS
+/// answers for a sandboxed container the account may not enter, and
+/// it means the same thing: the path stands there, and what is
+/// inside it is not this machine's to answer for.
+fn unopenable(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Interrupted
+    )
+}
+
+/// What stands where a digest would, for a file the machine's own
+/// account may not open. It is not hexadecimal, so no real digest can
+/// ever be mistaken for it.
+const UNREADABLE: &str = "unreadable";
 
 /// The bits a path wears, and whether it is a directory. The link is
 /// not followed: what niwa laid down is the question.
@@ -295,9 +374,7 @@ mod tests {
         let home = root.join("home");
         let spelled = |path: PathBuf| path.display().to_string();
         vec![
-            Request::Mark {
-                root: spelled(root.to_path_buf()),
-            },
+            Request::Mark { roots: four(root) },
             Request::Stat {
                 path: spelled(home.join(".zshrc")),
             },
@@ -397,25 +474,92 @@ mod tests {
         }
     }
 
+    /// The four places a scenario's machine lives, as `machine.rs`
+    /// names them for the stub world.
+    fn four(root: &Path) -> Vec<Root> {
+        [
+            ("home", "~"),
+            ("bin", "[bin]"),
+            ("brew", "[brew]"),
+            ("managed", "[managed]"),
+        ]
+        .into_iter()
+        .map(|(directory, shown)| Root {
+            place: root.join(directory).display().to_string(),
+            shown: shown.to_string(),
+            depth: None,
+        })
+        .collect()
+    }
+
     #[test]
     fn a_root_the_scenario_never_made_holds_nothing() {
         let root = tempfile::tempdir().unwrap();
-        assert!(mark(root.path()).unwrap().is_empty());
+        assert!(mark(&four(root.path())).unwrap().is_empty());
     }
 
     #[test]
     fn every_root_is_spelled_by_its_own_name() {
         let root = tempfile::tempdir().unwrap();
-        for (directory, _) in ROOTS {
+        for directory in ["home", "bin", "brew", "managed"] {
             std::fs::create_dir_all(root.path().join(directory)).unwrap();
             std::fs::write(root.path().join(directory).join("held"), "x").unwrap();
         }
-        let mark = mark(root.path()).unwrap();
+        let mark = mark(&four(root.path())).unwrap();
         let paths: Vec<&str> = mark.keys().map(String::as_str).collect();
         assert_eq!(
             paths,
             ["[bin]/held", "[brew]/held", "[managed]/held", "~/held"]
         );
+    }
+
+    /// A depth is what makes a root like the package prefix readable
+    /// at all: what a law is about is which formulae stand there, not
+    /// the tens of thousands of files inside each one.
+    #[test]
+    fn a_depth_stops_the_walk_where_the_root_says() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("Cellar/hello/1.0")).unwrap();
+        std::fs::write(root.path().join("Cellar/hello/1.0/held"), "x").unwrap();
+        let deep = |depth: Option<usize>| -> Vec<String> {
+            mark(&[Root {
+                place: root.path().display().to_string(),
+                shown: "[brew]".to_string(),
+                depth,
+            }])
+            .unwrap()
+            .into_keys()
+            .collect()
+        };
+        assert_eq!(deep(Some(1)), ["[brew]/Cellar"]);
+        assert_eq!(deep(Some(2)), ["[brew]/Cellar", "[brew]/Cellar/hello"]);
+        assert_eq!(
+            deep(None),
+            [
+                "[brew]/Cellar",
+                "[brew]/Cellar/hello",
+                "[brew]/Cellar/hello/1.0",
+                "[brew]/Cellar/hello/1.0/held"
+            ]
+        );
+    }
+
+    /// A root that names one file is that file. `/etc/hosts` is one
+    /// because the directory around it is the system's and only the
+    /// one file is niwa's to change.
+    #[test]
+    fn a_root_that_names_one_file_is_that_file() {
+        let root = tempfile::tempdir().unwrap();
+        let named = root.path().join("hosts");
+        std::fs::write(&named, "127.0.0.1 localhost\n").unwrap();
+        let mark = mark(&[Root {
+            place: named.display().to_string(),
+            shown: "/etc/hosts".to_string(),
+            depth: None,
+        }])
+        .unwrap();
+        let paths: Vec<&str> = mark.keys().map(String::as_str).collect();
+        assert_eq!(paths, ["/etc/hosts"]);
     }
 
     /// A tree the needle is nowhere in is answered no; the file that

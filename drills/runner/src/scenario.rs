@@ -9,10 +9,16 @@ use mlua::{Lua, Table, Value};
 use crate::calls::Check;
 use crate::inventory::Behavior;
 use crate::luau::{broke, only, text, unknown_word};
+use crate::machine::World;
 
 /// One scenario, read and ready to run.
 pub struct Scenario {
     pub id: String,
+    /// The base state this scenario's machine starts from, as
+    /// `drills/images.luau` pins it.
+    pub base: String,
+    /// The one world this scenario runs in.
+    pub only: World,
     /// How this scenario's machine misbehaves, and when.
     pub world: Vec<Binding>,
     /// The claims matrix rows this scenario answers for by itself.
@@ -137,7 +143,10 @@ pub struct Installing {
 
 pub struct RunOptions {
     pub exit: i32,
-    pub deadline: Duration,
+    /// The deadline this step names. Without one the machine's own
+    /// stands, because a step that has not answered is judged against
+    /// the machine it is running on.
+    pub deadline: Option<Duration>,
     pub snapshot: Option<String>,
     /// The call this run is killed after. Nothing here is measured
     /// against a run that carries one: it never exits on its own.
@@ -168,11 +177,6 @@ pub enum Turn {
     Expect(String),
     Send(String),
 }
-
-/// The deadline a run step carries when it names none. A stub-world
-/// step that has not answered in thirty seconds is hung, and one
-/// scenario is budgeted in seconds.
-const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
 
 pub fn load(path: &Path) -> Result<Scenario, String> {
     let id = path
@@ -518,7 +522,7 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     only(
         header,
         &[
-            "name", "cites", "base", "knobs", "retires", "residue", "world", "steps",
+            "name", "cites", "base", "only", "knobs", "retires", "residue", "world", "steps",
         ],
         "the scenario",
         id,
@@ -539,6 +543,7 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     if let Some(refusal) = unpinned(&base) {
         return Err(broke(id, &refusal));
     }
+    let only = only_of(header, id)?;
 
     let cites = cites(header, id)?;
     let retires = retires_of(header, id)?;
@@ -554,6 +559,8 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     }
     Ok(Scenario {
         id: id.to_string(),
+        base,
+        only,
         world: world_of(header, steps.len(), id)?,
         cites,
         knobs: knobs_of(header, id)?,
@@ -561,6 +568,29 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
         residue,
         steps,
     })
+}
+
+/// `only = "real"`: the one world this scenario runs in.
+///
+/// A scenario that names none is the stub world's. What a scenario
+/// proves on a real machine has to be said out loud, because a real
+/// machine costs a boot and because a scenario that quietly ran in
+/// both worlds would report one line for two claims.
+fn only_of(header: &Table, id: &str) -> Result<World, String> {
+    let Some(named) = header
+        .get::<Option<String>>("only")
+        .map_err(|error| broke(id, &format!("only: {error}")))?
+    else {
+        return Ok(World::Stub);
+    };
+    match named.as_str() {
+        "stub" => Ok(World::Stub),
+        "real" => Ok(World::Real),
+        otherwise => Err(broke(
+            id,
+            &format!("only = \"{otherwise}\"; a scenario runs in the stub world or the real one"),
+        )),
+    }
 }
 
 /// Why this base state is no machine, if it is none.
@@ -968,7 +998,7 @@ fn run_of(step: &Table, id: &str) -> Result<Step, String> {
         Ok(Some(options)) => options_of(&options, id)?,
         Ok(None) => RunOptions {
             exit: 0,
-            deadline: DEFAULT_DEADLINE,
+            deadline: None,
             snapshot: None,
             kill: None,
             screen: Screen::Terminal(Vec::new()),
@@ -1012,7 +1042,7 @@ fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
         only(options, &["kill"], "a run the scenario kills", id)?;
         return Ok(RunOptions {
             exit: 0,
-            deadline: DEFAULT_DEADLINE,
+            deadline: None,
             snapshot: None,
             kill: Some(kill),
             screen: Screen::Terminal(Vec::new()),
@@ -1040,8 +1070,8 @@ fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
         .get::<Option<String>>("deadline")
         .map_err(|error| broke(id, &format!("deadline: {error}")))?
     {
-        Some(spelled) => duration_of(&spelled, id)?,
-        None => DEFAULT_DEADLINE,
+        Some(spelled) => Some(duration_of(&spelled, id)?),
+        None => None,
     };
     let stdin = options
         .get::<Option<String>>("stdin")
@@ -1230,7 +1260,7 @@ mod tests {
         };
         assert_eq!(command, &["niwa", "apply"]);
         assert_eq!(options.exit, 0);
-        assert_eq!(options.deadline, Duration::from_millis(250));
+        assert_eq!(options.deadline, Some(Duration::from_millis(250)));
         assert_eq!(options.snapshot.as_deref(), Some("asks"));
         let Screen::Terminal(turns) = &options.screen else {
             panic!("the run takes its turns on a terminal");
@@ -1540,6 +1570,34 @@ mod tests {
             refusal(source).contains("the cite \"C7-2\" is not shaped like C07-02 or X-05"),
             "{}",
             refusal(source)
+        );
+    }
+
+    /// A scenario names one world. A scenario that named none is the
+    /// stub world's, which is where every scenario written before the
+    /// real one existed belongs.
+    #[test]
+    fn a_scenario_names_the_one_world_it_runs_in() {
+        let source = "return scenario {\n\
+             \tname = \"x\",\n\
+             \tcites = {},\n\
+             \tbase = \"lived-in\",\n\
+             \tsteps = { run \"niwa plan\" {} },\n\
+             }\n";
+        assert!(evaluate(source, "x").unwrap().only == World::Stub);
+        let named = source.replace(
+            "base = \"lived-in\",",
+            "base = \"lived-in\",\n\tonly = \"real\",",
+        );
+        assert!(evaluate(&named, "x").unwrap().only == World::Real);
+        let otherwise = source.replace(
+            "base = \"lived-in\",",
+            "base = \"lived-in\",\n\tonly = \"both\",",
+        );
+        let refused = evaluate(&otherwise, "x").err().unwrap();
+        assert!(
+            refused.contains("the stub world or the real one"),
+            "{refused}"
         );
     }
 

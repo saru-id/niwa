@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use crate::images::{Images, STAMP};
+use crate::images::{FILE, Images, STAMP};
 use crate::vm;
 
 /// How long one reading of this computer may take. `tart list` walks
@@ -34,9 +34,35 @@ enum Found {
     Unasked { check: String, why: String },
 }
 
+/// What the person asked `drills doctor` for.
+pub struct Asked {
+    /// Print one derived image's stamp, and make no other check.
+    pub stamp: Option<String>,
+    /// Boot the witness again rather than reading the cached one.
+    pub fresh: bool,
+    /// Delete every clone an earlier run left standing.
+    pub reap: bool,
+    /// Harvest what one base state's image moves on its own.
+    pub churn: Option<String>,
+}
+
+/// `drills doctor`, in the one of its four shapes that was asked for.
+pub fn verb(repo: &Path, asked: &Asked) -> ExitCode {
+    if let Some(state) = &asked.stamp {
+        return stamp(repo, state);
+    }
+    if let Some(state) = &asked.churn {
+        return churn(repo, state);
+    }
+    if asked.reap {
+        return reap(repo);
+    }
+    run(repo, asked.fresh)
+}
+
 /// Read this computer, and say whether a real-world run could mean
 /// anything on it.
-pub fn run(repo: &Path) -> ExitCode {
+pub fn run(repo: &Path, fresh: bool) -> ExitCode {
     let mut found = Vec::new();
     let images = match Images::load(repo) {
         Ok(images) => images,
@@ -57,8 +83,13 @@ pub fn run(repo: &Path) -> ExitCode {
         Err(refusal) => found.push(Found::Ill(refusal)),
     }
     found.push(room());
-    found.push(gate());
-    found.push(witness(&images));
+    // One boot answers the last two: the gate is what a clone that
+    // took an address and then refused port 22 at once is, and every
+    // property of a running guest is read on the guest that proved
+    // there is no gate.
+    let (gate, witness) = booted(repo, &images, fresh);
+    found.push(gate);
+    found.push(witness);
 
     let mut ill = 0usize;
     let mut unasked = 0usize;
@@ -162,9 +193,20 @@ fn present(images: &Images, repo: &Path, machines: &[vm::Listed]) -> Vec<Found> 
             )));
             continue;
         }
+        // The churn list is harvested from a boot, so an image can
+        // be here with none frozen yet. A doctor that named the file
+        // either way would be claiming a reading nobody made.
+        let churn = if crate::churn::frozen(repo, &image.churn) {
+            format!("churn {} is frozen", image.churn)
+        } else {
+            format!(
+                "no churn is frozen yet; harvest it with drills doctor --churn {}",
+                image.state
+            )
+        };
         found.push(Found::Well(format!(
-            "✓ image · {} · {name} is here · reached as {} · churn {}",
-            image.state, image.user, image.churn
+            "✓ image · {} · {name} is here · reached as {} · {churn}",
+            image.state, image.user
         )));
         let Some(recipe) = &image.recipe else {
             continue;
@@ -259,45 +301,511 @@ fn standing(machines: &[vm::Listed]) -> Found {
     ))
 }
 
-/// Check 5: the Local Network permission, which has no interface to
-/// ask about.
-fn gate() -> Found {
-    Found::Unasked {
-        check: "the Local Network permission".to_string(),
-        why: "macOS offers no way to read the grant, so the only reading is operational: a clone \
-              that takes a DHCP lease and then refuses port 22 at once is the gate, and telling \
-              that apart from a guest still booting needs a boot"
-            .to_string(),
+/// Checks 5 and 6, which are one boot.
+///
+/// The gate has no interface to read, so the reading is operational:
+/// a clone that takes a DHCP lease and then refuses port 22 at once
+/// is the Local Network permission, and a clone that takes a lease
+/// and never answers is still booting. Every other property the
+/// catalog stands on is a property of a running guest, so the guest
+/// that proved there is no gate is the one they are read on.
+fn booted(repo: &Path, images: &Images, fresh: bool) -> (Found, Found) {
+    let doing = "reading the pinned image on a guest of its own";
+    let Some(image) = images.state(WITNESSED) else {
+        return (
+            Found::Ill(refusal(
+                doing,
+                &format!("{FILE} pins no base state called \"{WITNESSED}\""),
+                "name it there, then run drills doctor again",
+            )),
+            Found::Ill(refusal(doing, "there was no image to boot", "the same")),
+        );
+    };
+    let held = Witness::cached(repo);
+    if !fresh
+        && let Some(held) = &held
+        && held.image == image.name()
+        && held.tart == vm::PIN
+    {
+        return (Witness::gate(), held.told(image));
+    }
+    let witness = Witness::read(repo, image);
+    match witness {
+        Ok(witness) => {
+            let _ = witness.cache(repo);
+            (Witness::gate(), witness.told(image))
+        }
+        Err(Refused::Gate(happened)) => (
+            Found::Ill(refusal(
+                "checking the Local Network permission",
+                &happened,
+                &granting(),
+            )),
+            Found::Ill(refusal(
+                doing,
+                "the guest could not be reached, so nothing on it was read",
+                "grant the Local Network permission, then run drills doctor again",
+            )),
+        ),
+        Err(Refused::Boot(happened)) => (
+            Found::Ill(refusal(
+                "checking the Local Network permission",
+                &format!(
+                    "the witness guest never came up, so the grant was never tested: {happened}"
+                ),
+                "run drills doctor --fresh again once the guest boots",
+            )),
+            Found::Ill(refusal(doing, &happened, "run drills doctor --fresh again")),
+        ),
     }
 }
 
-/// Check 6: the boot that proves the pinned image answers the things
-/// the catalog stands on.
+/// The base state the witness is read on. It is the image every other
+/// one is built from, so a property that fails here fails everywhere.
+const WITNESSED: &str = "factory-new";
+
+/// Why a witness could not be read.
+enum Refused {
+    /// The guest took an address and the operating system refused the
+    /// route. That is the grant and not the guest.
+    Gate(String),
+    Boot(String),
+}
+
+/// What one boot of the pinned image proved.
 ///
-/// The build each image is pinned to is named here because that boot
-/// is what reads one. An image with no build pinned yet says so: a
-/// number nobody read is not a pin, and a doctor that printed one
-/// would be claiming a reading nothing made.
-fn witness(images: &Images) -> Found {
-    let builds: Vec<String> = images
-        .all()
-        .iter()
-        .map(|image| {
-            image.build.as_ref().map_or_else(
-                || format!("{} pins no build yet", image.state),
-                |build| format!("{} has to report {build}", image.state),
-            )
-        })
-        .collect();
-    Found::Unasked {
-        check: "the witness boot".to_string(),
-        why: format!(
-            "key-only ssh, passwordless sudo, a live GUI session, the guest's own build and the \
-             payload share are all properties of a running guest, and nothing on this side of a \
-             boot can read one · {}",
-            builds.join(", ")
-        ),
+/// It is cached against the image and the tart that booted it,
+/// because those two are the whole of what it is a reading of. A
+/// third boot of the same pair would say the same thing and cost
+/// three and a half minutes.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Witness {
+    /// The image, digest and all.
+    image: String,
+    tart: String,
+    /// The build the guest reported for itself.
+    build: String,
+    product: String,
+    /// Whether the account the runner reaches the guest as can raise
+    /// its rights without a password. The runner's own setup needs
+    /// this; niwa never asks for it.
+    sudo: bool,
+    /// Whether the guest holds a live login session. Everything the
+    /// catalog says about launchd agents stands on this.
+    session: bool,
+    /// Whether the payload share arrived where the runner mounts it.
+    payload: bool,
+}
+
+impl Witness {
+    /// Where the reading is kept, from the repository root.
+    fn at(repo: &Path) -> PathBuf {
+        repo.join(crate::real::UNDER).join("witness.json")
     }
+
+    fn cached(repo: &Path) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(Self::at(repo)).ok()?).ok()
+    }
+
+    fn cache(&self, repo: &Path) -> Result<(), String> {
+        let at = Self::at(repo);
+        if let Some(above) = at.parent() {
+            std::fs::create_dir_all(above).map_err(|error| error.to_string())?;
+        }
+        let rendered = serde_json::to_string(self).map_err(|error| error.to_string())?;
+        std::fs::write(at, rendered).map_err(|error| error.to_string())
+    }
+
+    /// Boot one clone of the pinned image and ask it everything at
+    /// once. The guest is taken away whatever it answered.
+    fn read(repo: &Path, image: &crate::images::Image) -> Result<Self, Refused> {
+        let under = repo.join(crate::real::UNDER);
+        let share = under.join("witness-payload");
+        std::fs::create_dir_all(&share)
+            .map_err(|error| Refused::Boot(format!("{} was not made: {error}", share.display())))?;
+        std::fs::write(share.join(MOUNTED), MOUNTED)
+            .map_err(|error| Refused::Boot(format!("the payload was not laid: {error}")))?;
+        let pin = vm::drive::Pin {
+            image: &image.name(),
+            user: &image.user,
+            password: &image.password,
+        };
+        let name = vm::drive::named("witness", 0);
+        let mut running = vm::drive::Running::boot(&pin, &name, &share, &under.join("keys"))
+            .map_err(|happened| {
+                if happened.contains("Local Network") {
+                    Refused::Gate(happened)
+                } else {
+                    Refused::Boot(happened)
+                }
+            })?;
+        let answered = vm::drive::asked(
+            &running.host(&image.user),
+            &running.key,
+            &format!(
+                "sw_vers -productVersion; sw_vers -buildVersion; \
+                 sudo -n true && echo yes || echo no; \
+                 launchctl print gui/$(id -u) >/dev/null 2>&1 && echo yes || echo no; \
+                 [ -f '{}/{MOUNTED}' ] && echo yes || echo no",
+                crate::real::SHARE
+            ),
+        );
+        let taken = running.take_away(&[vm::drive::Teardown::Stop, vm::drive::Teardown::Delete]);
+        let _ = std::fs::remove_file(&running.key);
+        let _ = std::fs::remove_file(running.key.with_extension("pub"));
+        for happened in taken {
+            eprintln!("  {happened}");
+        }
+        let answered = answered.map_err(Refused::Boot)?;
+        let lines: Vec<&str> = answered
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let [product, build, sudo, session, payload] = lines.as_slice() else {
+            return Err(Refused::Boot(format!(
+                "the guest answered {} lines and the witness asks five \u{b7} {}",
+                lines.len(),
+                answered.trim()
+            )));
+        };
+        Ok(Self {
+            image: image.name(),
+            tart: vm::PIN.to_string(),
+            build: (*build).to_string(),
+            product: (*product).to_string(),
+            sudo: *sudo == "yes",
+            session: *session == "yes",
+            payload: *payload == "yes",
+        })
+    }
+
+    /// Check 5, as the boot answered it. A guest that answered at all
+    /// is a guest the permission let this process reach.
+    fn gate() -> Found {
+        Found::Well(
+            "\u{2713} local network \u{b7} a clone answered on port 22 \u{b7} the permission is \
+             granted to whatever is running the drills"
+                .to_string(),
+        )
+    }
+
+    /// Check 6, as the boot answered it.
+    fn told(&self, image: &crate::images::Image) -> Found {
+        let doing = "reading the pinned image on a guest of its own";
+        let mut missing = Vec::new();
+        if !self.sudo {
+            missing.push("the account cannot raise its rights without a password");
+        }
+        if !self.session {
+            missing.push("the guest holds no live login session");
+        }
+        if !self.payload {
+            missing.push("the payload share did not arrive");
+        }
+        if !missing.is_empty() {
+            return Found::Ill(refusal(
+                doing,
+                &missing.join(", "),
+                "read the image against drills/images.luau, then run drills doctor --fresh",
+            ));
+        }
+        match &image.build {
+            Some(pinned) if pinned != &self.build => Found::Ill(refusal(
+                doing,
+                &format!("the guest reports {} and {FILE} pins {pinned}", self.build),
+                "move the pin, or take the image that no longer matches it off this computer",
+            )),
+            Some(_) => Found::Well(format!(
+                "\u{2713} witness \u{b7} macOS {} ({}) \u{b7} key-only ssh, sudo -n, a live login \
+                 session and the payload share all answered",
+                self.product, self.build
+            )),
+            // A number nobody read is not a pin, so the boot that
+            // read one says which line to write it on.
+            None => Found::Well(format!(
+                "\u{2713} witness \u{b7} macOS {} ({}) \u{b7} key-only ssh, sudo -n, a live login \
+                 session and the payload share all answered \u{b7} {FILE} pins no build yet; write \
+                 build = \"{}\" on the {} image",
+                self.product, self.build, self.build, image.state
+            )),
+        }
+    }
+}
+
+/// The file the payload share is proved by. It is the runner's own
+/// and nothing on the guest reads it.
+const MOUNTED: &str = "witness";
+
+/// What a person does about the Local Network permission, named for
+/// the application macOS attributes the grant to.
+///
+/// macOS grants it to the application a process is running inside
+/// rather than to the process, so the nearest bundle above this
+/// process is the one whose switch has to be turned on. A daemon with
+/// no bundle above it cannot be granted from a dialog at all, and
+/// says so rather than naming something that will not work.
+fn granting() -> String {
+    let pane =
+        "open \"x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork\"";
+    responsible().map_or_else(
+        || {
+            format!(
+                "nothing above this process is an application, so no dialog can grant it \u{b7} run \
+                 the drills from a terminal application and grant it there \u{b7} {pane}"
+            )
+        },
+        |app| format!("turn Local Network on for {app} \u{b7} {pane}"),
+    )
+}
+
+/// The nearest application bundle above this process.
+fn responsible() -> Option<String> {
+    let mut pid = std::process::id();
+    // A process tree is shallow and the walk ends at launchd, so a
+    // bound of a dozen is far past any real one and ends a loop a
+    // reused pid could otherwise make.
+    for _ in 0..12 {
+        let transcript = crate::spawn::piped(ps(pid), None, ASK).ok()?;
+        let held = transcript.text.trim();
+        let (parent, command) = held.split_once(char::is_whitespace)?;
+        if let Some((bundle, _)) = command.split_once(".app/") {
+            let name = bundle.rsplit('/').next()?;
+            return Some(format!("{name}.app"));
+        }
+        pid = parent.trim().parse().ok()?;
+        if pid <= 1 {
+            return None;
+        }
+    }
+    None
+}
+
+/// `ps -o ppid=,comm= -p <pid>`: one process's parent and the file it
+/// was launched from.
+fn ps(pid: u32) -> std::process::Command {
+    let mut spawned = std::process::Command::new("/bin/ps");
+    spawned
+        .arg("-o")
+        .arg("ppid=,comm=")
+        .arg("-p")
+        .arg(pid.to_string());
+    spawned
+}
+
+/// `drills doctor --reap`: take away every clone an earlier run left
+/// standing.
+///
+/// It is never automatic. A kept machine is kept because somebody is
+/// going to read it, and a run that swept one away on its way past
+/// would take the evidence with it.
+fn reap(repo: &Path) -> ExitCode {
+    let machines = match machines() {
+        Ok(machines) => machines,
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let left = vm::leftovers(&machines);
+    if left.is_empty() {
+        println!("\u{2713} machines \u{b7} no drill clone is left standing");
+        return ExitCode::SUCCESS;
+    }
+    let mut failed = 0usize;
+    for held in left {
+        let mut taken = Vec::new();
+        if held.running {
+            taken.push(vm::drive::stop(&held.name));
+        }
+        taken.push(vm::drive::delete(&held.name));
+        let mut trouble = None;
+        for argv in &taken {
+            if let Err(happened) = ran(argv) {
+                trouble = Some(happened);
+                break;
+            }
+        }
+        match trouble {
+            None => {
+                let keys = repo.join(crate::real::UNDER).join("keys");
+                let _ = std::fs::remove_file(keys.join(&held.name));
+                let _ = std::fs::remove_file(keys.join(format!("{}.pub", held.name)));
+                println!(
+                    "\u{2713} {} \u{b7} taken away ({} GB freed)",
+                    held.name, held.size
+                );
+            }
+            Some(happened) => {
+                failed += 1;
+                println!(
+                    "{}",
+                    refusal(
+                        &format!("taking away {}", held.name),
+                        &happened,
+                        "run tart delete <name> by hand and fix what it says",
+                    )
+                );
+            }
+        }
+    }
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn ran(argv: &[String]) -> Result<(), String> {
+    let transcript =
+        crate::spawn::piped(vm::tart(argv), None, ASK).map_err(|trouble| trouble.happened)?;
+    if transcript.code == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "tart {} exited {} \u{b7} {}",
+        argv.join(" "),
+        transcript.code,
+        transcript.text.trim()
+    ))
+}
+
+/// `drills doctor --churn`: read what one base state's image moves
+/// while nothing else is running.
+///
+/// The list a law is held to is harvested rather than written down
+/// from memory. The guest is booted, settled, marked, left alone for
+/// five minutes with one login shell opened and closed, and marked
+/// again. What moved between the two marks is what macOS does on its
+/// own, and it is what `drills/churn/<state>.luau` freezes.
+///
+/// niwa is on the guest's disk and never runs. A path that moved here
+/// moved because the operating system moved it.
+///
+/// What is already frozen is left out of the report: the first
+/// harvest of an image reads everything, and every harvest after it
+/// reads what the frozen list does not yet name. A harvest that finds
+/// nothing is the list holding.
+fn churn(repo: &Path, state: &str) -> ExitCode {
+    match harvested(repo, state) {
+        Ok(report) => {
+            print!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// How long the guest is left alone between the two marks.
+///
+/// It is five minutes because that is longer than any scenario in the
+/// catalog, so a path that has not moved inside it will not move
+/// inside one.
+const WINDOW: Duration = Duration::from_mins(5);
+
+fn harvested(repo: &Path, state: &str) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let unharvested = |detail: &str| {
+        refusal(
+            "harvesting what the image moves on its own",
+            detail,
+            "run drills doctor --churn <state> again",
+        )
+    };
+    let images = Images::load(repo).map_err(|refused| unread(&refused))?;
+    let image = images
+        .state(state)
+        .ok_or_else(|| unharvested(&format!("{FILE} pins no base state called \"{state}\"")))?;
+    let (niwa, contracts) = crate::equipment()?;
+    let tier = crate::real::Run::open(
+        &crate::real::Tier {
+            world: crate::machine::World::Real,
+            vms: 1,
+            keep: false,
+        },
+        &niwa,
+    )?;
+    let pin = vm::drive::Pin {
+        image: &image.name(),
+        user: &image.user,
+        password: &image.password,
+    };
+    let name = vm::drive::named(&format!("churn-{state}"), 0);
+    let mut running = vm::drive::Running::boot(&pin, &name, tier.payload(), tier.keys())
+        .map_err(|happened| unharvested(&happened))?;
+    let host = running.host(&image.user);
+    let frozen = crate::churn::load(repo, &image.churn)?;
+    let held = read_the_window(&contracts, &niwa, &running, &image.user, &host, frozen);
+    for happened in running.take_away(&[vm::drive::Teardown::Stop, vm::drive::Teardown::Delete]) {
+        eprintln!("  {happened}");
+    }
+    let _ = std::fs::remove_file(&running.key);
+    let _ = std::fs::remove_file(running.key.with_extension("pub"));
+    let moved = held?;
+    let mut report = format!(
+        "{} path{} moved on {state} in {} minutes that {}/{}.luau does not already name, with \
+         niwa absent\n",
+        moved.len(),
+        if moved.len() == 1 { "" } else { "s" },
+        WINDOW.as_secs() / 60,
+        crate::churn::DIRECTORY,
+        image.churn
+    );
+    for line in &moved {
+        let _ = writeln!(report, "  {line}");
+    }
+    let _ = writeln!(
+        report,
+        "freeze what is the operating system's in {}/{}.luau, each path with the mechanism that \
+         moves it",
+        crate::churn::DIRECTORY,
+        image.churn
+    );
+    Ok(report)
+}
+
+/// The two marks, five minutes apart, and what moved between them.
+fn read_the_window(
+    contracts: &crate::contract::Contracts,
+    niwa: &Path,
+    running: &vm::drive::Running,
+    user: &str,
+    host: &str,
+    frozen: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let guest = crate::machine::Guest {
+        vm: running.name.clone(),
+        host: host.to_string(),
+        key: running.key.clone(),
+        home: PathBuf::from("/Users").join(user),
+        payload: PathBuf::from(crate::real::SHARE),
+        churn: frozen,
+    };
+    let machine = crate::machine::Machine::new(
+        "churn",
+        contracts,
+        Vec::new(),
+        niwa,
+        &[],
+        crate::machine::World::Real,
+        Some(guest),
+    )?;
+    let before = machine.mark()?;
+    // A person logs in and out of a machine, and a shell that opened
+    // and closed is the smallest thing that stands for it. Anything
+    // more would be the harness moving the machine rather than the
+    // machine moving itself.
+    std::thread::sleep(WINDOW / 2);
+    vm::drive::asked(host, &running.key, "zsh -lc true")?;
+    std::thread::sleep(WINDOW / 2);
+    let after = machine.mark()?;
+    Ok(crate::laws::snapshot::diff(&before, &after)
+        .iter()
+        .map(crate::laws::snapshot::Change::spoken)
+        .collect())
 }
 
 /// Every machine this computer holds, image and clone alike.
@@ -450,21 +958,6 @@ mod tests {
             panic!("no leftovers is green");
         };
         assert_eq!(line, "✓ machines · no drill clone is left standing");
-    }
-
-    /// The two checks that need a guest are named and never left out.
-    /// A doctor that quietly made four checks and printed a clean
-    /// bill would be claiming six.
-    #[test]
-    fn the_checks_that_need_a_boot_say_so_by_name() {
-        let images = Images::load(Path::new(crate::REPO)).unwrap();
-        for held in [gate(), witness(&images)] {
-            let Found::Unasked { check, why } = held else {
-                panic!("a check that needs a boot is neither green nor red");
-            };
-            assert!(!check.is_empty());
-            assert!(why.contains("boot"), "{why}");
-        }
     }
 
     /// A derived image is present or absent like any other, and the

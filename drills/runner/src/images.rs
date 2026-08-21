@@ -43,6 +43,10 @@ pub struct Image {
     pub recipe: Option<String>,
     /// The account the runner reaches the guest as.
     pub user: String,
+    /// What that account takes on the one connection that answers a
+    /// prompt. The runner uses it once, to put a key of its own into
+    /// the guest; everything after it is key-only.
+    pub password: String,
     /// The build the guest reports.
     ///
     /// It is absent until a witness boot has read one. Nothing on
@@ -203,6 +207,7 @@ fn one(image: &Table) -> Result<Image, String> {
             "base",
             "recipe",
             "user",
+            "password",
             "build",
             "churn",
         ],
@@ -247,6 +252,7 @@ fn one(image: &Table) -> Result<Image, String> {
         base: word("base")?,
         recipe,
         user: luau::text(image, "user", &whose, ID)?,
+        password: luau::text(image, "password", &whose, ID)?,
         build: word("build")?,
         churn: luau::text(image, "churn", &whose, ID)?,
         state,
@@ -312,6 +318,11 @@ mod tests {
         assert!(images.state("lived-in").is_some());
         for image in images.all() {
             assert!(!image.user.is_empty(), "{} names no user", image.state);
+            assert!(
+                !image.password.is_empty(),
+                "{} names no password",
+                image.state
+            );
             assert!(!image.churn.is_empty(), "{} names no churn", image.state);
         }
     }
@@ -359,7 +370,7 @@ mod tests {
     #[test]
     fn an_image_pinned_by_nothing_is_refused() {
         let refused = refusal(&pinned(
-            "\timage { state = \"x\", reference = \"y\", user = \"admin\", churn = \"x\" },",
+            "\timage { state = \"x\", reference = \"y\", user = \"admin\", password = \"admin\", churn = \"x\" },",
         ));
         assert!(refused.contains("pinned by nothing"), "{refused}");
     }
@@ -368,7 +379,7 @@ mod tests {
     fn an_image_pinned_twice_is_refused() {
         let refused = refusal(&pinned(&format!(
             "\timage {{ state = \"x\", reference = \"y\", digest = \"{WHOLE}\",\n\
-             \t\trecipe = \"drills/images/lived-in.sh\", user = \"admin\", churn = \"x\" }},"
+             \t\trecipe = \"drills/images/lived-in.sh\", user = \"admin\", password = \"admin\", churn = \"x\" }},"
         )));
         assert!(refused.contains("pinned one way"), "{refused}");
     }
@@ -379,7 +390,7 @@ mod tests {
     fn half_a_digest_is_no_pin() {
         let refused = refusal(&pinned(
             "\timage { state = \"x\", reference = \"y\", digest = \"sha256:57a83b1b\",\n\
-             \t\tuser = \"admin\", churn = \"x\" },",
+             \t\tuser = \"admin\", password = \"admin\", churn = \"x\" },",
         ));
         assert!(refused.contains("sixty-four hex digits"), "{refused}");
     }
@@ -388,7 +399,7 @@ mod tests {
     fn an_unknown_key_names_itself() {
         let refused = refusal(&pinned(&format!(
             "\timage {{ state = \"x\", reference = \"y\", digest = \"{WHOLE}\",\n\
-             \t\tuser = \"admin\", churn = \"x\", flavor = \"salt\" }},"
+             \t\tuser = \"admin\", password = \"admin\", churn = \"x\", flavor = \"salt\" }},"
         )));
         assert!(
             refused.contains("unknown key in an image: flavor"),
@@ -411,7 +422,7 @@ mod tests {
             read(&pinned(
                 "\timage { state = \"lived-in\", reference = \"y\",\n\
              \t\trecipe = \"drills/images/lived-in.sh\", base = \"nowhere\",\n\
-             \t\tuser = \"admin\", churn = \"x\" },",
+             \t\tuser = \"admin\", password = \"admin\", churn = \"x\" },",
             ))
             .unwrap(),
         );
@@ -429,7 +440,7 @@ mod tests {
             read(&pinned(
                 "\timage { state = \"lived-in\", reference = \"y\",\n\
              \t\trecipe = \"drills/images/nothing.sh\", base = \"factory-new\",\n\
-             \t\tuser = \"admin\", churn = \"x\" },",
+             \t\tuser = \"admin\", password = \"admin\", churn = \"x\" },",
             ))
             .unwrap(),
         );
@@ -442,9 +453,9 @@ mod tests {
         let held = Images(
             read(&pinned(&format!(
                 "\timage {{ state = \"x\", reference = \"a\", digest = \"{WHOLE}\",\n\
-                 \t\tuser = \"admin\", churn = \"x\" }},\n\
+                 \t\tuser = \"admin\", password = \"admin\", churn = \"x\" }},\n\
                  \timage {{ state = \"x\", reference = \"b\", digest = \"{WHOLE}\",\n\
-                 \t\tuser = \"admin\", churn = \"x\" }},"
+                 \t\tuser = \"admin\", password = \"admin\", churn = \"x\" }},"
             )))
             .unwrap(),
         );

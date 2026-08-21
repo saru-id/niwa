@@ -14,8 +14,10 @@ use clap::{Parser, Subcommand, ValueEnum};
 use contract::Contracts;
 use laws::Cited;
 use machine::World;
+use real::Tier;
 
 mod calls;
+mod churn;
 mod contract;
 mod doctor;
 mod execute;
@@ -28,6 +30,7 @@ mod laws;
 mod luau;
 mod machine;
 mod probe;
+mod real;
 mod report;
 mod retire;
 mod scenario;
@@ -55,6 +58,12 @@ enum Verb {
         /// The machine the scenarios run against
         #[arg(long, value_enum, default_value_t = World::Stub)]
         world: World,
+        /// How many guests may run at once in the real world
+        #[arg(long, default_value_t = vm::drive::PERMITS)]
+        vms: usize,
+        /// Keep every failed machine, not only the first
+        #[arg(long)]
+        keep: bool,
         /// Print the citations as a document another tool reads
         #[arg(long, value_enum)]
         citations: Option<Citations>,
@@ -69,6 +78,12 @@ enum Verb {
     Replay {
         /// Path to a scenario file
         file: PathBuf,
+        /// The machine the scenario runs against
+        #[arg(long, value_enum, default_value_t = World::Stub)]
+        world: World,
+        /// Keep the machine even when the scenario passes
+        #[arg(long)]
+        keep: bool,
     },
     /// Write a batch of scenario files from a seed, and run nothing
     Generate {
@@ -102,6 +117,16 @@ enum Verb {
         /// inside the guest, and make no other check
         #[arg(long, value_name = "STATE")]
         stamp: Option<String>,
+        /// Boot the witness again rather than reading the cached one
+        #[arg(long)]
+        fresh: bool,
+        /// Delete every clone an earlier run left standing
+        #[arg(long)]
+        reap: bool,
+        /// Harvest what one base state's image moves on its own, and
+        /// make no other check
+        #[arg(long, value_name = "STATE")]
+        churn: Option<String>,
     },
     /// Report which of a shell drill's checks the scenarios have
     /// taken over
@@ -124,6 +149,8 @@ fn main() -> ExitCode {
         Verb::Run {
             filter,
             world,
+            vms,
+            keep,
             citations,
             generated,
             seed,
@@ -150,19 +177,43 @@ fn main() -> ExitCode {
                 // citation block from it would be a claim about all
                 // of them. A generated run prints none either: what a
                 // batch reads is a bug hunt, never evidence.
-                Ok(scenarios) => run(&scenarios, !generated && filter.is_none(), citations, world),
+                Ok(scenarios) => run(
+                    &scenarios,
+                    !generated && filter.is_none(),
+                    citations,
+                    &real::Tier { world, vms, keep },
+                ),
                 Err(refusal) => {
                     eprintln!("{refusal}");
                     ExitCode::FAILURE
                 }
             }
         }
-        Verb::Replay { file } => run(&[file], false, None, World::Stub),
+        Verb::Replay { file, world, keep } => run(
+            &[file],
+            false,
+            None,
+            &real::Tier {
+                world,
+                vms: vm::drive::PERMITS,
+                keep,
+            },
+        ),
         Verb::Generate { seed, count, into } => generate(&seed, count, into.as_deref()),
         Verb::Harvest { into, check } => harvest(into.as_deref(), check),
-        Verb::Doctor { stamp } => stamp.map_or_else(
-            || doctor::run(Path::new(REPO)),
-            |state| doctor::stamp(Path::new(REPO), &state),
+        Verb::Doctor {
+            stamp,
+            fresh,
+            reap,
+            churn,
+        } => doctor::verb(
+            Path::new(REPO),
+            &doctor::Asked {
+                stamp,
+                fresh,
+                reap,
+                churn,
+            },
         ),
         Verb::Retire { drill, all } => retire(drill.as_deref(), all),
     }
@@ -287,7 +338,7 @@ fn retire(drill: Option<&str>, all: bool) -> ExitCode {
 
 /// The binary under test and the contracts every verb runs against,
 /// or the refusal that says which one is missing.
-fn equipment() -> Result<(PathBuf, Contracts), String> {
+pub(crate) fn equipment() -> Result<(PathBuf, Contracts), String> {
     let niwa = binary();
     if !niwa.exists() {
         return Err(without_binary(&niwa));
@@ -334,9 +385,16 @@ fn harvest(into: Option<&Path>, check: bool) -> ExitCode {
     }
 }
 
-fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>, world: World) -> ExitCode {
+fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>, tier: &Tier) -> ExitCode {
     let (niwa, contracts) = match equipment() {
         Ok(held) => held,
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let tier = match real::Run::open(tier, &niwa) {
+        Ok(tier) => tier,
         Err(refusal) => {
             eprintln!("{refusal}");
             return ExitCode::FAILURE;
@@ -356,7 +414,7 @@ fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>, world: 
         for path in scenarios {
             workers.push(scope.spawn(|| {
                 let started = Instant::now();
-                (one(path, &niwa, &contracts, world), started.elapsed())
+                (one(path, &niwa, &contracts, &tier), started.elapsed())
             }));
         }
         workers
@@ -370,62 +428,13 @@ fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>, world: 
         std::collections::BTreeMap::new();
     // What each scenario said of itself, for the document another
     // tool reads.
-    let mut green: Vec<Answered> = Vec::new();
+    let mut green: Vec<Green> = Vec::new();
+    let mut counted = Counted::default();
     for (path, verdict) in scenarios.iter().zip(verdicts) {
-        match verdict {
-            // The laws that judged the machine are named on the green
-            // line: a scenario nothing judged would read the same as
-            // one every law held for.
-            Ok((Ok(answered), elapsed)) => {
-                let named: Vec<&str> = answered.judged.iter().map(|(law, _)| law.id).collect();
-                say(
-                    aside,
-                    &format!(
-                        "✓ {} · {} · {}",
-                        answered.id,
-                        spelled(elapsed),
-                        named.join(" ")
-                    ),
-                );
-                for (law, rows) in &answered.judged {
-                    for row in *rows {
-                        cited
-                            .entry(row)
-                            .or_insert((law.id, Vec::new()))
-                            .1
-                            .push(answered.id.clone());
-                    }
-                }
-                green.push(answered);
-            }
-            Ok((Err(report), _)) => {
-                say(aside, &report);
-                failed += 1;
-            }
-            Err(_) => {
-                say(
-                    aside,
-                    &format!(
-                        "✗ {} · it stopped on the panic above",
-                        shown(path).display()
-                    ),
-                );
-                say(aside, "  the scenario made no report of its own");
-                say(aside, "  read the panic, then run that one scenario again");
-                say(aside, "  the machine it ran on went away with the thread");
-                failed += 1;
-            }
-        }
+        told(aside, path, verdict, &mut counted, &mut cited, &mut green);
     }
-    let plural = if scenarios.len() == 1 { "" } else { "s" };
-    say(
-        aside,
-        &format!(
-            "{} scenario{plural} · {failed} failed · {}",
-            scenarios.len(),
-            spelled(wall)
-        ),
-    );
+    say(aside, &counted.line(scenarios.len(), wall));
+    failed += counted.failed;
     if failed > 0 {
         return ExitCode::FAILURE;
     }
@@ -440,7 +449,10 @@ fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>, world: 
                 return ExitCode::FAILURE;
             }
         },
-        None if whole => print!("{}", block(&cited)),
+        // A run where nothing was judged cites nothing. The block is
+        // a claim about the suite, and a suite that all skipped made
+        // none.
+        None if whole && !green.is_empty() => print!("{}", block(&cited)),
         None => {}
     }
     ExitCode::SUCCESS
@@ -453,7 +465,7 @@ fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>, world: 
 ///
 /// It is written from a green run alone, like the block a person
 /// reads. A scenario that failed proved nothing to cite.
-fn document(green: &[Answered]) -> Result<String, String> {
+fn document(green: &[Green]) -> Result<String, String> {
     let drills = retire::drills(&Path::new(REPO).join("drills"))?;
     let scenarios: Vec<serde_json::Value> = green
         .iter()
@@ -496,6 +508,107 @@ fn document(green: &[Answered]) -> Result<String, String> {
     .map_err(|error| format!("the citations did not render: {error}"))
 }
 
+/// What a run came to, as its last line counts it.
+#[derive(Default)]
+struct Counted {
+    failed: usize,
+    /// Scenarios that belong to the other world.
+    skipped: usize,
+    /// Scenarios a second machine judged.
+    retried: usize,
+}
+
+impl Counted {
+    /// The last line a run prints.
+    ///
+    /// The counts that are nought are left off: a stub run has no
+    /// skips and no second machines, and a line naming both would say
+    /// nothing every time it was read. A run where either happened
+    /// says so, because an empty green must never pass for a full one.
+    fn line(&self, scenarios: usize, wall: Duration) -> String {
+        use std::fmt::Write as _;
+        let mut also = String::new();
+        if self.skipped > 0 {
+            let _ = write!(also, " · {} skipped", self.skipped);
+        }
+        if self.retried > 0 {
+            let _ = write!(also, " · {} passed on a second machine", self.retried);
+        }
+        format!(
+            "{scenarios} scenario{} · {} failed{also} · {}",
+            if scenarios == 1 { "" } else { "s" },
+            self.failed,
+            spelled(wall)
+        )
+    }
+}
+
+/// One scenario's verdict, on the screen and in the counts.
+fn told<'a>(
+    aside: bool,
+    path: &Path,
+    verdict: std::thread::Result<(Answered, Duration)>,
+    counted: &mut Counted,
+    cited: &mut std::collections::BTreeMap<&'a str, (&'a str, Vec<String>)>,
+    green: &mut Vec<Green>,
+) {
+    match verdict {
+        Ok((Answered::Skipped { id, why }, _)) => {
+            counted.skipped += 1;
+            say(aside, &format!("⊘ {id} · {why}"));
+        }
+        // The laws that judged the machine are named on the green
+        // line: a scenario nothing judged would read the same as one
+        // every law held for.
+        Ok((Answered::Green(answered), elapsed)) => {
+            let named: Vec<&str> = answered.judged.iter().map(|(law, _)| law.id).collect();
+            say(
+                aside,
+                &format!(
+                    "✓ {} · {} · {}",
+                    answered.id,
+                    spelled(elapsed),
+                    named.join(" ")
+                ),
+            );
+            // A pass on a second machine is a pass, and it is not the
+            // same pass. A person reading the line has to see that the
+            // first machine said something else.
+            if answered.retried {
+                counted.retried += 1;
+                say(aside, "  ⚠ passed on the second machine");
+            }
+            for (law, rows) in &answered.judged {
+                for row in *rows {
+                    cited
+                        .entry(row)
+                        .or_insert((law.id, Vec::new()))
+                        .1
+                        .push(answered.id.clone());
+                }
+            }
+            green.push(answered);
+        }
+        Ok((Answered::Red(report), _)) => {
+            say(aside, &report);
+            counted.failed += 1;
+        }
+        Err(_) => {
+            say(
+                aside,
+                &format!(
+                    "✗ {} · it stopped on the panic above",
+                    shown(path).display()
+                ),
+            );
+            say(aside, "  the scenario made no report of its own");
+            say(aside, "  read the panic, then run that one scenario again");
+            say(aside, "  the machine it ran on went away with the thread");
+            counted.failed += 1;
+        }
+    }
+}
+
 /// One line of a run's own report, on the screen or out of the way.
 fn say(aside: bool, line: &str) {
     if aside {
@@ -526,28 +639,54 @@ fn block(cited: &std::collections::BTreeMap<&str, (&str, Vec<String>)>) -> Strin
     rendered
 }
 
+/// What one scenario came to, as the run's own report reads it.
+enum Answered {
+    Green(Green),
+    /// The scenario belongs to the other world.
+    Skipped {
+        id: String,
+        why: String,
+    },
+    Red(String),
+}
+
 /// One scenario that got through: what its file claims, and what the
 /// laws read on the machine it left.
-struct Answered {
+struct Green {
     id: String,
     cites: Vec<String>,
     retires: Vec<String>,
     residue: Vec<scenario::Residue>,
     judged: Vec<Cited>,
+    /// Whether the first machine said something else.
+    retried: bool,
 }
 
 /// One scenario, from file to verdict.
-fn one(path: &Path, niwa: &Path, contracts: &Contracts, world: World) -> Result<Answered, String> {
+fn one(path: &Path, niwa: &Path, contracts: &Contracts, tier: &real::Run) -> Answered {
     let named = shown(path);
-    let scenario = scenario::load(path).map_err(|detail| report::unreadable(&named, &detail))?;
-    let judged = execute::scenario(&scenario, &named, niwa, contracts, world)?;
-    Ok(Answered {
-        id: scenario.id,
-        cites: scenario.cites,
-        retires: scenario.retires,
-        residue: scenario.residue,
-        judged,
-    })
+    let scenario = match scenario::load(path) {
+        Ok(scenario) => scenario,
+        Err(detail) => return Answered::Red(report::unreadable(&named, &detail)),
+    };
+    if let Some(why) = tier.elsewhere(&scenario) {
+        return Answered::Skipped {
+            id: scenario.id,
+            why,
+        };
+    }
+    let (verdict, retried) = tier.judge(&scenario, &named, niwa, contracts);
+    match verdict {
+        execute::Verdict::Green(judged) => Answered::Green(Green {
+            id: scenario.id,
+            cites: scenario.cites,
+            retires: scenario.retires,
+            residue: scenario.residue,
+            judged,
+            retried,
+        }),
+        execute::Verdict::Red(red) => Answered::Red(red.rendered),
+    }
 }
 
 /// What a scenario cost, to a tenth of a second. This tier is

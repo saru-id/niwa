@@ -1,7 +1,6 @@
 //! Walk one scenario's steps against one throwaway machine.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use crate::contract::Contracts;
 use crate::inventory::{Behaving, Call, Violation};
@@ -13,19 +12,73 @@ use crate::report::{Failure, Trouble};
 use crate::scenario::{Installing, RunOptions, Scenario, Screen, Step};
 use crate::spawn;
 
+/// What one scenario came to.
+pub enum Verdict {
+    /// Every law that judged the machine, each with the rows that
+    /// judgment read.
+    Green(Vec<Cited>),
+    Red(Red),
+}
+
+/// A scenario that failed, and whether a fresh machine may judge it
+/// again.
+pub struct Red {
+    pub rendered: String,
+    /// A law never retries: what it read is a judgment about niwa,
+    /// and reading it twice would turn a real failure into a coin
+    /// toss. Everything before the laws is the machine and the
+    /// connection to it, and either of those may simply have been
+    /// unlucky.
+    pub retryable: bool,
+}
+
+impl Verdict {
+    const fn red(rendered: String) -> Self {
+        Self::Red(Red {
+            rendered,
+            retryable: true,
+        })
+    }
+
+    /// A guest that never came up. It is the machine and not niwa,
+    /// so a second one may say something else.
+    pub fn unbooted(id: &str, source: &Path, happened: &str) -> Self {
+        Self::red(
+            Failure {
+                id: id.to_string(),
+                doing: "booting the guest this scenario runs on".to_string(),
+                trouble: Trouble::plain(
+                    happened.to_string(),
+                    "a real-world scenario runs on a clone of the image its base state pins"
+                        .to_string(),
+                ),
+                source: source.to_path_buf(),
+                machine: None,
+            }
+            .render(),
+        )
+    }
+
+    /// A failure no second machine may overturn.
+    const fn judged(rendered: String) -> Self {
+        Self::Red(Red {
+            rendered,
+            retryable: false,
+        })
+    }
+}
+
 /// Run every step in order, on a machine of this scenario's own. A
 /// scenario that fails keeps its machine, so the state that produced
 /// the failure is still there to read.
-///
-/// What comes back is every law that judged the machine, each with
-/// the rows that judgment read.
 pub fn scenario(
     scenario: &Scenario,
     source: &Path,
     niwa: &Path,
     contracts: &Contracts,
     world: World,
-) -> Result<Vec<Cited>, String> {
+    guest: Option<crate::machine::Guest>,
+) -> Verdict {
     let unbuilt = |happened: String| {
         Failure {
             id: scenario.id.clone(),
@@ -40,30 +93,65 @@ pub fn scenario(
         .render()
     };
     if let Some((doing, trouble)) = unrunnable(scenario, contracts) {
-        return Err(Failure {
-            id: scenario.id.clone(),
-            doing,
-            trouble,
-            source: source.to_path_buf(),
-            machine: None,
-        }
-        .render());
+        return Verdict::judged(
+            Failure {
+                id: scenario.id.clone(),
+                doing,
+                trouble,
+                source: source.to_path_buf(),
+                machine: None,
+            }
+            .render(),
+        );
     }
-    let behaviors = contracts.behaviors(&scenario.world).map_err(unbuilt)?;
+    let behaviors = match contracts.behaviors(&scenario.world) {
+        Ok(behaviors) => behaviors,
+        Err(happened) => return Verdict::judged(unbuilt(happened)),
+    };
     let declared = behaviors.clone();
-    let machine = Machine::new(
+    let machine = match Machine::new(
         &scenario.id,
         contracts,
         behaviors,
         niwa,
         &scenario.knobs,
         world,
-    )
-    .map_err(unbuilt)?;
+        guest,
+    ) {
+        Ok(machine) => machine,
+        Err(happened) => return Verdict::red(unbuilt(happened)),
+    };
+    walk(scenario, source, machine, &declared, contracts)
+}
+
+/// Every step in order, then the ledger, then the laws.
+fn walk(
+    scenario: &Scenario,
+    source: &Path,
+    machine: Machine,
+    declared: &[Behaving],
+    contracts: &Contracts,
+) -> Verdict {
+    let unbuilt = |happened: String| {
+        Failure {
+            id: scenario.id.clone(),
+            doing: "building the machine".to_string(),
+            trouble: Trouble::plain(
+                happened,
+                "every scenario runs on a machine of its own that it may throw away".to_string(),
+            ),
+            source: source.to_path_buf(),
+            machine: None,
+        }
+        .render()
+    };
     // One mark per step, and one before the first. Every law is a
     // diff between two of them, and `marks[n]` is the machine as step
     // n left it.
-    let mut marks = vec![machine.mark().map_err(unbuilt)?];
+    let mut marks = match machine.mark() {
+        Ok(mark) => vec![mark],
+        Err(happened) => return Verdict::red(unbuilt(happened)),
+    };
     // What each step printed, for the laws that read a verb's own
     // screen. `screens[n]` belongs to step n + 1, and a step that
     // printed nothing holds nothing.
@@ -82,7 +170,7 @@ pub fn scenario(
         // A refusal comes first: a step that failed because a tool
         // answered nothing would otherwise report the exit code and
         // bury the reason for it.
-        let trouble = violated(&machine.control()).or(refused).or_else(|| {
+        let trouble = violated(&machine).or(refused).or_else(|| {
             taken.as_ref().err().map(|happened| {
                 Trouble::plain(
                     happened.clone(),
@@ -92,14 +180,16 @@ pub fn scenario(
         });
         if let Some(trouble) = trouble {
             record(&machine, source, &marks, taken.as_ref().ok(), &[], None);
-            return Err(Failure {
-                id: scenario.id.clone(),
-                doing: format!("step {} · {}", index + 1, spoken(step)),
-                trouble,
-                source: source.to_path_buf(),
-                machine: Some(machine.keep()),
-            }
-            .render());
+            return Verdict::red(
+                Failure {
+                    id: scenario.id.clone(),
+                    doing: format!("step {} · {}", index + 1, spoken(step)),
+                    trouble,
+                    source: source.to_path_buf(),
+                    machine: Some(machine.keep()),
+                }
+                .render(),
+            );
         }
         screens.push(printed);
         if let Ok(after) = taken {
@@ -108,29 +198,33 @@ pub fn scenario(
     }
     // A world that wounded nothing is a scenario proving whatever it
     // would have proved anyway, and saying so on a green line.
-    if let Some(trouble) = unfired(&machine.ledger().unwrap_or_default(), &declared) {
+    if let Some(trouble) = unfired(&machine.ledger().unwrap_or_default(), declared) {
         record(&machine, source, &marks, None, &[], None);
-        return Err(Failure {
-            id: scenario.id.clone(),
-            doing: "the world this scenario declared".to_string(),
-            trouble,
-            source: source.to_path_buf(),
-            machine: Some(machine.keep()),
-        }
-        .render());
+        return Verdict::judged(
+            Failure {
+                id: scenario.id.clone(),
+                doing: "the world this scenario declared".to_string(),
+                trouble,
+                source: source.to_path_buf(),
+                machine: Some(machine.keep()),
+            }
+            .render(),
+        );
     }
     // The tool has to answer before anything can say what was asked of
     // it, so this comes after the run rather than at the call.
     if let Some(trouble) = unheld(&machine, contracts, &scenario.id) {
         record(&machine, source, &marks, None, &[], None);
-        return Err(Failure {
-            id: scenario.id.clone(),
-            doing: "the calls this scenario's machine answered".to_string(),
-            trouble,
-            source: source.to_path_buf(),
-            machine: Some(machine.keep()),
-        }
-        .render());
+        return Verdict::judged(
+            Failure {
+                id: scenario.id.clone(),
+                doing: "the calls this scenario's machine answered".to_string(),
+                trouble,
+                source: source.to_path_buf(),
+                machine: Some(machine.keep()),
+            }
+            .render(),
+        );
     }
     lawful(scenario, source, machine, &marks, &screens)
 }
@@ -199,8 +293,8 @@ fn lawful(
     machine: Machine,
     marks: &[Mark],
     screens: &[Option<String>],
-) -> Result<Vec<Cited>, String> {
-    let broke = |trouble: Trouble, machine: PathBuf| {
+) -> Verdict {
+    let broke = |trouble: Trouble, machine: String| {
         Failure {
             id: scenario.id.clone(),
             doing: "the laws, after the last step".to_string(),
@@ -214,7 +308,7 @@ fn lawful(
         Ok(judged) => judged,
         Err(trouble) => {
             record(&machine, source, marks, None, &[], None);
-            return Err(broke(trouble, machine.keep()));
+            return Verdict::judged(broke(trouble, machine.keep()));
         }
     };
     let violated: Vec<String> = judged
@@ -226,12 +320,14 @@ fn lawful(
         })
         .collect();
     if violated.is_empty() {
-        return Ok(judged
-            .laws
-            .iter()
-            .filter(|(_, judgment)| matches!(judgment.verdict, crate::laws::Verdict::Judged))
-            .map(|(law, judgment)| (*law, judgment.rows))
-            .collect());
+        return Verdict::Green(
+            judged
+                .laws
+                .iter()
+                .filter(|(_, judgment)| matches!(judgment.verdict, crate::laws::Verdict::Judged))
+                .map(|(law, judgment)| (*law, judgment.rows))
+                .collect(),
+        );
     }
     let read = format!("read {}", machine.control().join("laws").display());
     record(
@@ -242,7 +338,7 @@ fn lawful(
         &judged.injected,
         Some(&judged.laws),
     );
-    Err(broke(
+    Verdict::judged(broke(
         Trouble {
             happened: violated.join("; "),
             expected: "every law holds on a machine every step passed on".to_string(),
@@ -284,14 +380,10 @@ fn record(
     // A report spells the source the way a person would retype it,
     // which is from the repository root. An absolute path joins to
     // itself, so a replayed file from anywhere else reads the same.
-    let _ = std::fs::copy(
-        Path::new(crate::REPO).join(source),
-        machine.control().join("scenario.luau"),
-    );
-    let laws = machine.control().join("laws");
-    if std::fs::create_dir_all(&laws).is_err() {
-        return;
+    if let Ok(held) = std::fs::read(Path::new(crate::REPO).join(source)) {
+        let _ = machine.send(&held, &machine.control().join("scenario.luau"));
     }
+    let laws = machine.control().join("laws");
     if let (Some(first), Some(ending)) = (marks.first(), also.or_else(|| marks.last())) {
         let mut rendered = snapshot::render(&snapshot::diff(first, ending));
         let mut previous = ending;
@@ -303,10 +395,13 @@ fn record(
             );
             previous = after;
         }
-        let _ = std::fs::write(laws.join("diff.txt"), rendered);
+        let _ = machine.send(rendered.as_bytes(), &laws.join("diff.txt"));
     }
     if let Some(judged) = judged {
-        let _ = std::fs::write(laws.join("verdict.txt"), crate::laws::verdicts(judged));
+        let _ = machine.send(
+            crate::laws::verdicts(judged).as_bytes(),
+            &laws.join("verdict.txt"),
+        );
     }
 }
 
@@ -411,8 +506,10 @@ fn unheld(machine: &Machine, contracts: &Contracts, id: &str) -> Option<Trouble>
 /// The shim writes these and exits 121. It is niwa's grandchild, so
 /// it cannot fail the scenario itself; reading the file after every
 /// step is what pins a refusal to the step that caused it.
-fn violated(control: &Path) -> Option<Trouble> {
-    let held = std::fs::read_to_string(control.join("violations.log")).ok()?;
+fn violated(machine: &Machine) -> Option<Trouble> {
+    let held = machine
+        .text(&machine.control().join("violations.log"))
+        .ok()?;
     let mut refused = held
         .lines()
         .filter_map(|line| serde_json::from_str::<Violation>(line).ok());
@@ -503,17 +600,13 @@ fn perform(
     }
 }
 
-/// A hand command lays down a few files or takes one away. Ten
-/// seconds is far past that and far inside a scenario's own budget.
-const HAND: Duration = Duration::from_secs(10);
-
 /// The scenario's own hand on the machine.
 ///
 /// It runs on pipes and reads nothing: a command that waited for input
 /// would hold the whole scenario until its deadline, and no step of a
 /// scenario is there to be answered.
 fn hand(machine: &Machine, command: &str, inventoried: &[&str]) -> Result<(), Trouble> {
-    let transcript = spawn::piped(machine.shell(command), None, HAND)?;
+    let transcript = spawn::piped(machine.shell(command), None, machine.deadlines().hand)?;
     if transcript.code != 0 {
         return Err(Trouble {
             happened: format!("it exited {}", transcript.code),
@@ -536,12 +629,6 @@ fn rescan(home: &Path, inventoried: &[&str]) -> Option<Trouble> {
     let source = std::fs::read_to_string(home.join(".config/niwa/init.luau")).ok()?;
     crate::exempt::refused(&source, inventoried)
 }
-
-/// How long the installer may take. It fetches an archive, checks it
-/// and lays one binary. Every one of those answers at once in the stub
-/// world, so a minute is far past the whole of it and short of a run
-/// that has wedged.
-const INSTALL: Duration = Duration::from_mins(1);
 
 /// The installer, from the payload, the way a person runs it.
 ///
@@ -577,9 +664,10 @@ fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
         args.push(config);
     }
     let spawned = machine.script(&script, &args, &knobs);
+    let install = machine.deadlines().install;
     let transcript = match &options.screen {
-        Screen::Terminal(turns) => spawn::converse(spawned, turns, INSTALL)?,
-        Screen::Piped => spawn::piped(spawned, None, INSTALL)?,
+        Screen::Terminal(turns) => spawn::converse(spawned, turns, install)?,
+        Screen::Piped => spawn::piped(spawned, None, install)?,
     };
     if transcript.code == 0 {
         return Ok(transcript.text);
@@ -621,8 +709,9 @@ fn run(
     // A killed run never ends on its own, so there is no exit code to
     // hold it to and no whole screen to hold against a snapshot. What
     // it leaves on the machine is the only thing it says.
+    let deadline = options.deadline.unwrap_or_else(|| machine.deadlines().run);
     if let Some(allowed) = options.kill {
-        let printed = spawn::wounded(spawned, options.deadline, &machine.control())?;
+        let printed = spawn::wounded(spawned, deadline, &machine.control())?;
         wounded_where_it_says(
             &machine.ledger().unwrap_or_default(),
             &machine.control(),
@@ -632,10 +721,17 @@ fn run(
         return Ok(printed);
     }
     let transcript = match &options.screen {
-        Screen::Terminal(turns) => spawn::converse(spawned, turns, options.deadline)?,
-        Screen::Piped => spawn::piped(spawned, options.stdin.as_deref(), options.deadline)?,
+        Screen::Terminal(turns) => spawn::converse(spawned, turns, deadline)?,
+        Screen::Piped => spawn::piped(spawned, options.stdin.as_deref(), deadline)?,
     };
-    if let Some(name) = &options.snapshot {
+    // A snapshot holds a whole screen, and a screen from a real
+    // machine carries that machine's own home and its own package
+    // prefix. Pinning one against a sandbox's spelling would be
+    // pinning a lie, so the real world reads the needles and leaves
+    // the whole screen to the world that can spell it.
+    if let Some(name) = &options.snapshot
+        && machine.spellable()
+    {
         compare(id, name, machine, &transcript.text)?;
     }
     showed(
@@ -1063,8 +1159,25 @@ mod tests {
 
     #[test]
     fn a_machine_with_no_refusals_has_no_trouble() {
-        let machine = tempfile::tempdir().unwrap();
-        assert!(violated(machine.path()).is_none());
+        let machine = built();
+        assert!(violated(&machine).is_none());
+    }
+
+    /// One stub machine, built the way a scenario's own is.
+    fn built() -> Machine {
+        let repo = Path::new(crate::REPO);
+        let shim = crate::REPO.into();
+        let contracts = Contracts::load(&repo.join("drills/contracts"), shim).unwrap();
+        Machine::new(
+            "a-refusal",
+            &contracts,
+            Vec::new(),
+            &repo.join("target/debug/niwa"),
+            &[],
+            World::Stub,
+            None,
+        )
+        .unwrap()
     }
 
     /// The load-time guard reads the sources the scenario file spells
@@ -1167,14 +1280,14 @@ mod tests {
 
     #[test]
     fn a_refusal_names_the_invocation_and_the_way_out() {
-        let machine = tempfile::tempdir().unwrap();
+        let machine = built();
         std::fs::write(
-            machine.path().join("violations.log"),
+            machine.control().join("violations.log"),
             "{\"tool\":\"brew\",\"argv\":[\"install\",\"hello\"],\
              \"happened\":\"drills/contracts/brew.luau holds no entry for it\"}\n",
         )
         .unwrap();
-        let trouble = violated(machine.path()).unwrap();
+        let trouble = violated(&machine).unwrap();
         assert!(
             trouble.happened.contains("`brew install hello`"),
             "{}",

@@ -137,29 +137,37 @@ impl Contracts {
         Ok(behaviors)
     }
 
+    /// Every tool a machine stands a shim in for.
+    ///
+    /// A contract file that names knobs rather than invocations
+    /// answers nothing, so nothing on the machine links to it. Both
+    /// worlds read this one list, which is what makes a machine at
+    /// the far end offer the tools a machine here offers.
+    pub fn linked(&self) -> impl Iterator<Item = &str> {
+        self.tools
+            .iter()
+            .filter(|tool| !tool.entries.is_empty())
+            .map(|tool| tool.name.as_str())
+    }
+
+    /// The compiled contracts, as the shim reads them off the machine.
+    pub fn inventory(&self, behaviors: Vec<Behaving>) -> Result<String, String> {
+        serde_json::to_string(&Inventory {
+            tools: self.tools.clone(),
+            behaviors,
+        })
+        .map_err(|error| format!("the inventory did not render: {error}"))
+    }
+
     /// The control directory and one symlink per inventoried tool.
     /// The name the symlink carries is what tells the shim which tool
     /// it was called as, so the link name and the contract's `tool`
     /// are the same word.
-    pub fn plant(&self, root: &Path, behaviors: Vec<Behaving>) -> Result<(), String> {
-        let control = root.join("drill");
-        std::fs::create_dir_all(&control)
+    pub fn plant(&self, root: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(root.join("drill"))
             .map_err(|error| format!("the control directory was not built: {error}"))?;
-        let inventory = Inventory {
-            tools: self.tools.clone(),
-            behaviors,
-        };
-        let rendered = serde_json::to_string(&inventory)
-            .map_err(|error| format!("the inventory did not render: {error}"))?;
-        std::fs::write(control.join("inventory.json"), rendered)
-            .map_err(|error| format!("the inventory was not written: {error}"))?;
-        for tool in &self.tools {
-            // A file that names knobs rather than invocations answers
-            // nothing, so nothing on the machine links to it.
-            if tool.entries.is_empty() {
-                continue;
-            }
-            let link = root.join("bin").join(&tool.name);
+        for tool in self.linked() {
+            let link = root.join("bin").join(tool);
             std::os::unix::fs::symlink(&self.shim, &link)
                 .map_err(|error| format!("{} was not linked: {error}", link.display()))?;
         }

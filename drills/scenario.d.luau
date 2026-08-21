@@ -129,6 +129,7 @@ export type Header = {
 	name: string,
 	cites: { string },
 	base: string,
+	only: ("stub" | "real")?,
 	knobs: Knobs?,
 	world: World?,
 	retires: { string }?,
@@ -137,11 +138,15 @@ export type Header = {
 }
 
 -- The header. `name` is the file's stem, `cites` names claims matrix
--- rows, `base` is the machine the scenario starts from, `knobs` are
--- the clocks this machine shortens, `world` is how that machine
--- misbehaves. `retires` names the shell-drill checks this scenario
--- takes over, one check each and never a range; `residue` names the
--- ones it cannot.
+-- rows, `base` is the machine the scenario starts from, `only` is the
+-- one world it runs in, `knobs` are the clocks this machine shortens,
+-- `world` is how that machine misbehaves. `retires` names the
+-- shell-drill checks this scenario takes over, one check each and
+-- never a range; `residue` names the ones it cannot.
+--
+-- A scenario that names no `only` is the stub world's. What a
+-- scenario proves on a real machine has to be said out loud, because
+-- a real machine costs a boot.
 declare function scenario(header: Header): Header
 
 -- The machine the scenarios run against. Naming it is what pins the

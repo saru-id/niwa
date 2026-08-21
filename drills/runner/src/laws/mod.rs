@@ -282,7 +282,7 @@ pub fn judge(
     // A scenario that uninstalled niwa left no binary to ask. The
     // laws that read an injected verb say so, rather than reporting a
     // machine that could not answer.
-    let injected = if machine.niwa().exists() {
+    let injected = if machine.has_niwa() {
         Some((
             inject(machine, &["plan", "--json"])?,
             inject(machine, &["doctor"])?,
@@ -837,9 +837,15 @@ mod tests {
 
     /// The mark of a tree, as the machine's own probe answers it.
     fn take(root: &Path) -> Mark {
-        match crate::probe::answer(&crate::probe::Request::Mark {
-            root: root.display().to_string(),
-        }) {
+        let roots = [("home", "~"), ("bin", "[bin]")]
+            .into_iter()
+            .map(|(directory, shown)| crate::probe::Root {
+                place: root.join(directory).display().to_string(),
+                shown: shown.to_string(),
+                depth: None,
+            })
+            .collect();
+        match crate::probe::answer(&crate::probe::Request::Mark { roots }) {
             crate::probe::Response::Mark(mark) => mark.unwrap(),
             _ => panic!("the probe answered a different question"),
         }
@@ -884,7 +890,7 @@ mod tests {
     fn options(exit: i32) -> crate::scenario::RunOptions {
         crate::scenario::RunOptions {
             exit,
-            deadline: Duration::from_secs(1),
+            deadline: Some(Duration::from_secs(1)),
             snapshot: None,
             kill: None,
             screen: crate::scenario::Screen::Terminal(Vec::new()),

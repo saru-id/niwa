@@ -21,7 +21,7 @@ use tempfile::TempDir;
 
 use crate::contract::Contracts;
 use crate::inventory::{Behaving, KILL, TAKEN, WOUND_READY, WOUND_RELEASED};
-use crate::probe::{Mark, Request, Response, Stat};
+use crate::probe::{Mark, Request, Response, Root, Stat};
 
 /// The machine the scenarios are run against.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -31,12 +31,28 @@ pub enum World {
 }
 
 /// Where this machine keeps what a scenario reaches.
+///
+/// A stub machine is a temporary directory and every place is under
+/// it. A real machine has the places macOS gives it, and the runner's
+/// own corner sits outside the home so that nothing a law reads is
+/// the runner's bookkeeping.
 struct Places {
-    /// Everything the environment points at sits under this: the
-    /// temporary directory, the managed preferences, the package
-    /// prefix. A snapshot may hold none of them.
-    root: TempDir,
+    /// The stub world's own directory, held so it lives as long as
+    /// the machine does. A real machine's work root is nobody's to
+    /// drop.
+    own: Option<TempDir>,
+    /// The runner's own corner: the control directory, the payload,
+    /// the shims and the temporary directory sit under this.
+    root: PathBuf,
     home: PathBuf,
+    /// Where a release binary lands. On a real machine that is the
+    /// place the installer writes to, and it is inside the home.
+    bin: PathBuf,
+    brew: PathBuf,
+    managed: PathBuf,
+    /// The bin this machine's PATH starts with, holding one symlink
+    /// to the shim per tool the contracts cover.
+    tools: PathBuf,
     /// The binary this machine's verbs run, standing on the machine
     /// wherever it could be put there.
     niwa: PathBuf,
@@ -48,10 +64,6 @@ struct Places {
 /// ssh and nothing else.
 pub enum Transport {
     Local,
-    #[allow(
-        dead_code,
-        reason = "the boot that hands one of these a host waits on the Local Network grant"
-    )]
     Ssh {
         /// `user@address`, as ssh takes it.
         host: String,
@@ -73,14 +85,51 @@ pub enum Transport {
 pub enum Disposal {
     /// A clone this run made and will delete, named so a report and a
     /// person's own `tart` can find it.
-    #[allow(
-        dead_code,
-        reason = "the tart adapter attests one of these at the VM stage"
-    )]
-    Cloned { vm: String },
+    Cloned {
+        /// What a person retypes to reach the machine again, once a
+        /// failure has kept it. It names the clone, which is how a
+        /// person's own `tart` finds it.
+        reached: String,
+    },
     /// Nothing attests it.
     None,
 }
+
+/// How long a step of each kind may take on this machine.
+///
+/// The two worlds are different machines and the numbers are the
+/// machine's, not the runner's. A stub step answers at once because
+/// every tool it reaches is a shim; a real step runs the tool, over a
+/// connection, on a computer that is virtual. A scenario that named
+/// its own deadline keeps it in both worlds.
+pub struct Deadlines {
+    pub run: Duration,
+    pub hand: Duration,
+    pub install: Duration,
+}
+
+/// The stub world's numbers. A step that has not answered in thirty
+/// seconds is hung, and one scenario is budgeted in seconds.
+const STUB: Deadlines = Deadlines {
+    run: Duration::from_secs(30),
+    hand: Duration::from_secs(10),
+    install: Duration::from_mins(1),
+};
+
+/// The real world's numbers.
+///
+/// A verb on a guest walks a real home over a real filesystem, and
+/// the answer crosses an ssh connection: five minutes is far past the
+/// slowest verb the catalog has and short of a run that has wedged. A
+/// hand command lays a few files, which a real filesystem does in
+/// seconds rather than in milliseconds. The installer fetches an
+/// archive, checks it and lays a binary, and the fetch is a network
+/// nothing here controls.
+const REAL: Deadlines = Deadlines {
+    run: Duration::from_mins(5),
+    hand: Duration::from_mins(2),
+    install: Duration::from_mins(5),
+};
 
 /// How long one exchange with the far end may take.
 ///
@@ -89,22 +138,47 @@ pub enum Disposal {
 /// either and short of a connection that has wedged.
 const REACH: Duration = Duration::from_mins(1);
 
+/// A machine at the far end, as the tart adapter hands it over.
+///
+/// Everything here is read off a guest that is already up: the clone
+/// it is, the address it answered on, the key it took, and the share
+/// the payload arrived through.
+pub struct Guest {
+    pub vm: String,
+    /// `user@address`, as ssh takes it.
+    pub host: String,
+    /// The private key the runner authenticates with.
+    pub key: PathBuf,
+    /// The home the guest's own account has.
+    pub home: PathBuf,
+    /// The payload share, as the guest sees it. It is read-only, so
+    /// what a scenario runs is copied off it and never run from it.
+    pub payload: PathBuf,
+    /// The paths this guest's operating system moves while nothing
+    /// else is running, harvested and frozen against the image pin.
+    pub churn: Vec<String>,
+}
+
 pub struct Machine {
     places: Places,
     transport: Transport,
-    #[expect(
-        dead_code,
-        reason = "the teardown that deletes a clone reads it at the VM stage"
-    )]
     disposal: Disposal,
     /// The environment every command on this machine runs under, over
     /// and above the places it points at.
     knobs: Vec<(String, String)>,
+    /// The paths this machine's operating system moves on its own. A
+    /// stub machine has an operating system above it and none of its
+    /// own, so its list is empty.
+    churn: Vec<String>,
 }
 
 impl Machine {
     /// A home, a bin holding the tools the contracts cover, and the
     /// directories niwa's environment variables point at.
+    ///
+    /// A guest is a machine somebody else booted and will delete.
+    /// Without one this is a temporary directory on this computer,
+    /// which the real world refuses before it builds anything.
     pub fn new(
         id: &str,
         contracts: &Contracts,
@@ -112,42 +186,116 @@ impl Machine {
         niwa: &Path,
         knobs: &[(String, String)],
         world: World,
+        guest: Option<Guest>,
     ) -> Result<Self, String> {
-        // The stub tier hands out a temporary directory on this
-        // computer, and nothing attests that a real machine may be
-        // deleted. The refusal comes before anything is built.
-        let (transport, disposal) = (Transport::Local, Disposal::None);
+        let churn = guest.as_ref().map(|guest| guest.churn.clone());
+        let share = guest.as_ref().map(|guest| guest.payload.clone());
+        let disposal = guest
+            .as_ref()
+            .map_or(Disposal::None, |guest| Disposal::Cloned {
+                reached: format!(
+                    "tart run {}, then ssh -i {} {}",
+                    guest.vm,
+                    guest.key.display(),
+                    guest.host
+                ),
+            });
+        // Nothing attests a directory on this computer can be thrown
+        // away. The refusal comes before anything is built.
         if let Some(refusal) = undisposable(world, &disposal) {
             return Err(refusal);
         }
-        let root = tempfile::Builder::new()
-            .prefix(&format!("drill-{id}-"))
-            .tempdir()
-            .map_err(|error| format!("the machine was not built: {error}"))?;
-        let home = root.path().join("home");
-        for directory in [
-            home.clone(),
-            root.path().join("bin"),
-            root.path().join("tmp"),
-            root.path().join("managed"),
-        ] {
-            std::fs::create_dir_all(&directory)
-                .map_err(|error| format!("the machine was not built: {error}"))?;
-        }
-        contracts.plant(root.path(), behaviors)?;
-        let niwa = stand_in(&root.path().join("bin"), niwa)?;
-        Ok(Self {
-            places: Places { root, home, niwa },
+        let unbuilt = |error: std::io::Error| format!("the machine was not built: {error}");
+        let (places, transport) = match guest {
+            None => {
+                let own = tempfile::Builder::new()
+                    .prefix(&format!("drill-{id}-"))
+                    .tempdir()
+                    .map_err(unbuilt)?;
+                let root = own.path().to_path_buf();
+                let places = Places {
+                    home: root.join("home"),
+                    bin: root.join("bin"),
+                    brew: root.join("brew"),
+                    managed: root.join("managed"),
+                    tools: root.join("bin"),
+                    niwa: root.join("bin/niwa"),
+                    own: Some(own),
+                    root,
+                };
+                (places, Transport::Local)
+            }
+            Some(guest) => {
+                // The runner's corner is outside the home on purpose:
+                // a law walks the home, and the ledger and the payload
+                // are the observer's rather than the machine's.
+                let root = PathBuf::from(WORK).join(&guest.vm);
+                let places = Places {
+                    own: None,
+                    home: guest.home.clone(),
+                    bin: guest.home.join(".local/bin"),
+                    brew: PathBuf::from(BREW),
+                    managed: PathBuf::from(MANAGED),
+                    tools: root.join("bin"),
+                    // A real machine runs the binary where a real
+                    // install puts it, so `niwa uninstall` removes
+                    // the file a person's own would.
+                    niwa: guest.home.join(".local/bin/niwa"),
+                    root,
+                };
+                let transport = Transport::Ssh {
+                    host: guest.host,
+                    key: guest.key,
+                    shim: places.root.join("niwa-drill-shim"),
+                };
+                (places, transport)
+            }
+        };
+        let machine = Self {
+            places,
             transport,
             disposal,
             // The scenario's own come last, so one that names a knob
             // every machine sets says what its machine sets it to.
+            // The clocks the contracts compress are the stub world's:
+            // a real machine is measured as it runs, and a verb told
+            // to hurry is a verb nobody watched. A scenario's own
+            // knobs stand in both worlds, because a scenario that
+            // names one asked for it out loud.
             knobs: contracts
                 .knobs()
                 .filter_map(|knob| Some((knob.name.clone(), knob.value.clone()?)))
+                .take(if world == World::Real { 0 } else { usize::MAX })
                 .chain(knobs.iter().cloned())
                 .collect(),
-        })
+            churn: churn.unwrap_or_default(),
+        };
+        match (&machine.transport, share) {
+            (Transport::Local, _) => {
+                for directory in [
+                    machine.home().to_path_buf(),
+                    machine.places.tools.clone(),
+                    machine.places.root.join("tmp"),
+                    machine.places.managed.clone(),
+                ] {
+                    std::fs::create_dir_all(&directory).map_err(unbuilt)?;
+                }
+                contracts.plant(&machine.places.root)?;
+                stand_in(&machine.places.tools, niwa)?;
+            }
+            (Transport::Ssh { shim, .. }, Some(share)) => {
+                let script = planting(&machine.places, shim, &share, contracts.linked());
+                machine.transport.arrange(&script)?;
+            }
+            (Transport::Ssh { .. }, None) => {
+                return Err("the machine is at the far end and named no payload".to_string());
+            }
+        }
+        machine.send(
+            contracts.inventory(behaviors)?.as_bytes(),
+            &machine.control().join("inventory.json"),
+        )?;
+        Ok(machine)
     }
 
     /// The step the machine is on, and the call the step is killed
@@ -159,6 +307,12 @@ impl Machine {
     /// a step never counts from where the step before it stopped.
     pub fn at_step(&self, number: usize, kill: Option<u32>) -> Result<(), String> {
         let control = self.control();
+        // A wound is refused when the scenario is read, so a machine
+        // at the far end has none to clear and none to arm. Writing
+        // the step is the whole of what it needs.
+        if let Transport::Ssh { .. } = self.transport {
+            return self.send(number.to_string().as_bytes(), &control.join("step"));
+        }
         let unwound = |error: std::io::Error| format!("the wound was not cleared: {error}");
         for path in [WOUND_READY, WOUND_RELEASED, KILL] {
             match std::fs::remove_file(control.join(path)) {
@@ -184,9 +338,75 @@ impl Machine {
         &self.places.home
     }
 
-    /// Everything the environment points at sits under this.
+    /// The runner's own corner of the machine. Everything the
+    /// environment points at that is not one of the machine's own
+    /// places sits under this.
     pub fn root(&self) -> &Path {
-        self.places.root.path()
+        &self.places.root
+    }
+
+    /// The places a mark walks, and how deep each one goes.
+    ///
+    /// A stub machine is four directories under one root, and every
+    /// one of them is small enough to walk whole. A real machine's
+    /// places are the operating system's, and two of them are only
+    /// readable at a depth: `/opt/homebrew` is a hundred thousand
+    /// files, and what a law is about is which formulae and casks
+    /// stand in it.
+    pub fn roots(&self) -> Vec<Root> {
+        let root = |place: &Path, shown: &str, depth: Option<usize>| Root {
+            place: spelled(place),
+            shown: shown.to_string(),
+            depth,
+        };
+        let mut roots = vec![
+            root(self.home(), "~", None),
+            root(&self.places.bin, "[bin]", None),
+        ];
+        if self.places.own.is_some() {
+            roots.push(root(&self.places.brew, "[brew]", None));
+            roots.push(root(&self.places.managed, "[managed]", None));
+            return roots;
+        }
+        roots.push(root(&self.places.brew, "[brew]", Some(BREW_DEPTH)));
+        roots.push(root(&self.places.managed, "[managed]", Some(MANAGED_DEPTH)));
+        // Two files a declaration edits, in directories the rest of
+        // which is the system's own. A root that walked either
+        // directory would read the system changing and call it niwa.
+        for named in NAMED {
+            roots.push(root(Path::new(named), named, None));
+        }
+        roots
+    }
+
+    /// Can a snapshot hold this machine's screens?
+    ///
+    /// A stub machine's places are a temporary directory, and the
+    /// runner takes them back out of a transcript before it compares
+    /// one. A real machine's places are `/Users/admin` and
+    /// `/opt/homebrew`, which are the real world's own spelling and
+    /// not a sandbox's, so a screen from one is read by its needles
+    /// rather than held whole.
+    pub const fn spellable(&self) -> bool {
+        self.places.own.is_some()
+    }
+
+    /// How long a step of each kind may take here.
+    pub const fn deadlines(&self) -> &'static Deadlines {
+        if self.places.own.is_some() {
+            &STUB
+        } else {
+            &REAL
+        }
+    }
+
+    /// Is the binary this machine's verbs run still standing?
+    ///
+    /// A scenario that uninstalled niwa left none, and the question
+    /// is about the machine rather than about this computer, so the
+    /// machine is what answers it.
+    pub fn has_niwa(&self) -> bool {
+        self.stat(self.niwa()).is_ok()
     }
 
     /// Where the shims read the contracts and write what they did.
@@ -203,10 +423,24 @@ impl Machine {
         self.root().join("payload")
     }
 
-    /// Leave the machine standing. A failure is worth reading in the
-    /// state that produced it, so nothing is swept away first.
-    pub fn keep(self) -> PathBuf {
-        self.places.root.keep()
+    /// Leave the machine standing, and say where a person finds it. A
+    /// failure is worth reading in the state that produced it, so
+    /// nothing is swept away first.
+    ///
+    /// A clone is not deleted here. The run's own teardown decides
+    /// which failure keeps its guest, because only the run knows
+    /// which failure was the first.
+    pub fn keep(self) -> String {
+        match self.disposal {
+            Disposal::Cloned { reached } => reached,
+            Disposal::None => {
+                let root = self.places.root.clone();
+                if let Some(own) = self.places.own {
+                    return own.keep().display().to_string();
+                }
+                root.display().to_string()
+            }
+        }
     }
 
     /// The binary this machine's verbs run.
@@ -256,12 +490,24 @@ impl Machine {
 
     /// Everything the machine holds, as a law reads it.
     pub fn mark(&self) -> Result<Mark, String> {
-        match self.ask(&Request::Mark {
-            root: spelled(self.root()),
+        let answered = match self.ask(&Request::Mark {
+            roots: self.roots(),
         }) {
             Response::Mark(answered) => answered,
-            otherwise => Err(unanswered(&otherwise)),
-        }
+            otherwise => return Err(unanswered(&otherwise)),
+        };
+        // The paths the operating system moves on its own are taken
+        // out here rather than in front of each law, so every law
+        // reads one machine and there is one place the two lists
+        // meet. What is left is the machine as niwa left it, and a
+        // path that moved and is on neither list is a law's to fail
+        // on: a machine that moves under a law is a fact about the
+        // image, never a flake.
+        answered.map(|held| {
+            held.into_iter()
+                .filter(|(path, _)| !crate::churn::covers(&self.churn, path))
+                .collect()
+        })
     }
 
     /// What stands at one path on the machine.
@@ -314,7 +560,7 @@ impl Machine {
     /// The environment every command on this machine runs under.
     fn wiring(&self, hand: bool) -> Vec<(String, OsString)> {
         let root = self.root();
-        let mut path = OsString::from(root.join("bin"));
+        let mut path = OsString::from(&self.places.tools);
         path.push(":/usr/bin:/bin");
         let mut wiring: Vec<(String, OsString)> = vec![
             ("HOME".to_string(), self.home().into()),
@@ -324,9 +570,12 @@ impl Machine {
             ("TMPDIR".to_string(), root.join("tmp").into()),
             (
                 "NIWA_MANAGED_PREFS".to_string(),
-                root.join("managed").into(),
+                self.places.managed.clone().into(),
             ),
-            ("HOMEBREW_PREFIX".to_string(), root.join("brew").into()),
+            (
+                "HOMEBREW_PREFIX".to_string(),
+                self.places.brew.clone().into(),
+            ),
             // niwa never reads this; the shims do. A shell resolves a
             // bare name and passes that bare name on, so a tool a
             // user command reaches has no directory to find the
@@ -354,6 +603,13 @@ impl Machine {
     /// child drops a `default_*.profraw` in the working directory, so
     /// a stray one is aimed at the machine instead.
     fn profile(&self) -> OsString {
+        // A guest is not this computer, and a path from a coverage
+        // run here names nothing there. Coverage from a virtual
+        // machine is a non-goal, so a real machine writes its
+        // profiles into its own corner and nobody reads them.
+        if self.places.own.is_none() {
+            return self.root().join("%p-%m.profraw").into();
+        }
         std::env::var_os("LLVM_PROFILE_FILE")
             .unwrap_or_else(|| OsString::from(self.root().join("%p-%m.profraw")))
     }
@@ -408,7 +664,7 @@ impl Transport {
             }
             Self::Ssh { host, key, .. } => {
                 let mut spawned = dial(host, key);
-                spawned.arg("--").arg("/bin/sh").arg("-c").arg(laying(to));
+                spawned.arg("--").arg(remotely(&laying(to)));
                 // The bytes go through as text: everything a scenario
                 // sends is a config, a script or a compiled inventory,
                 // and all three are UTF-8.
@@ -427,6 +683,40 @@ impl Transport {
                 ))
             }
         }
+    }
+
+    /// One shell command that arranges the machine, run where the
+    /// machine is.
+    ///
+    /// It is the runner's own work and never a scenario's step:
+    /// nothing it does is recorded, and nothing it runs is niwa. It
+    /// is how a machine at the far end gets the directories, the
+    /// binary and the shims that a machine on this computer gets
+    /// from `contracts.plant`.
+    fn arrange(&self, script: &str) -> Result<(), String> {
+        let mut spawned = match self {
+            Self::Local => {
+                let mut spawned = Command::new("/bin/sh");
+                spawned.arg("-c").arg(script);
+                spawned
+            }
+            Self::Ssh { host, key, .. } => {
+                let mut spawned = dial(host, key);
+                spawned.arg("--").arg(remotely(script));
+                spawned
+            }
+        };
+        spawned.env_clear();
+        let transcript =
+            crate::spawn::piped(spawned, None, REACH).map_err(|trouble| trouble.happened)?;
+        if transcript.code == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "the machine was not arranged: it exited {} · {}",
+            transcript.code,
+            transcript.text.trim()
+        ))
     }
 
     /// One question about the machine, answered where the machine is.
@@ -475,17 +765,112 @@ impl Transport {
 /// instead of a prompt nobody is there to answer.
 fn dial(host: &str, key: &Path) -> Command {
     let mut spawned = Command::new("ssh");
+    spawned.args(DIALED).arg(key).arg(host);
     spawned
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg("-o")
-        .arg("StrictHostKeyChecking=no")
-        .arg("-o")
-        .arg("UserKnownHostsFile=/dev/null")
-        .arg("-i")
-        .arg(key)
-        .arg(host);
-    spawned
+}
+
+/// Every ssh a drill makes, before the work: no prompt, no
+/// `known_hosts`, no agent, and then the one key that authenticates
+/// the runner.
+///
+/// `IdentitiesOnly` and `IdentityAgent` are what keep the person's own
+/// keys out of it. Without them ssh offers every identity the agent
+/// holds before it reaches the one named here, and a guest that
+/// refuses six of them closes the connection before the seventh.
+pub const DIALED: [&str; 15] = [
+    "-o",
+    "BatchMode=yes",
+    // A first connection to an address is a new host key every time,
+    // because every clone carries the image's. ssh says so on its
+    // error stream, and that line would land in the middle of what a
+    // guest answered.
+    "-o",
+    "LogLevel=ERROR",
+    "-o",
+    "StrictHostKeyChecking=no",
+    "-o",
+    "UserKnownHostsFile=/dev/null",
+    "-o",
+    "IdentitiesOnly=yes",
+    "-o",
+    "IdentityAgent=none",
+    "-o",
+    "PreferredAuthentications=publickey",
+    "-i",
+];
+
+/// Where the runner keeps its own corner of a real machine.
+///
+/// It is outside the home because a law walks the home: the ledger,
+/// the payload and the shims are the observer's, and a machine that
+/// held them among its own files would report the runner as a change
+/// to itself.
+pub const WORK: &str = "/private/tmp/niwa-drill";
+
+/// The package prefix a real Mac has.
+const BREW: &str = "/opt/homebrew";
+
+/// The managed preferences a real Mac has.
+const MANAGED: &str = "/Library/Preferences";
+
+/// How far into the package prefix a mark reads: the formulae and the
+/// casks that stand there, and not the tens of thousands of files
+/// inside each one.
+const BREW_DEPTH: usize = 2;
+
+/// How far into the managed preferences a mark reads. A domain is one
+/// file, and `ByHost` holds another level of them.
+const MANAGED_DEPTH: usize = 2;
+
+/// The files a declaration edits whose directories are the system's.
+/// A root that walked `/etc` would read the system changing and call
+/// it niwa.
+const NAMED: [&str; 2] = ["/etc/hosts", "/etc/shells"];
+
+/// The shell that builds a real machine: the directories, the binary
+/// where a real install puts it, and one symlink to the shim per tool
+/// the contracts cover.
+///
+/// The payload share is read-only, so everything a scenario runs is
+/// copied off it onto the guest's own disk. A run off the share would
+/// be measuring a filesystem the real world does not have.
+fn planting<'a>(
+    places: &Places,
+    shim: &Path,
+    share: &Path,
+    tools: impl Iterator<Item = &'a str>,
+) -> String {
+    use std::fmt::Write as _;
+    let root = quoted(&places.root.display().to_string());
+    let bin = quoted(&places.tools.display().to_string());
+    let shim = quoted(&shim.display().to_string());
+    let niwa = quoted(&places.niwa.display().to_string());
+    let mut script = format!(
+        "set -e\n\
+         rm -rf {root}\n\
+         mkdir -p {bin} {root}/tmp {root}/drill {root}/payload {}\n\
+         cp {}/niwa {niwa}\n\
+         cp {}/niwa-drill-shim {shim}\n\
+         chmod 755 {niwa} {shim}\n",
+        quoted(&places.bin.display().to_string()),
+        quoted(&share.display().to_string()),
+        quoted(&share.display().to_string()),
+    );
+    for tool in tools {
+        let _ = writeln!(script, "ln -sf {shim} {bin}/{tool}");
+    }
+    script
+}
+
+/// One shell script, as ssh has to be handed it.
+///
+/// ssh joins everything after the host with spaces and gives the
+/// result to the guest's login shell as one line. A script passed as
+/// separate arguments arrives as separate words, and `sh -c` reads
+/// only the first of them, so the whole script is one quoted word
+/// before it ever leaves this computer.
+pub fn remotely(script: &str) -> String {
+    format!("/bin/sh -c {}", quoted(script))
 }
 
 /// The command that lays one file at the far end, with the
@@ -504,7 +889,7 @@ fn laying(to: &Path) -> String {
 /// Single quotes take every character literally, and the one
 /// character they cannot carry is the quote itself: it closes the
 /// string, is escaped outside it, and the next one opens the rest.
-fn quoted(word: &str) -> String {
+pub fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
@@ -544,14 +929,14 @@ fn unanswered(response: &Response) -> String {
 /// binary on another filesystem cannot be linked to, and that machine
 /// gets a copy: no scenario ever runs the binary where the developer
 /// built it.
-fn stand_in(bin: &Path, niwa: &Path) -> Result<PathBuf, String> {
+fn stand_in(bin: &Path, niwa: &Path) -> Result<(), String> {
     let stood = bin.join("niwa");
     if std::fs::hard_link(niwa, &stood).is_ok() {
-        return Ok(stood);
+        return Ok(());
     }
     std::fs::copy(niwa, &stood)
         .map_err(|error| format!("the binary was not put on the machine: {error}"))?;
-    Ok(stood)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -574,18 +959,6 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect()
     }
-
-    /// Every ssh a drill makes, before the work: no prompt, no
-    /// `known_hosts`, and the one key that authenticates the runner.
-    const DIALED: [&str; 7] = [
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=no",
-        "-o",
-        "UserKnownHostsFile=/dev/null",
-        "-i",
-    ];
 
     /// The far end, as the drills will reach it: a key, no prompt, a
     /// pty, and the machine's own environment in place of the guest's.
@@ -630,6 +1003,142 @@ mod tests {
         assert_eq!(quoted("/Users/admin/a b"), "'/Users/admin/a b'");
         assert_eq!(quoted("$(rm -rf /)"), "'$(rm -rf /)'");
         assert_eq!(quoted("it's"), "'it'\\''s'");
+    }
+
+    /// ssh joins everything after the host into one line for the
+    /// guest's login shell, so a script has to arrive as one word or
+    /// `sh -c` reads only the first of it.
+    #[test]
+    fn a_script_reaches_the_far_end_as_one_word() {
+        let held = remotely("mkdir -p /a && cat >/a/b");
+        assert_eq!(held, "/bin/sh -c 'mkdir -p /a && cat >/a/b'");
+        assert_eq!(remotely("echo it's"), "/bin/sh -c 'echo it'\\''s'");
+    }
+
+    /// The two hosts build one machine.
+    ///
+    /// A machine on this computer is built with the filesystem, and a
+    /// machine at the far end is built by a shell script. Two ways of
+    /// building one thing is two things that can drift, so the script
+    /// is run here and what it leaves is held against the one list
+    /// both of them read.
+    #[test]
+    fn both_hosts_build_the_same_machine() {
+        let repo = Path::new(crate::REPO);
+        let share = tempfile::tempdir().unwrap();
+        for name in ["niwa", "niwa-drill-shim"] {
+            std::fs::write(share.path().join(name), "a binary").unwrap();
+        }
+        let contracts = Contracts::load(
+            &repo.join("drills/contracts"),
+            share.path().join("niwa-drill-shim"),
+        )
+        .unwrap();
+
+        let here = tempfile::tempdir().unwrap();
+        let places = far_places(here.path(), &here.path().join("home"));
+        let shim = places.root.join("niwa-drill-shim");
+        Transport::Local
+            .arrange(&planting(&places, &shim, share.path(), contracts.linked()))
+            .unwrap();
+
+        let mut linked: Vec<String> = std::fs::read_dir(&places.tools)
+            .unwrap()
+            .map(|found| found.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        linked.sort();
+        let mut wanted: Vec<String> = contracts.linked().map(ToString::to_string).collect();
+        wanted.sort();
+        assert_eq!(linked, wanted);
+        for tool in &wanted {
+            assert_eq!(
+                std::fs::read_link(places.tools.join(tool)).unwrap(),
+                shim,
+                "{tool} does not point at the shim"
+            );
+        }
+        for made in [places.root.join("tmp"), places.root.join("drill")] {
+            assert!(made.is_dir(), "{} was not made", made.display());
+        }
+        assert!(places.niwa.is_file());
+        assert!(shim.is_file());
+    }
+
+    /// A machine at the far end, as `Machine::new` lays one out.
+    fn far_places(root: &Path, home: &Path) -> Places {
+        Places {
+            own: None,
+            root: root.to_path_buf(),
+            home: home.to_path_buf(),
+            bin: home.join(".local/bin"),
+            brew: PathBuf::from(BREW),
+            managed: PathBuf::from(MANAGED),
+            tools: root.join("bin"),
+            niwa: home.join(".local/bin/niwa"),
+        }
+    }
+
+    /// The places a real machine's mark walks, and how deep each one
+    /// goes. The package prefix and the managed preferences are read
+    /// at a depth because the whole of either is a hundred thousand
+    /// files; the two named files are read on their own because the
+    /// directory around each is the system's.
+    #[test]
+    fn a_real_machine_walks_the_places_macos_gives_it() {
+        let machine = Machine {
+            places: far_places(
+                Path::new("/private/tmp/niwa-drill/drill-x-1"),
+                Path::new("/Users/admin"),
+            ),
+            transport: Transport::Local,
+            disposal: Disposal::None,
+            knobs: Vec::new(),
+            churn: Vec::new(),
+        };
+        let walked: Vec<(String, String, Option<usize>)> = machine
+            .roots()
+            .into_iter()
+            .map(|root| (root.shown, root.place, root.depth))
+            .collect();
+        assert_eq!(
+            walked,
+            [
+                ("~".to_string(), "/Users/admin".to_string(), None),
+                (
+                    "[bin]".to_string(),
+                    "/Users/admin/.local/bin".to_string(),
+                    None
+                ),
+                ("[brew]".to_string(), "/opt/homebrew".to_string(), Some(2)),
+                (
+                    "[managed]".to_string(),
+                    "/Library/Preferences".to_string(),
+                    Some(2)
+                ),
+                ("/etc/hosts".to_string(), "/etc/hosts".to_string(), None),
+                ("/etc/shells".to_string(), "/etc/shells".to_string(), None),
+            ]
+        );
+    }
+
+    /// A real machine is measured as it runs. A verb told to hurry is
+    /// a verb nobody watched.
+    #[test]
+    fn the_two_worlds_carry_their_own_deadlines() {
+        assert!(REAL.run > STUB.run);
+        assert!(REAL.hand > STUB.hand);
+        assert!(REAL.install > STUB.install);
+    }
+
+    /// Without this, ssh offers every identity the person's agent
+    /// holds before it reaches the one the drills made, and a guest
+    /// that refused six of them closes the connection before the
+    /// seventh.
+    #[test]
+    fn a_drill_connection_offers_one_key_and_no_others() {
+        let dialed = DIALED.join(" ");
+        assert!(dialed.contains("IdentitiesOnly=yes"), "{dialed}");
+        assert!(dialed.contains("IdentityAgent=none"), "{dialed}");
     }
 
     /// A machine at the far end answers about itself by running the
@@ -679,7 +1188,7 @@ mod tests {
             undisposable(
                 World::Real,
                 &Disposal::Cloned {
-                    vm: "drill-four-answers".to_string()
+                    reached: "tart run drill-four-answers-7".to_string()
                 }
             )
             .is_none()
