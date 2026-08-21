@@ -102,8 +102,11 @@ jobs:
         # ledger path threaded through the tool would be a second way of
         # naming a file only this job ever reads twice.
         run: |
+          # A pass that fell over before it judged anything left no ledger.
+          # That is the night's news and not a reason to end the night here.
           mkdir -p target/drills/stub/written
-          mv target/drills/stub/ran.json target/drills/stub/written/ran.json
+          [ ! -f target/drills/stub/ran.json ] ||
+            mv target/drills/stub/ran.json target/drills/stub/written/ran.json
       - name: Run the generated stub pass
         continue-on-error: true
         env:
