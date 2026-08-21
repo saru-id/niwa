@@ -93,8 +93,10 @@ fn sequences(drawn: &[&'static Declaration], drift: Option<&'static str>) -> Vec
     }
     // A case killed mid-apply needs work behind the call it is frozen
     // at, and only a declaration that reaches a tool while the
-    // resources land puts work there.
-    if drawn.iter().any(|held| held.tooled) {
+    // resources land puts work there. One whose work also runs off the
+    // main thread rules the wound out instead: the numbers its calls
+    // take are not the run's to promise.
+    if drawn.iter().any(|held| held.tooled) && !drawn.iter().any(|held| held.racy) {
         let reads: u32 = drawn.iter().map(|held| held.reads).sum();
         held.push(vec![Verb::Killed(PREAMBLE + reads), Verb::Apply]);
     }
@@ -247,6 +249,7 @@ mod tests {
             }
             killed += 1;
             assert!(case.declarations.iter().any(|held| held.tooled));
+            assert!(!case.declarations.iter().any(|held| held.racy));
         }
         assert!(killed > 0, "no case in 256 was killed");
     }

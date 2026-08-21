@@ -40,6 +40,16 @@ pub struct Declaration {
     /// it along by one. Every other kind here is read from the
     /// filesystem: a receipt, a plist, an install directory.
     pub reads: u32,
+    /// Does the work behind this declaration also run off the main
+    /// thread?
+    ///
+    /// niwa prefetches a pending release download in the background,
+    /// which is the one concurrency C11-01 allows. The calls that
+    /// thread makes take their numbers beside the ones the run makes
+    /// itself, so a wound placed by number would land somewhere
+    /// different from one run to the next. A case that declares one
+    /// is never killed.
+    pub racy: bool,
     /// One command that breaks this declaration on a machine where it
     /// had converged, or nothing when the kinds this world answers for
     /// give no honest way to.
@@ -60,7 +70,7 @@ const AGENTS: &str = "$HOME/Library/LaunchAgents";
 /// never changes: a seed names positions in this list, so moving an
 /// entry moves every batch. Adding one at the end is the cheap
 /// change; anything else is a version bump.
-pub const POOL: [Declaration; 11] = [
+pub const POOL: [Declaration; 12] = [
     Declaration {
         shape: "file",
         body: "niwa.file(\"~/.drill-file\", { content = \"a line the case wrote\\n\" })",
@@ -68,6 +78,7 @@ pub const POOL: [Declaration; 11] = [
         pins: false,
         tooled: false,
         reads: 0,
+        racy: false,
         drift: Some("printf 'drifted by hand\\n' >$HOME/.drill-file"),
     },
     Declaration {
@@ -80,6 +91,7 @@ pub const POOL: [Declaration; 11] = [
         pins: false,
         tooled: false,
         reads: 0,
+        racy: false,
         drift: Some("rm -f $HOME/.drill-rendered"),
     },
     // A link points into the config repo, so the machine has the
@@ -91,6 +103,7 @@ pub const POOL: [Declaration; 11] = [
         pins: false,
         tooled: false,
         reads: 0,
+        racy: false,
         drift: Some("rm -f $HOME/.drill-link"),
     },
     Declaration {
@@ -100,6 +113,7 @@ pub const POOL: [Declaration; 11] = [
         pins: false,
         tooled: false,
         reads: 0,
+        racy: false,
         drift: Some("rm -f $HOME/Library/Preferences/dev.drill.settings.plist"),
     },
     Declaration {
@@ -109,6 +123,7 @@ pub const POOL: [Declaration; 11] = [
         pins: false,
         tooled: true,
         reads: 0,
+        racy: false,
         drift: Some("brew uninstall hello"),
     },
     Declaration {
@@ -118,6 +133,7 @@ pub const POOL: [Declaration; 11] = [
         pins: false,
         tooled: true,
         reads: 0,
+        racy: false,
         drift: Some("brew uninstall tree"),
     },
     Declaration {
@@ -127,6 +143,7 @@ pub const POOL: [Declaration; 11] = [
         pins: false,
         tooled: true,
         reads: 0,
+        racy: false,
         drift: Some("rm -rf \"$HOMEBREW_PREFIX/Caskroom/font-jetbrains-mono\""),
     },
     // Declaring the service declares the formula behind it, so the
@@ -138,6 +155,7 @@ pub const POOL: [Declaration; 11] = [
         pins: false,
         tooled: true,
         reads: 0,
+        racy: false,
         drift: Some("rm -f $HOME/Library/LaunchAgents/homebrew.mxcl.redis.plist"),
     },
     Declaration {
@@ -147,6 +165,7 @@ pub const POOL: [Declaration; 11] = [
         pins: false,
         tooled: true,
         reads: 1,
+        racy: false,
         drift: Some("rm -rf $HOME/.npm-global/lib/node_modules/json"),
     },
     Declaration {
@@ -156,6 +175,7 @@ pub const POOL: [Declaration; 11] = [
         pins: true,
         tooled: true,
         reads: 0,
+        racy: false,
         drift: Some("rm -rf $HOME/.local/share/mise/installs/jq"),
     },
     Declaration {
@@ -169,7 +189,23 @@ pub const POOL: [Declaration; 11] = [
         pins: false,
         tooled: true,
         reads: 0,
+        racy: false,
         drift: Some("rm -f $HOME/Library/LaunchAgents/dev.drill.agent.plist"),
+    },
+    // A machine that lives with a release binary has the directory
+    // its own PATH names. niwa makes that directory when it puts the
+    // first binary there and never takes it back, the way it never
+    // takes back the XDG directories it makes on the way to its own
+    // state.
+    Declaration {
+        shape: "github.release",
+        body: "niwa.github_release { repo = \"drills/fd\", bin = \"fd\" }",
+        rooms: &["$HOME/.local/bin"],
+        pins: true,
+        tooled: true,
+        reads: 0,
+        racy: true,
+        drift: Some("rm -f $HOME/.local/bin/fd"),
     },
 ];
 

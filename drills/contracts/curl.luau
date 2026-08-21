@@ -5,8 +5,14 @@
 -- No drill reaches the network, so every answer here is a fixture.
 -- The one question this world answers two ways is whether a
 -- repository is still there: the `gone` list names the URLs that are
--- not, and everything else is. Bytes are never served at all, which
--- is 22, the code curl gives for a URL it could not fetch.
+-- not, and everything else is.
+--
+-- The release this world serves is one asset per architecture and one
+-- constant string of bytes. niwa hashes what it downloaded and pins
+-- that digest, then downloads again and refuses anything whose digest
+-- is not the pinned one, so the bytes only have to be the same bytes
+-- every time. They are not a tarball: a release asset is a tarball or
+-- a bare binary, and a contract's answer is text, which gzip is not.
 return contract {
 	tool = "curl",
 
@@ -18,21 +24,31 @@ return contract {
 		-- that has one. Which version it is only has to differ from
 		-- what a lockfile pins.
 		release = "9.9.9",
+		-- What the download lays. niwa reads the first two bytes to
+		-- tell a tarball from a bare binary, and these are neither
+		-- gzip's, so the asset lands as the binary itself.
+		asset = "#!/bin/sh\nprintf 'the release binary of the drill world\\n'\n",
 	},
 
 	entries = {
+		-- The asset niwa picks is the first whose name reads as this
+		-- machine, so the release offers one for each architecture the
+		-- drills can run on.
 		entry {
 			name = "release-api",
 			cite = "src/release.rs:latest_release",
 			argv = { "-fsSL", "{url}" },
-			respond = { exit = 0, stdout = [[{"tag_name":"v{release}","assets":[]}]] },
+			respond = {
+				exit = 0,
+				stdout = [[{"tag_name":"v{release}","assets":[{"name":"fd-v{release}-aarch64-apple-darwin","browser_download_url":"https://drills.invalid/fd-aarch64-apple-darwin"},{"name":"fd-v{release}-x86_64-apple-darwin","browser_download_url":"https://drills.invalid/fd-x86_64-apple-darwin"}]}]],
+			},
 		},
 
 		entry {
 			name = "download-asset",
 			cite = "src/release.rs:download",
 			argv = { "-fsSL", "--output", "{path}", "{url}" },
-			respond = { exit = 22, stderr = "curl: (22) the drill world has no network\n" },
+			respond = { exit = 0, effect = { fs.write("{path}", "{asset}") } },
 		},
 
 		entry {

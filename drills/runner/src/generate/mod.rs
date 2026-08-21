@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 /// bump is a different batch under the same seed: every case moves at
 /// once, deliberately, and the frozen fixture below is what makes it
 /// deliberate.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// Where a batch lands, under the repository root. `target/` is
 /// already ignored, and one directory per seed means generating a
