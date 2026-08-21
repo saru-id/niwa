@@ -538,23 +538,32 @@ fn only_named(table: &Table, known: &[&str], whose: &str, id: &str) -> Result<()
     Ok(())
 }
 
-/// Claims matrix rows read `C07-02`; anything else cites nothing.
+/// Is this a claims matrix row?
+///
+/// A chapter row is `C07-02`: the chapter and the row inside it. A
+/// cross-cutting row is `X-05`, and the matrix numbers those in one
+/// sequence of their own.
+pub fn names_a_row(id: &str) -> bool {
+    let shape: Vec<char> = id.chars().collect();
+    match shape.as_slice() {
+        ['C', one, two, '-', three, four] => [one, two, three, four]
+            .into_iter()
+            .all(char::is_ascii_digit),
+        ['X', '-', one, two] => [one, two].into_iter().all(char::is_ascii_digit),
+        _ => false,
+    }
+}
+
 fn cites(header: &Table, id: &str) -> Result<(), String> {
     let listed: Table = header
         .get("cites")
         .map_err(|error| broke(id, &format!("the scenario cites nothing: {error}")))?;
     for cite in listed.sequence_values::<String>() {
         let cite = cite.map_err(|error| broke(id, &format!("a cite is not text: {error}")))?;
-        let shape: Vec<char> = cite.chars().collect();
-        let shaped = shape.len() == 6
-            && shape[0] == 'C'
-            && shape[3] == '-'
-            && shape[1..3].iter().all(char::is_ascii_digit)
-            && shape[4..6].iter().all(char::is_ascii_digit);
-        if !shaped {
+        if !names_a_row(&cite) {
             return Err(broke(
                 id,
-                &format!("the cite \"{cite}\" is not shaped like C07-02"),
+                &format!("the cite \"{cite}\" is not shaped like C07-02 or X-05"),
             ));
         }
     }
@@ -1022,7 +1031,7 @@ mod tests {
              \tsteps = {},\n\
              }\n";
         assert!(
-            refusal(source).contains("the cite \"C7-2\" is not shaped like C07-02"),
+            refusal(source).contains("the cite \"C7-2\" is not shaped like C07-02 or X-05"),
             "{}",
             refusal(source)
         );

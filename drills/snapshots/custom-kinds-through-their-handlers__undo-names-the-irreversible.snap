@@ -1,0 +1,9 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 499
+expression: text
+---
+~ undo would reverse 2 changes
+  drill.entry:omega · cannot be taken back: `register entry omega` already ran
+  drill.marker:alpha · cannot be taken back: `marker alpha` already ran
+✓ 0 changes reversed

@@ -1,0 +1,10 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 499
+expression: text
+---
+ init ──────────────────────────────
+~ drill.defiant:gremlin   defiant gremlin
+✓ 1 checked · 1 changed · [t]
+✗ not idempotent
+  drill.defiant:gremlin (init.luau:13)

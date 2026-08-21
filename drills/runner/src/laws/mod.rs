@@ -1445,14 +1445,9 @@ mod tests {
         for law in ALL {
             assert!(!law.rows.is_empty(), "{} names no row", law.id);
             for row in law.rows {
-                let shape: Vec<char> = row.chars().collect();
                 assert!(
-                    shape.len() == 6
-                        && shape[0] == 'C'
-                        && shape[3] == '-'
-                        && shape[1..3].iter().all(char::is_ascii_digit)
-                        && shape[4..6].iter().all(char::is_ascii_digit),
-                    "{} cites {row}, which is not shaped like C07-02",
+                    crate::scenario::names_a_row(row),
+                    "{} cites {row}, which is no claims matrix row",
                     law.id
                 );
             }
