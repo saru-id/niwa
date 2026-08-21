@@ -147,14 +147,18 @@ impl Run {
                 false,
             );
         }
-        let first = self.once(scenario, source, niwa, contracts);
+        // The first machine of a scenario that may be judged again
+        // keeps nothing: the report a person reads after a retry is
+        // the second machine's, so the second machine is the one that
+        // has to be standing when they go to read it.
+        let first = self.once(scenario, source, niwa, contracts, true);
         let Verdict::Red(red) = &first else {
             return (first, false);
         };
         if !red.retryable {
             return (first, false);
         }
-        let again = self.once(scenario, source, niwa, contracts);
+        let again = self.once(scenario, source, niwa, contracts, false);
         match again {
             Verdict::Green(judged) => (Verdict::Green(judged), true),
             // The second machine's report is the one a person reads:
@@ -170,6 +174,7 @@ impl Run {
         source: &Path,
         niwa: &Path,
         contracts: &Contracts,
+        retrying: bool,
     ) -> Verdict {
         let unbooted = |happened: String| Verdict::unbooted(&scenario.id, source, &happened);
         let Some(images) = &self.images else {
@@ -231,7 +236,10 @@ impl Run {
         let verdict =
             crate::execute::scenario(scenario, source, niwa, contracts, self.world, Some(guest));
         let green = matches!(verdict, Verdict::Green(_));
-        let kept = self.keeps(green);
+        let kept = self.keeps(
+            green,
+            retrying && matches!(&verdict, Verdict::Red(red) if red.retryable),
+        );
         if !green {
             let into = Path::new(crate::REPO).join(UNDER).join(&scenario.id);
             let places = artifacts(&home, &name);
@@ -250,14 +258,19 @@ impl Run {
     }
 
     /// Does this verdict keep its machine? The first failure of a run
-    /// does, and `--keep` makes every one of them do.
-    fn keeps(&self, green: bool) -> bool {
+    /// does, and `--keep` makes every one of them do. A machine that
+    /// is about to be judged again on a fresh one does not: the report
+    /// a person reads after a retry is the second machine's, so the
+    /// second machine is the one that has to be standing.
+    fn keeps(&self, green: bool, retrying: bool) -> bool {
         let mut kept = self
             .kept
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let first = !*kept;
-        let keeping = keeps(green, first, self.keep);
+        // A machine a fresh one is about to be judged in place of
+        // keeps nothing, whatever else is true of it.
+        let keeping = !retrying && keeps(green, first, self.keep);
         if keeping {
             *kept = true;
         }
@@ -360,9 +373,11 @@ mod tests {
     #[test]
     fn the_first_failure_of_a_run_is_the_one_that_keeps_its_guest() {
         let run = tier(World::Real);
-        assert!(!run.keeps(true));
-        assert!(run.keeps(false));
-        assert!(!run.keeps(false));
+        assert!(!run.keeps(true, false));
+        // The machine of a first attempt another one will answer for.
+        assert!(!run.keeps(false, true));
+        assert!(run.keeps(false, false));
+        assert!(!run.keeps(false, false));
     }
 
     /// A failure's artifacts are niwa's state, the config repository

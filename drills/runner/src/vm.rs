@@ -233,6 +233,10 @@ pub mod drive {
     /// opens, so the rest are taken down and answer through their
     /// artifacts. `--keep` is for the run where every failure
     /// matters.
+    ///
+    /// A machine another one is about to answer for is `real.rs`'s
+    /// own case, and it keeps nothing: the report a person reads
+    /// after a retry is the second machine's.
     pub const fn keeps(green: bool, first: bool, all: bool) -> bool {
         !green && (first || all)
     }
@@ -574,17 +578,7 @@ pub mod drive {
         std::fs::create_dir_all(into).map_err(|error| unpulled(error.to_string()))?;
         let held = into.join("machine.tar");
         let file = std::fs::File::create(&held).map_err(|error| unpulled(error.to_string()))?;
-        // A path the scenario never made is not an error: what it
-        // proves is that the verb never got that far.
-        let listed: Vec<String> = places
-            .iter()
-            .map(|place| crate::machine::quoted(place))
-            .collect();
-        let told = format!(
-            "held=\"\"; for p in {}; do [ -e \"$p\" ] && held=\"$held $p\"; done; \
-             [ -n \"$held\" ] || exit 0; tar cf - $held 2>/dev/null",
-            listed.join(" ")
-        );
+        let told = tarring(places);
         let ended = Command::new("ssh")
             .args(crate::machine::DIALED)
             .arg(key)
@@ -613,6 +607,28 @@ pub mod drive {
             return Ok(());
         }
         Err(unpulled(format!("the archive did not open: {opened}")))
+    }
+
+    /// The one command that archives what a failure left, out of the
+    /// paths that are there.
+    ///
+    /// A path the scenario never made is not an error: what it proves
+    /// is that the verb never got that far. So the paths that exist
+    /// are gathered first, and gathered into the positional
+    /// parameters rather than into a string: the guest's login shell
+    /// is zsh, which does not split an unquoted parameter into words,
+    /// and a list held in one variable would reach `tar` as a single
+    /// path with a space at the front.
+    fn tarring(places: &[String]) -> String {
+        let listed: Vec<String> = places
+            .iter()
+            .map(|place| crate::machine::quoted(place))
+            .collect();
+        format!(
+            "set --; for p in {}; do [ -e \"$p\" ] && set -- \"$@\" \"$p\"; done; \
+             [ \"$#\" -gt 0 ] || exit 0; tar cf - \"$@\" 2>/dev/null",
+            listed.join(" ")
+        )
     }
 
     /// How many guests may run at once, and the queue for them.
@@ -779,6 +795,53 @@ pub mod drive {
             assert!(!keeps(false, false, false));
             assert!(keeps(false, false, true));
             assert!(!keeps(true, true, true));
+        }
+
+        /// What a failure leaves is archived by the guest's own login
+        /// shell, which is zsh. zsh splits no unquoted parameter into
+        /// words, so a list of paths has to reach `tar` as arguments
+        /// and never as one string. The proof is the shell: the
+        /// command runs under zsh here, over a tree that holds two of
+        /// the three paths it names.
+        #[test]
+        fn the_artifacts_are_archived_by_a_shell_that_splits_nothing() {
+            let machine = tempfile::tempdir().unwrap();
+            let held = machine.path().join("state");
+            std::fs::create_dir_all(&held).unwrap();
+            std::fs::write(held.join("journal.json"), "{}").unwrap();
+            std::fs::write(machine.path().join("init.luau"), "return {}").unwrap();
+            let places: Vec<String> = ["state", "init.luau", "was-never-made"]
+                .iter()
+                .map(|name| machine.path().join(name).display().to_string())
+                .collect();
+            let archive = machine.path().join("machine.tar");
+            let ended = Command::new("/bin/zsh")
+                .arg("-c")
+                .arg(format!(
+                    "{} > {}",
+                    tarring(&places),
+                    crate::machine::quoted(&archive.display().to_string())
+                ))
+                .status()
+                .unwrap();
+            assert!(ended.success(), "the archive was refused: {ended}");
+            let listed = Command::new("/usr/bin/tar")
+                .arg("tf")
+                .arg(&archive)
+                .output()
+                .unwrap();
+            let held = String::from_utf8_lossy(&listed.stdout);
+            assert!(held.contains("state/journal.json"), "{held}");
+            assert!(held.contains("init.luau"), "{held}");
+        }
+
+        /// A machine that made none of them is a verb that never got
+        /// that far, and there is nothing to archive.
+        #[test]
+        fn a_machine_that_left_nothing_is_no_failure_of_its_own() {
+            let told = tarring(&["/private/tmp/was-never-made".to_string()]);
+            let ended = Command::new("/bin/zsh").arg("-c").arg(told).status();
+            assert!(ended.unwrap().success());
         }
 
         /// The permit is a place among the guests, and it comes back
