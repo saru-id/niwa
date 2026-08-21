@@ -27,10 +27,10 @@ carve-out is documented here.
   shim binary, so an argv shape no contract holds is a refusal rather
   than a fall-through to the developer's own tools. `scutil` answers
   with a fixed host name and `tput` with a fixed width, so a snapshot
-  carries neither the developer's machine nor its terminal. What the
-  contracts do not carry yet is effects: an entry answers and changes
-  nothing, so a scenario that needs an install to lay a receipt
-  belongs in a shell drill until they land.
+  carries neither the developer's machine nor its terminal. An entry
+  answers and changes nothing: the contracts hold no effects, so a
+  scenario that needs an install to lay a receipt belongs in a shell
+  drill.
 - **Snapshots** cover every screen the design mocks, through the one
   output layer.
 - **Simulations** run property-based converge, drift, and undo cycles
@@ -58,6 +58,14 @@ inventories is still resolved on the sandbox `PATH`, so it reaches the
 real binary in `/usr/bin` or `/bin` when there is one. Re-running the
 harvest after a change to what niwa spawns is what keeps that hole
 shut.
+
+A command a config runs is no exception. `src/exec.rs` spawns
+`/bin/sh` by absolute path, so the shell itself never reaches a shim,
+but every tool the command names inside resolves on `PATH` and does.
+The drills reach `cat`, `touch` and `mkdir` that way in drill 13, and
+`nvim`, `ssh-keygen` and `rustup` twice in drill 10. No mechanism
+excuses a tool reached that way from having a contract, so a harvest
+reports each of those shapes as new.
 
 ## Subprocess coverage
 

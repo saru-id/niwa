@@ -54,6 +54,7 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts) -> Result<(), String
 
     let mut shapes: Vec<Shape> = Vec::new();
     let mut silent: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     for drill in drills()? {
         let named = drill
             .file_stem()
@@ -71,6 +72,9 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts) -> Result<(), String
         let code = walk(&drill, &wrapper, &control)?;
         let calls = read(&trace);
         println!("  {named} · {} calls · exit {code}", calls.len());
+        if code != 0 {
+            failed.push(format!("{named} (exit {code})"));
+        }
         if calls.is_empty() {
             silent.push(named.clone());
         }
@@ -85,16 +89,33 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts) -> Result<(), String
     let unseen = never_seen(contracts, &shapes);
     write(into, &shapes, &silent, &unseen)?;
     println!("{} shapes proposed into {}", shapes.len(), into.display());
-    if silent.is_empty() {
-        return Ok(());
+    short(&failed, &silent).map_or(Ok(()), Err)
+}
+
+/// A drill that failed and a drill that recorded nothing are the two
+/// ways a harvest can be short of the truth, and both are refusals: a
+/// proposal built from half a run reads as a complete inventory.
+fn short(failed: &[String], silent: &[String]) -> Option<String> {
+    let mut refusals = Vec::new();
+    if !failed.is_empty() {
+        refusals.push(format!(
+            "✗ harvesting the drills\n  \
+             {} did not pass\n  \
+             run that drill on its own and fix it, then harvest again\n  \
+             the proposals were written; they stop where that drill stopped",
+            failed.join(", ")
+        ));
     }
-    Err(format!(
-        "✗ harvesting the drills\n  \
-         {} recorded no call at all\n  \
-         read the drill: interposition rests on NIWA_BIN surviving its own scrub\n  \
-         the proposals were written; they are short by whatever that drill reaches",
-        silent.join(", ")
-    ))
+    if !silent.is_empty() {
+        refusals.push(format!(
+            "✗ harvesting the drills\n  \
+             {} recorded no call at all\n  \
+             read the drill: interposition rests on NIWA_BIN surviving its own scrub\n  \
+             the proposals were written; they are short by whatever that drill reaches",
+            silent.join(", ")
+        ));
+    }
+    (!refusals.is_empty()).then(|| refusals.join("\n"))
 }
 
 /// The harvest machine: a control directory saying which binary the
@@ -426,5 +447,24 @@ mod tests {
     fn every_other_word_is_left_for_a_person_to_judge() {
         assert_eq!(generalized("install"), "install");
         assert_eq!(generalized("gui/501/id.saru.niwa"), "gui/501/id.saru.niwa");
+    }
+
+    #[test]
+    fn a_harvest_over_drills_that_all_passed_is_no_refusal() {
+        assert!(short(&[], &[]).is_none());
+    }
+
+    #[test]
+    fn a_drill_that_failed_is_named_and_so_is_one_that_said_nothing() {
+        let refused = short(
+            &["07-secrets (exit 1)".to_string()],
+            &["12-day-one".to_string()],
+        )
+        .unwrap_or_default();
+        assert!(
+            refused.contains("07-secrets (exit 1) did not pass"),
+            "{refused}"
+        );
+        assert!(refused.contains("12-day-one recorded no call"), "{refused}");
     }
 }

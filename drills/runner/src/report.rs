@@ -80,12 +80,15 @@ impl Failure {
 
 /// A contract that will not compile stops the run before a machine
 /// is built, so no scenario reads it as a tool that failed.
+///
+/// The vocabulary is named on the third line rather than a line of
+/// its own: the four questions are answered in order, and nothing
+/// stands between two of them.
 pub fn uncompiled(detail: &str) -> String {
     format!(
         "✗ compiling the contracts\n  \
          {detail}\n  \
-         a contract says only the words drills/contract.d.luau declares\n  \
-         fix the file, then run the drills again\n  \
+         check the file against drills/contract.d.luau, then run the drills again\n  \
          nothing was touched"
     )
 }
@@ -95,8 +98,7 @@ pub fn unreadable(path: &Path, detail: &str) -> String {
     format!(
         "✗ reading {}\n  \
          {detail}\n  \
-         a scenario says only the words drills/scenario.d.luau declares\n  \
-         fix the file, then run the drills again\n  \
+         check the file against drills/scenario.d.luau, then run the drills again\n  \
          nothing was touched",
         path.display()
     )

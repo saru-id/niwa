@@ -235,7 +235,7 @@ mod tests {
         std::fs::write(
             machine.path().join("violations.log"),
             "{\"tool\":\"brew\",\"argv\":[\"install\",\"hello\"],\
-             \"happened\":\"drills/contracts/brew.luau holds no entry for it\",\"ms\":1}\n",
+             \"happened\":\"drills/contracts/brew.luau holds no entry for it\"}\n",
         )
         .unwrap();
         let trouble = violated(machine.path()).unwrap();
