@@ -13,7 +13,9 @@
 -- those wakes the watcher too, so a count taken over a busy stretch
 -- would be counting the operating system. Two five-second windows
 -- with the counter unmoved is the machine standing still; the burst
--- goes in immediately after.
+-- goes in immediately after. The waiting is patient because a guest
+-- sharing a computer with another guest settles slowly, and a
+-- scenario that gave up early would be measuring the host.
 --
 -- The domain is one nothing on the machine owns. Writing to the dock's
 -- own domain makes the Dock rewrite it in turn, and those writes are
@@ -39,7 +41,7 @@ return scenario {
 			quiet=0
 			waited=0
 			last=$(runs)
-			while [ "$waited" -lt 45 ]; do
+			while [ "$waited" -lt 75 ]; do
 				sleep 5
 				waited=$((waited + 5))
 				now=$(runs)
