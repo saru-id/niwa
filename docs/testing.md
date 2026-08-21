@@ -62,6 +62,12 @@ declared to having taken at least one call. A world nothing reached
 is a scenario proving whatever it would have proved anyway, and
 saying so on a green line.
 
+The scenarios that wound their machines are `brew-lock-held`,
+`brew-hangs`, `brew-garbage`, `keychain-denied` and
+`slow-run-progress`. `partial-apply-failure` wounds nothing: which
+formulae a machine can build is the contract's own fixture, because a
+per-item outcome is a fact about the machine and not damage to it.
+
 ## Harvesting the contracts
 
 `drills harvest <dir>` writes the contracts' raw material. It runs

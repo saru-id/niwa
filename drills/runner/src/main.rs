@@ -256,11 +256,14 @@ fn discover(directory: &Path, filter: Option<&str>) -> Result<Vec<PathBuf>, Stri
 ///
 /// The check is here rather than left to the terminal, which reports
 /// a missing binary as an aborted fork inside the transcript.
+///
+/// Where the drills look is said on the second line rather than a
+/// line of its own: the four questions are answered in order, and
+/// nothing stands between two of them.
 fn without_binary(niwa: &Path) -> String {
     format!(
         "✗ running the drills\n  \
-         there is no binary at {}\n  \
-         the drills drive a built niwa, at that path or at NIWA_BIN\n  \
+         there is no binary at {}, which is where the drills look unless NIWA_BIN says otherwise\n  \
          build it with cargo build, or run make drills, which builds it first\n  \
          nothing was touched",
         niwa.display()
@@ -272,8 +275,7 @@ fn without_binary(niwa: &Path) -> String {
 fn without_shim(shim: &Path) -> String {
     format!(
         "✗ running the drills\n  \
-         there is no shim at {}\n  \
-         every tool on a drill machine is a symlink to that binary\n  \
+         there is no shim at {}, and every tool on a drill machine is a symlink to it\n  \
          build it with cargo build, or run make drills, which builds it first\n  \
          nothing was touched",
         shim.display()
