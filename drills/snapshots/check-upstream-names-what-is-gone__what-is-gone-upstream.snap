@@ -1,0 +1,7 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+✓ 2 resources · config is valid
+✗ brew.formula:ghost-formula · brew no longer knows it
+✗ github_release:dead/repo · the repository is gone
