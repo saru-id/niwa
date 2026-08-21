@@ -673,13 +673,31 @@ fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
     let script = machine.payload().join(INSTALLER);
     machine.send(&source, &script).map_err(unread)?;
 
+    let (base, served) = match options.base.as_deref() {
+        Some(SERVED) => {
+            let release = machine.release().ok_or_else(|| {
+                Trouble::plain(
+                    format!("the step installs {SERVED}, and this run serves no release"),
+                    "the release a run serves is built from the binary under test, which is the \
+                     real world's own"
+                        .to_string(),
+                )
+            })?;
+            (Some(release.base.clone()), Some(release.version.clone()))
+        }
+        held => (held.map(ToString::to_string), None),
+    };
     let mut knobs = Vec::new();
+    // A scenario that installs the release this run serves and names
+    // no version installs the version that run built. Naming one
+    // would be a number to move by hand every time the tree's own
+    // moves.
     for (name, value) in [
-        ("NIWA_VERSION", &options.version),
-        ("NIWA_RELEASE_BASE", &options.base),
+        ("NIWA_VERSION", options.version.clone().or(served)),
+        ("NIWA_RELEASE_BASE", base),
     ] {
         if let Some(value) = value {
-            knobs.push((name.to_string(), value.clone()));
+            knobs.push((name.to_string(), value));
         }
     }
     let mut args: Vec<&str> = Vec::new();
@@ -706,6 +724,14 @@ fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
 
 /// The installer, from the repository root. It is the only copy.
 const INSTALLER: &str = "install.sh";
+
+/// What a scenario writes for `base` when it means the release this
+/// run serves.
+///
+/// The address holds the port the run took, so it is the one thing
+/// about the fetch a scenario cannot spell for itself. Every other
+/// base is a URL, written out, and reached as written.
+const SERVED: &str = "drills:release";
 
 fn write_config(machine: &Machine, source: &str) -> Result<(), Trouble> {
     machine

@@ -107,6 +107,10 @@ pub struct Deadlines {
     pub run: Duration,
     pub hand: Duration,
     pub install: Duration,
+    /// How long one verb the law pass injects may take. It is a verb
+    /// like any other, and it runs on a machine a whole scenario has
+    /// already moved.
+    pub injected: Duration,
 }
 
 /// The stub world's numbers. A step that has not answered in thirty
@@ -115,6 +119,7 @@ const STUB: Deadlines = Deadlines {
     run: Duration::from_secs(30),
     hand: Duration::from_secs(10),
     install: Duration::from_mins(1),
+    injected: Duration::from_secs(20),
 };
 
 /// The real world's numbers.
@@ -130,6 +135,7 @@ const REAL: Deadlines = Deadlines {
     run: Duration::from_mins(5),
     hand: Duration::from_mins(2),
     install: Duration::from_mins(5),
+    injected: Duration::from_mins(5),
 };
 
 /// How long one exchange with the far end may take.
@@ -158,6 +164,9 @@ pub struct Guest {
     /// The paths this guest's operating system moves while nothing
     /// else is running, harvested and frozen against the image pin.
     pub churn: Vec<String>,
+    /// The release this run serves, at the address this guest reaches
+    /// the serving computer at. A run that serves none has none.
+    pub release: Option<crate::release::Release>,
 }
 
 pub struct Machine {
@@ -171,6 +180,9 @@ pub struct Machine {
     /// stub machine has an operating system above it and none of its
     /// own, so its list is empty.
     churn: Vec<String>,
+    /// Where this machine fetches the release the run serves, when
+    /// the run serves one.
+    release: Option<crate::release::Release>,
 }
 
 impl Machine {
@@ -190,6 +202,7 @@ impl Machine {
         guest: Option<Guest>,
     ) -> Result<Self, String> {
         let churn = guest.as_ref().map(|guest| guest.churn.clone());
+        let release = guest.as_ref().and_then(|guest| guest.release.clone());
         let share = guest.as_ref().map(|guest| guest.payload.clone());
         let disposal = guest
             .as_ref()
@@ -270,6 +283,7 @@ impl Machine {
                 .chain(knobs.iter().cloned())
                 .collect(),
             churn: churn.unwrap_or_default(),
+            release,
         };
         match (&machine.transport, share) {
             (Transport::Local, _) => {
@@ -292,11 +306,46 @@ impl Machine {
                 return Err("the machine is at the far end and named no payload".to_string());
             }
         }
-        machine.send(
-            contracts.inventory(behaviors)?.as_bytes(),
-            &machine.control().join("inventory.json"),
-        )?;
+        machine.tell_the_shims(contracts, behaviors, world)?;
         Ok(machine)
+    }
+
+    /// What this machine's shims read, which is what decides who
+    /// answers a call.
+    ///
+    /// A stub machine takes the compiled contracts, and its shims
+    /// answer from them. On a real machine the tools are the real
+    /// ones: the shim writes the call down and hands it over, because
+    /// nothing there could be answered from a fixture when the
+    /// machine the fixture describes exists. The contracts still hold
+    /// every call it made, after the run, where `execute::unheld`
+    /// reads the ledger the shims left.
+    fn tell_the_shims(
+        &self,
+        contracts: &Contracts,
+        behaviors: Vec<Behaving>,
+        world: World,
+    ) -> Result<(), String> {
+        match world {
+            World::Stub => self.send(
+                contracts.inventory(behaviors)?.as_bytes(),
+                &self.control().join("inventory.json"),
+            ),
+            World::Real => self.send(
+                self.recording()?.as_bytes(),
+                &self.control().join("record.json"),
+            ),
+        }
+    }
+
+    /// What puts this machine's shims in record mode: the shim itself,
+    /// and the binary a call to niwa's own name would be handed to.
+    fn recording(&self) -> Result<String, String> {
+        serde_json::to_string(&crate::inventory::Record {
+            niwa: spelled(self.niwa()),
+            shim: spelled(&shim(self.root())),
+        })
+        .map_err(|error| format!("the machine's record mode did not render: {error}"))
     }
 
     /// The step the machine is on, and the call the step is killed
@@ -420,6 +469,16 @@ impl Machine {
     /// machine is what answers it.
     pub fn has_niwa(&self) -> bool {
         self.stat(self.niwa()).is_ok()
+    }
+
+    /// The release this machine can fetch, when the run serves one.
+    ///
+    /// It is the run's own: the archive is built from the binary
+    /// under test and served over HTTP from the computer running the
+    /// drills, and the address in it is the one this machine reaches
+    /// that computer at.
+    pub const fn release(&self) -> Option<&crate::release::Release> {
+        self.release.as_ref()
     }
 
     /// Where the shims read the contracts and write what they did.
@@ -580,7 +639,24 @@ impl Machine {
     fn wiring(&self, hand: bool) -> Vec<(String, OsString)> {
         let root = self.root();
         let mut path = OsString::from(&self.places.tools);
+        // Behind the shims stands the rest of the machine's PATH. A
+        // stub machine has nothing else to offer: every tool it
+        // answers for is a shim, and the two system directories are
+        // there for the shell and the installer's own coreutils. A
+        // real machine's tools are the real ones, and they stand
+        // where macOS and the package manager put them, so a shim in
+        // record mode has something to hand the call to.
+        if self.places.own.is_none() {
+            for held in [self.places.brew.join("bin"), self.places.brew.join("sbin")] {
+                path.push(":");
+                path.push(held);
+            }
+            path.push(":/usr/local/bin");
+        }
         path.push(":/usr/bin:/bin");
+        if self.places.own.is_none() {
+            path.push(":/usr/sbin:/sbin");
+        }
         let mut wiring: Vec<(String, OsString)> = vec![
             ("HOME".to_string(), self.home().into()),
             ("PATH".to_string(), path),
@@ -1164,33 +1240,14 @@ mod tests {
     /// two places are siblings and nothing is handed over.
     #[test]
     fn the_home_hands_the_release_bin_to_the_root_that_walks_it() {
-        let far = Machine {
-            places: far_places(
-                Path::new("/private/tmp/niwa-drill/drill-x-1"),
-                Path::new("/Users/admin"),
-            ),
-            transport: Transport::Local,
-            disposal: Disposal::None,
-            knobs: Vec::new(),
-            churn: Vec::new(),
-        };
-        let handed: Vec<Vec<String>> = far.roots().into_iter().map(|root| root.apart).collect();
+        let handed: Vec<Vec<String>> = far_machine()
+            .roots()
+            .into_iter()
+            .map(|root| root.apart)
+            .collect();
         assert_eq!(handed[0], ["/Users/admin/.local/bin"]);
         assert!(handed[1..].iter().all(Vec::is_empty), "{handed:?}");
-        let here = Machine::new(
-            "the-two-places",
-            &Contracts::load(
-                &Path::new(crate::REPO).join("drills/contracts"),
-                crate::REPO.into(),
-            )
-            .unwrap(),
-            Vec::new(),
-            &Path::new(crate::REPO).join("target/debug/niwa"),
-            &[],
-            World::Stub,
-            None,
-        )
-        .unwrap();
+        let here = stub_machine("the-two-places-a-stub-keeps-apart");
         assert!(here.roots().iter().all(|root| root.apart.is_empty()));
     }
 
@@ -1210,6 +1267,7 @@ mod tests {
             disposal: Disposal::None,
             knobs: Vec::new(),
             churn: Vec::new(),
+            release: None,
         };
         let walked: Vec<(String, String, Option<usize>)> = machine
             .roots()
@@ -1237,6 +1295,96 @@ mod tests {
         );
     }
 
+    /// One machine at the far end, as `Machine::new` builds one, with
+    /// nothing behind the transport.
+    fn far_machine() -> Machine {
+        Machine {
+            places: far_places(
+                Path::new("/private/tmp/niwa-drill/drill-x-1"),
+                Path::new("/Users/admin"),
+            ),
+            transport: Transport::Local,
+            disposal: Disposal::None,
+            knobs: Vec::new(),
+            churn: Vec::new(),
+            release: None,
+        }
+    }
+
+    fn wired(machine: &Machine) -> String {
+        machine
+            .wiring(false)
+            .into_iter()
+            .find(|(name, _)| name == "PATH")
+            .map(|(_, path)| path.to_string_lossy().into_owned())
+            .expect("every machine wires a PATH")
+    }
+
+    /// A real machine's tools are the real ones, so behind the shims
+    /// stands the PATH macOS and the package manager gave the guest.
+    /// A shim in record mode hands the call to what it finds there.
+    #[test]
+    fn a_real_machine_reaches_the_tools_its_operating_system_holds() {
+        assert_eq!(
+            wired(&far_machine()),
+            "/private/tmp/niwa-drill/drill-x-1/bin:/opt/homebrew/bin:/opt/homebrew/sbin:\
+             /usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        );
+    }
+
+    /// A stub machine answers for every tool it inventories, and the
+    /// two system directories behind its shims are the shell's own.
+    #[test]
+    fn a_stub_machine_reaches_its_shims_and_the_shell() {
+        let machine = stub_machine("the-path-a-stub-has");
+        let path = wired(&machine);
+        assert_eq!(
+            path,
+            format!("{}:/usr/bin:/bin", machine.places.tools.display())
+        );
+    }
+
+    /// The shims on a real machine are told to write the call down
+    /// and hand it to the tool that is really there.
+    #[test]
+    fn a_real_machines_shims_are_put_in_record_mode() {
+        let rendered = far_machine().recording().unwrap();
+        let held: crate::inventory::Record = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(held.niwa, "/Users/admin/.local/bin/niwa");
+        assert_eq!(
+            held.shim,
+            "/private/tmp/niwa-drill/drill-x-1/niwa-drill-shim"
+        );
+    }
+
+    /// A stub machine takes the compiled contracts instead: its shims
+    /// answer from them, and a record would put the machine's own
+    /// tools in front of niwa.
+    #[test]
+    fn a_stub_machine_takes_the_contracts_and_no_record() {
+        let machine = stub_machine("the-inventory-a-stub-takes");
+        assert!(machine.control().join("inventory.json").is_file());
+        assert!(!machine.control().join("record.json").exists());
+    }
+
+    /// One machine on this computer, built the way a scenario's own
+    /// is.
+    fn stub_machine(id: &str) -> Machine {
+        let repo = Path::new(crate::REPO);
+        let contracts =
+            Contracts::load(&repo.join("drills/contracts"), crate::REPO.into()).unwrap();
+        Machine::new(
+            id,
+            &contracts,
+            Vec::new(),
+            &repo.join("target/debug/niwa"),
+            &[],
+            World::Stub,
+            None,
+        )
+        .unwrap()
+    }
+
     /// A real machine is measured as it runs. A verb told to hurry is
     /// a verb nobody watched.
     #[test]
@@ -1244,6 +1392,7 @@ mod tests {
         assert!(REAL.run > STUB.run);
         assert!(REAL.hand > STUB.hand);
         assert!(REAL.install > STUB.install);
+        assert!(REAL.injected > STUB.injected);
     }
 
     /// Without this, ssh offers every identity the person's agent

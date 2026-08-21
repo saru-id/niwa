@@ -31,6 +31,7 @@ mod luau;
 mod machine;
 mod probe;
 mod real;
+mod release;
 mod report;
 mod retire;
 mod scenario;

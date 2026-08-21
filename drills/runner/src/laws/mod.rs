@@ -14,8 +14,6 @@
 pub mod carve;
 pub mod snapshot;
 
-use std::time::Duration;
-
 use crate::machine::Machine;
 use crate::probe::Mark;
 use crate::report::Trouble;
@@ -238,14 +236,12 @@ pub struct Judged {
     pub injected: Vec<(&'static str, Mark)>,
 }
 
-/// A law pass injects verbs, and a verb that will not finish must not
-/// hold the scenario tier open. Twenty seconds is longer than any
-/// healed verb takes on a stub machine and far inside the tier's own
-/// budget.
-const INJECTED: Duration = Duration::from_secs(20);
-
 /// One injected verb: what it exited with, what it printed, and the
 /// machine it left behind.
+///
+/// How long one may take is the machine's own number, in
+/// `machine.rs`: an injected verb is a verb, and a verb on a guest
+/// walks a real home over a connection.
 struct Injected {
     code: i32,
     text: String,
@@ -791,7 +787,7 @@ fn spoken(changes: &[snapshot::Change]) -> String {
 fn inject(machine: &Machine, argv: &[&str]) -> Result<Injected, Trouble> {
     let mut command = machine.command();
     command.args(argv);
-    let transcript = spawn::converse(command, &[], INJECTED)?;
+    let transcript = spawn::converse(command, &[], machine.deadlines().injected)?;
     let after = machine.mark().map_err(|happened| {
         Trouble::plain(
             happened,
@@ -891,7 +887,7 @@ mod tests {
     fn options(exit: i32) -> crate::scenario::RunOptions {
         crate::scenario::RunOptions {
             exit,
-            deadline: Some(Duration::from_secs(1)),
+            deadline: Some(std::time::Duration::from_secs(1)),
             snapshot: None,
             kill: None,
             screen: crate::scenario::Screen::Terminal(Vec::new()),

@@ -45,6 +45,9 @@ pub struct Run {
     /// Where a guest's key pair stands. It outlives the run, because
     /// a kept machine is reached with it.
     keys: PathBuf,
+    /// The release this run serves out of the binary under test, for
+    /// the scenarios that install niwa the way a person does.
+    release: Option<crate::release::Serving>,
     /// No two clones of one run share a number, and a scenario judged
     /// on a second machine has two clones alive at once.
     nonce: AtomicU64,
@@ -69,12 +72,14 @@ impl Run {
             images: None,
             payload: under.join("payload"),
             keys: under.join("keys"),
+            release: None,
             nonce: AtomicU64::new(0),
         };
         if tier.world == World::Stub {
             return Ok(held);
         }
         held.images = Some(Images::load(Path::new(crate::REPO))?);
+        held.release = Some(crate::release::Serving::open(&under, niwa)?);
         // The payload is laid once and mounted read-only by every
         // guest, so two scenarios cannot be running different builds.
         std::fs::create_dir_all(&held.payload).map_err(|error| {
@@ -195,15 +200,33 @@ impl Run {
             Err(happened) => return unbooted(happened),
         };
         let home = PathBuf::from("/Users").join(&image.user);
+        let host = running.host(&image.user);
+        // The address a guest reaches this computer at is the gateway
+        // of the network tart put the guest on, and the guest is what
+        // knows it. A run that guessed would be guessing at the one
+        // thing the fetch depends on.
+        let release = match self.release.as_ref().map(|serving| {
+            crate::vm::drive::asked(&host, &running.key, GATEWAY)
+                .map(|answered| serving.reached(answered.trim()))
+        }) {
+            None => None,
+            Some(Ok(release)) => Some(release),
+            Some(Err(happened)) => {
+                running.take_away(&teardown(false, false));
+                return unbooted(format!(
+                    "the guest named no gateway to reach this computer at, so the release it would install could not be addressed: {happened}"
+                ));
+            }
+        };
         let guest = Guest {
             vm: running.name.clone(),
-            host: running.host(&image.user),
+            host: host.clone(),
             key: running.key.clone(),
             payload: PathBuf::from(SHARE),
             home: home.clone(),
             churn,
+            release,
         };
-        let host = guest.host.clone();
         let key = guest.key.clone();
         let verdict =
             crate::execute::scenario(scenario, source, niwa, contracts, self.world, Some(guest));
@@ -257,6 +280,11 @@ fn artifacts(home: &Path, vm: &str) -> Vec<String> {
     .collect()
 }
 
+/// What the guest is asked for the address of the computer running
+/// the drills: the gateway of its own default route, which on tart's
+/// network is this computer.
+const GATEWAY: &str = "route -n get default | awk '/gateway/ { print $2; exit }'";
+
 /// The share every guest mounts the payload at. tart names a
 /// read-only directory under this, and the name is the one
 /// `vm::drive::run` gives it.
@@ -290,6 +318,7 @@ mod tests {
             images: None,
             payload: PathBuf::new(),
             keys: PathBuf::new(),
+            release: None,
             nonce: AtomicU64::new(0),
         }
     }

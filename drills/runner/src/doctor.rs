@@ -783,6 +783,9 @@ fn read_the_window(
         home: PathBuf::from("/Users").join(user),
         payload: PathBuf::from(crate::real::SHARE),
         churn: frozen,
+        // A harvest runs no scenario and installs nothing: what it
+        // reads is the machine moving on its own.
+        release: None,
     };
     let machine = crate::machine::Machine::new(
         "churn",

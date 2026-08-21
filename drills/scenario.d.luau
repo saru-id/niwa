@@ -45,6 +45,12 @@ export type RunOptions = {
 -- site prints. `version` and `base` are `NIWA_VERSION` and
 -- `NIWA_RELEASE_BASE`; `config` is the one documented argument.
 --
+-- `base` takes a URL, reached as written. The one word that is not a
+-- URL is `drills:release`, which is the release this run serves out
+-- of the binary under test: it holds the port the run took, so it is
+-- the one address a scenario cannot spell. A scenario that names it
+-- and no version installs the version that binary reports.
+--
 -- `tty` reads as it does on a run. The installer walks on with a
 -- terminal and prints the steps without one, and it decides which by
 -- opening `/dev/tty`.
