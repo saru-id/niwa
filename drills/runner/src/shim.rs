@@ -9,12 +9,18 @@
 //! writes what it did and what it refused into the machine's control
 //! directory instead, where the runner reads it between steps and a
 //! person reads it on a machine a failure kept.
+//!
+//! Called by its own name with `--probe`, it answers for the machine
+//! it stands on instead of for a tool. That is how a machine the
+//! runner cannot read in process gets read: the same code, run where
+//! the machine is.
 
 mod inventory;
+mod probe;
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -52,6 +58,13 @@ fn main() -> ExitCode {
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
 
+    // The probe is the shim's other role: it answers for the machine
+    // it is standing on rather than for a tool. It comes first
+    // because it is asked by name and never through a symlink, so no
+    // machine's control directory is involved.
+    if args == ["--probe"] {
+        return probed();
+    }
     // A shim that finds no control directory is standing on a PATH
     // outside a drill machine, and never acts like the tool it is
     // named after.
@@ -68,6 +81,42 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(happened) => refuse(&tool, &args, &happened, Some(&control)),
     }
+}
+
+/// Answer one question about the machine this shim is standing on:
+/// the request as JSON on stdin, the answer as JSON on stdout.
+///
+/// The runner asks a machine it holds in process by calling the same
+/// function directly, so both hosts answer one question with the same
+/// bytes. `probe.rs` holds the test that says so.
+fn probed() -> ExitCode {
+    let mut asked = String::new();
+    if let Err(error) = std::io::stdin().read_to_string(&mut asked) {
+        return unprobed(&format!("the request was not read: {error}"));
+    }
+    let request: probe::Request = match serde_json::from_str(&asked) {
+        Ok(request) => request,
+        Err(error) => return unprobed(&format!("`{}` is no request: {error}", asked.trim())),
+    };
+    match serde_json::to_string(&probe::answer(&request)) {
+        Ok(answered) => {
+            println!("{answered}");
+            let _ = std::io::stdout().flush();
+            ExitCode::SUCCESS
+        }
+        Err(error) => unprobed(&format!("the answer did not render: {error}")),
+    }
+}
+
+/// The four questions, in order. A probe that cannot answer must
+/// never print half an answer: the runner would read it as what the
+/// machine holds.
+fn unprobed(happened: &str) -> ExitCode {
+    eprintln!("✗ answering for the machine this shim stands on");
+    eprintln!("  {happened}");
+    eprintln!("  ask again with one probe request as JSON on stdin");
+    eprintln!("  nothing was done: the machine was not read");
+    ExitCode::from(REFUSED)
 }
 
 /// Answer one invocation from the machine's contracts.

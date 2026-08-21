@@ -13,6 +13,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use contract::Contracts;
 use laws::Cited;
+use machine::World;
 
 mod calls;
 mod contract;
@@ -23,9 +24,10 @@ mod harvest;
 mod inventory;
 mod laws;
 mod luau;
+mod machine;
+mod probe;
 mod report;
 mod retire;
-mod sandbox;
 mod scenario;
 mod spawn;
 
@@ -101,12 +103,6 @@ enum Verb {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum World {
-    Stub,
-    Real,
-}
-
 #[derive(Clone, Copy, ValueEnum)]
 enum Citations {
     Json,
@@ -121,10 +117,6 @@ fn main() -> ExitCode {
             generated,
             seed,
         } => {
-            if world == World::Real {
-                refuse_real_world();
-                return ExitCode::FAILURE;
-            }
             if filter.is_some() && citations.is_some() {
                 refuse_filtered_citations();
                 return ExitCode::FAILURE;
@@ -147,14 +139,14 @@ fn main() -> ExitCode {
                 // citation block from it would be a claim about all
                 // of them. A generated run prints none either: what a
                 // batch reads is a bug hunt, never evidence.
-                Ok(scenarios) => run(&scenarios, !generated && filter.is_none(), citations),
+                Ok(scenarios) => run(&scenarios, !generated && filter.is_none(), citations, world),
                 Err(refusal) => {
                     eprintln!("{refusal}");
                     ExitCode::FAILURE
                 }
             }
         }
-        Verb::Replay { file } => run(&[file], false, None),
+        Verb::Replay { file } => run(&[file], false, None, World::Stub),
         Verb::Generate { seed, count, into } => generate(&seed, count, into.as_deref()),
         Verb::Harvest { into, check } => harvest(into.as_deref(), check),
         Verb::Retire { drill, all } => retire(drill.as_deref(), all),
@@ -327,7 +319,7 @@ fn harvest(into: Option<&Path>, check: bool) -> ExitCode {
     }
 }
 
-fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>) -> ExitCode {
+fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>, world: World) -> ExitCode {
     let (niwa, contracts) = match equipment() {
         Ok(held) => held,
         Err(refusal) => {
@@ -349,7 +341,7 @@ fn run(scenarios: &[PathBuf], whole: bool, citations: Option<Citations>) -> Exit
         for path in scenarios {
             workers.push(scope.spawn(|| {
                 let started = Instant::now();
-                (one(path, &niwa, &contracts), started.elapsed())
+                (one(path, &niwa, &contracts, world), started.elapsed())
             }));
         }
         workers
@@ -530,10 +522,10 @@ struct Answered {
 }
 
 /// One scenario, from file to verdict.
-fn one(path: &Path, niwa: &Path, contracts: &Contracts) -> Result<Answered, String> {
+fn one(path: &Path, niwa: &Path, contracts: &Contracts, world: World) -> Result<Answered, String> {
     let named = shown(path);
     let scenario = scenario::load(path).map_err(|detail| report::unreadable(&named, &detail))?;
-    let judged = execute::scenario(&scenario, &named, niwa, contracts)?;
+    let judged = execute::scenario(&scenario, &named, niwa, contracts, world)?;
     Ok(Answered {
         id: scenario.id,
         cites: scenario.cites,
@@ -636,15 +628,6 @@ fn without_shim(shim: &Path) -> String {
          nothing was touched",
         shim.display()
     )
-}
-
-/// The four questions, in order: the real world is a later tier and
-/// says so rather than running the stub world under its name.
-fn refuse_real_world() {
-    eprintln!("✗ running the scenarios against a real machine");
-    eprintln!("  the real-world adapter is not built at this version");
-    eprintln!("  run the same command without --world real");
-    eprintln!("  nothing was touched");
 }
 
 /// A generated case cites nothing, and a document made from a batch

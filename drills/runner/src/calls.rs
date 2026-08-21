@@ -6,9 +6,8 @@
 //! stands when its turn comes: a query placed after step six sees
 //! step six's calls and nothing later.
 
-use std::path::Path;
-
 use crate::inventory::Call;
+use crate::machine::Machine;
 use crate::report::Trouble;
 
 /// One question about the ledger.
@@ -39,8 +38,13 @@ impl Check {
 }
 
 /// Answer one query against the machine's ledger.
-pub fn assert(control: &Path, pattern: Option<&str>, check: &Check) -> Result<(), Trouble> {
-    let ledger = read(control)?;
+pub fn assert(machine: &Machine, pattern: Option<&str>, check: &Check) -> Result<(), Trouble> {
+    let ledger = read(&machine.ledger().map_err(|happened| {
+        Trouble::plain(
+            happened,
+            "the machine answers for the calls niwa made on it".to_string(),
+        )
+    })?)?;
     match check {
         Check::Count(times) => count(&ledger, pattern, *times),
         Check::Before(other) => before(&ledger, pattern, other),
@@ -70,15 +74,15 @@ pub fn unknown(pattern: Option<&str>, check: &Check, tools: &[&str]) -> Option<S
         .next()
 }
 
-/// What niwa asked the machine for.
+/// What niwa asked the machine for, out of the ledger the machine
+/// answered with.
 ///
 /// A line that will not read back is a red gate: an answer drawn from
 /// a ledger the runner only partly understood would be worse than no
 /// answer. A line the scenario's own hand wrote is dropped: an `sh`
 /// step is the scenario moving the machine, not niwa, and counting it
 /// would make one ledger answer for two hands.
-pub fn read(control: &Path) -> Result<Vec<Call>, Trouble> {
-    let held = std::fs::read_to_string(control.join("calls.log")).unwrap_or_default();
+pub fn read(held: &str) -> Result<Vec<Call>, Trouble> {
     let mut ledger = Vec::new();
     for line in held.lines() {
         let call = serde_json::from_str::<Call>(line).map_err(|error| {
@@ -379,15 +383,13 @@ mod tests {
     /// for, and the ledger a query reads holds only the second.
     #[test]
     fn the_hands_own_calls_are_not_in_the_ledger_a_query_reads() {
-        let machine = tempfile::tempdir().unwrap();
         let mut byhand = call("brew", &["install", "hello"], 1);
         byhand.hand = true;
         let lines = [byhand, call("brew", &["install", "hello"], 2)]
             .iter()
             .map(|call| serde_json::to_string(call).unwrap() + "\n")
             .collect::<String>();
-        std::fs::write(machine.path().join("calls.log"), lines).unwrap();
-        let ledger = read(machine.path()).ok().unwrap();
+        let ledger = read(&lines).ok().unwrap();
         assert_eq!(ledger.len(), 1);
         assert_eq!(ledger[0].step, 2);
     }

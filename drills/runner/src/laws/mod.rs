@@ -16,11 +16,11 @@ pub mod snapshot;
 
 use std::time::Duration;
 
+use crate::machine::Machine;
+use crate::probe::Mark;
 use crate::report::Trouble;
-use crate::sandbox::Sandbox;
 use crate::scenario::Step;
 use crate::spawn;
-use snapshot::Mark;
 
 /// One law, and the rows that bound it.
 pub struct Law {
@@ -265,7 +265,7 @@ struct Injected {
 /// nothing where the step printed nothing. L4 reads the screens the
 /// plan steps left.
 pub fn judge(
-    sandbox: &Sandbox,
+    machine: &Machine,
     steps: &[Step],
     marks: &[Mark],
     screens: &[Option<String>],
@@ -276,16 +276,16 @@ pub fn judge(
             "a mark is taken before the first step".to_string(),
         )
     })?;
-    sandbox
+    machine
         .at_step(0, None)
         .map_err(|happened| Trouble::plain(happened, "the laws meet a healed world".to_string()))?;
     // A scenario that uninstalled niwa left no binary to ask. The
     // laws that read an injected verb say so, rather than reporting a
     // machine that could not answer.
-    let injected = if sandbox.niwa().exists() {
+    let injected = if machine.niwa().exists() {
         Some((
-            inject(sandbox, &["plan", "--json"])?,
-            inject(sandbox, &["doctor"])?,
+            inject(machine, &["plan", "--json"])?,
+            inject(machine, &["doctor"])?,
         ))
     } else {
         None
@@ -788,11 +788,11 @@ fn spoken(changes: &[snapshot::Change]) -> String {
 }
 
 /// One verb the law pass runs, on the machine as it stands.
-fn inject(sandbox: &Sandbox, argv: &[&str]) -> Result<Injected, Trouble> {
-    let mut command = sandbox.command();
+fn inject(machine: &Machine, argv: &[&str]) -> Result<Injected, Trouble> {
+    let mut command = machine.command();
     command.args(argv);
     let transcript = spawn::converse(command, &[], INJECTED)?;
-    let after = snapshot::take(sandbox.root()).map_err(|happened| {
+    let after = machine.mark().map_err(|happened| {
         Trouble::plain(
             happened,
             "the machine can be read after every injected verb".to_string(),
@@ -835,6 +835,16 @@ mod tests {
 
     use super::*;
 
+    /// The mark of a tree, as the machine's own probe answers it.
+    fn take(root: &Path) -> Mark {
+        match crate::probe::answer(&crate::probe::Request::Mark {
+            root: root.display().to_string(),
+        }) {
+            crate::probe::Response::Mark(mark) => mark.unwrap(),
+            _ => panic!("the probe answered a different question"),
+        }
+    }
+
     /// A machine holding the named paths under its home, and the mark
     /// of it.
     fn machine(paths: &[&str]) -> (tempfile::TempDir, Mark) {
@@ -842,7 +852,7 @@ mod tests {
         for path in paths {
             lay(root.path(), path);
         }
-        let mark = snapshot::take(root.path()).unwrap();
+        let mark = take(root.path());
         (root, mark)
     }
 
@@ -907,7 +917,7 @@ mod tests {
         for path in paths {
             lay(root.path(), path);
         }
-        let mark = snapshot::take(root.path()).unwrap();
+        let mark = take(root.path());
         (root, mark)
     }
 
@@ -959,9 +969,9 @@ mod tests {
     #[test]
     fn a_second_apply_that_moved_the_machine_violates_l1() {
         let (root, first) = machine(&[".zshrc"]);
-        let second = snapshot::take(root.path()).unwrap();
+        let second = take(root.path());
         lay(root.path(), ".hushlogin");
-        let third = snapshot::take(root.path()).unwrap();
+        let third = take(root.path());
         assert_eq!(
             violation(&idempotent(&[apply(0), apply(0)], &[first, second, third])),
             "step 2 changed + ~/.hushlogin"
@@ -972,9 +982,9 @@ mod tests {
     #[test]
     fn a_second_apply_that_only_archived_is_judged() {
         let (root, first) = machine(&[".zshrc", ".local/state/niwa/journal.json"]);
-        let second = snapshot::take(root.path()).unwrap();
+        let second = take(root.path());
         lay(root.path(), ".local/state/niwa/archive/1/zshrc");
-        let third = snapshot::take(root.path()).unwrap();
+        let third = take(root.path());
         assert!(judged(
             &idempotent(&[apply(0), apply(0)], &[first, second, third]),
             &["C01-01"]
@@ -986,11 +996,11 @@ mod tests {
     #[test]
     fn a_plan_between_two_applies_leaves_them_adjacent() {
         let (root, first) = machine(&[".zshrc"]);
-        let second = snapshot::take(root.path()).unwrap();
-        let third = snapshot::take(root.path()).unwrap();
-        let fourth = snapshot::take(root.path()).unwrap();
+        let second = take(root.path());
+        let third = take(root.path());
+        let fourth = take(root.path());
         lay(root.path(), ".hushlogin");
-        let fifth = snapshot::take(root.path()).unwrap();
+        let fifth = take(root.path());
         let steps = [apply(0), assertion(), planning(0), apply(0)];
         let marks = [first, second, third, fourth, fifth];
         assert!(
@@ -1024,9 +1034,9 @@ mod tests {
     fn an_undo_after_a_forced_apply_is_still_a_pair() {
         let (root, first) = machine(&[]);
         lay(root.path(), ".written-by-the-apply");
-        let second = snapshot::take(root.path()).unwrap();
+        let second = take(root.path());
         std::fs::remove_file(root.path().join("home/.written-by-the-apply")).unwrap();
-        let third = snapshot::take(root.path()).unwrap();
+        let third = take(root.path());
         let forced = run(&["niwa", "apply", "--yes", "--force"], 0);
         assert!(judged(
             &restored(&[forced, undo()], &[first, second, third]),
@@ -1086,8 +1096,8 @@ mod tests {
     fn an_undo_that_left_the_applys_file_violates_l2() {
         let (root, first) = machine(&[]);
         lay(root.path(), ".written-by-the-apply");
-        let second = snapshot::take(root.path()).unwrap();
-        let third = snapshot::take(root.path()).unwrap();
+        let second = take(root.path());
+        let third = take(root.path());
         assert_eq!(
             violation(&restored(&[apply(0), undo()], &[first, second, third])),
             "the undo at step 2 left + ~/.written-by-the-apply of the apply at step 1"
@@ -1098,9 +1108,9 @@ mod tests {
     fn an_undo_that_put_the_machine_back_is_judged() {
         let (root, first) = machine(&[]);
         lay(root.path(), ".written-by-the-apply");
-        let second = snapshot::take(root.path()).unwrap();
+        let second = take(root.path());
         std::fs::remove_file(root.path().join("home/.written-by-the-apply")).unwrap();
-        let third = snapshot::take(root.path()).unwrap();
+        let third = take(root.path());
         assert!(judged(
             &restored(&[apply(0), undo()], &[first, second, third]),
             &["C09-03"]
@@ -1118,8 +1128,8 @@ mod tests {
     #[test]
     fn an_uninstall_that_left_the_binary_violates_l6() {
         let (root, first) = lived_in();
-        let before = snapshot::take(root.path()).unwrap();
-        let after = snapshot::take(root.path()).unwrap();
+        let before = take(root.path());
+        let after = take(root.path());
         assert_eq!(
             violation(&uninstalled(
                 &[apply(0), uninstall()],
@@ -1132,10 +1142,10 @@ mod tests {
     #[test]
     fn an_uninstall_that_took_the_journal_violates_l6() {
         let (root, first) = lived_in();
-        let before = snapshot::take(root.path()).unwrap();
+        let before = take(root.path());
         std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
         std::fs::remove_dir_all(root.path().join("home/.local/state/niwa")).unwrap();
-        let after = snapshot::take(root.path()).unwrap();
+        let after = take(root.path());
         assert_eq!(
             violation(&uninstalled(
                 &[apply(0), uninstall()],
@@ -1151,10 +1161,10 @@ mod tests {
     fn an_uninstall_that_took_a_file_the_case_made_violates_l6() {
         let (root, first) = lived_in();
         lay(root.path(), ".made-by-the-apply");
-        let before = snapshot::take(root.path()).unwrap();
+        let before = take(root.path());
         std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
         std::fs::remove_file(root.path().join("home/.made-by-the-apply")).unwrap();
-        let after = snapshot::take(root.path()).unwrap();
+        let after = take(root.path());
         assert_eq!(
             violation(&uninstalled(
                 &[apply(0), uninstall()],
@@ -1168,10 +1178,10 @@ mod tests {
     fn an_uninstall_that_took_only_niwa_is_judged() {
         let (root, first) = lived_in();
         lay(root.path(), ".local/share/niwa/types.luau");
-        let before = snapshot::take(root.path()).unwrap();
+        let before = take(root.path());
         std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
         std::fs::remove_dir_all(root.path().join("home/.local/share/niwa")).unwrap();
-        let after = snapshot::take(root.path()).unwrap();
+        let after = take(root.path());
         assert!(judged(
             &uninstalled(&[apply(0), uninstall()], &[first, before, after]),
             &["C11-04", "C13-02"]
@@ -1196,9 +1206,9 @@ mod tests {
     fn an_uninstall_that_left_the_watcher_violates_l6() {
         let (root, first) = lived_in();
         lay(root.path(), "Library/LaunchAgents/rs.niwa.watcher.plist");
-        let before = snapshot::take(root.path()).unwrap();
+        let before = take(root.path());
         std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
-        let after = snapshot::take(root.path()).unwrap();
+        let after = take(root.path());
         assert_eq!(
             violation(&uninstalled(
                 &[apply(0), uninstall()],
@@ -1214,14 +1224,14 @@ mod tests {
     fn an_uninstall_that_took_another_agent_violates_l6() {
         let (root, first) = lived_in();
         lay(root.path(), "Library/LaunchAgents/com.example.backup.plist");
-        let before = snapshot::take(root.path()).unwrap();
+        let before = take(root.path());
         std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
         std::fs::remove_file(
             root.path()
                 .join("home/Library/LaunchAgents/com.example.backup.plist"),
         )
         .unwrap();
-        let after = snapshot::take(root.path()).unwrap();
+        let after = take(root.path());
         assert_eq!(
             violation(&uninstalled(
                 &[apply(0), uninstall()],
@@ -1236,9 +1246,9 @@ mod tests {
     #[test]
     fn a_purge_that_kept_the_journal_violates_l6() {
         let (root, first) = lived_in();
-        let before = snapshot::take(root.path()).unwrap();
+        let before = take(root.path());
         std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
-        let after = snapshot::take(root.path()).unwrap();
+        let after = take(root.path());
         let purge = run(&["niwa", "uninstall", "--purge"], 0);
         assert_eq!(
             violation(&uninstalled(&[apply(0), purge], &[first, before, after])),
@@ -1266,10 +1276,10 @@ mod tests {
     #[test]
     fn a_pending_plan_whose_apply_changed_nothing_violates_l4() {
         let (root, first) = machine(&[".zshrc"]);
-        let second = snapshot::take(root.path()).unwrap();
-        let third = snapshot::take(root.path()).unwrap();
-        let last = snapshot::take(root.path()).unwrap();
-        let plan = injected(2, "", snapshot::take(root.path()).unwrap());
+        let second = take(root.path());
+        let third = take(root.path());
+        let last = take(root.path());
+        let plan = injected(2, "", take(root.path()));
         assert_eq!(
             violation(&prediction(
                 &[planning(2), apply(0)],
@@ -1289,10 +1299,10 @@ mod tests {
     #[test]
     fn a_pending_plan_promising_no_path_is_judged_when_nothing_moved() {
         let (root, first) = machine(&[".netrc"]);
-        let second = snapshot::take(root.path()).unwrap();
-        let third = snapshot::take(root.path()).unwrap();
-        let last = snapshot::take(root.path()).unwrap();
-        let plan = injected(2, "", snapshot::take(root.path()).unwrap());
+        let second = take(root.path());
+        let third = take(root.path());
+        let last = take(root.path());
+        let plan = injected(2, "", take(root.path()));
         assert!(judged(
             &prediction(
                 &[planning(2), apply(0)],
@@ -1308,11 +1318,11 @@ mod tests {
     #[test]
     fn an_in_sync_plan_whose_apply_moved_the_machine_violates_l4() {
         let (root, first) = machine(&[".zshrc"]);
-        let second = snapshot::take(root.path()).unwrap();
+        let second = take(root.path());
         lay(root.path(), ".hushlogin");
-        let third = snapshot::take(root.path()).unwrap();
-        let last = snapshot::take(root.path()).unwrap();
-        let plan = injected(0, "", snapshot::take(root.path()).unwrap());
+        let third = take(root.path());
+        let last = take(root.path());
+        let plan = injected(0, "", take(root.path()));
         assert_eq!(
             violation(&prediction(
                 &[planning(0), apply(0)],
@@ -1328,11 +1338,11 @@ mod tests {
     #[test]
     fn a_pending_plan_whose_apply_moved_the_machine_is_judged() {
         let (root, first) = machine(&[".zshrc"]);
-        let second = snapshot::take(root.path()).unwrap();
+        let second = take(root.path());
         lay(root.path(), ".hushlogin");
-        let third = snapshot::take(root.path()).unwrap();
-        let last = snapshot::take(root.path()).unwrap();
-        let plan = injected(2, "", snapshot::take(root.path()).unwrap());
+        let third = take(root.path());
+        let last = take(root.path());
+        let plan = injected(2, "", take(root.path()));
         assert!(judged(
             &prediction(
                 &[planning(2), apply(0)],
@@ -1432,7 +1442,7 @@ mod tests {
     fn a_plan_that_laid_an_effect_violates_l4() {
         let (root, before) = machine(&[".zshrc"]);
         lay(root.path(), ".hushlogin");
-        let plan = injected(2, "", snapshot::take(root.path()).unwrap());
+        let plan = injected(2, "", take(root.path()));
         assert_eq!(
             violation(&prediction(&[], &[], &[], &before, Some(&plan))),
             "the injected plan changed + ~/.hushlogin"
@@ -1445,7 +1455,7 @@ mod tests {
     fn a_plan_that_only_moved_niwas_bookkeeping_is_judged() {
         let (root, before) = machine(&[".zshrc", ".local/state/niwa/journal.json"]);
         lay(root.path(), ".local/state/niwa/digest.json");
-        let plan = injected(2, "", snapshot::take(root.path()).unwrap());
+        let plan = injected(2, "", take(root.path()));
         assert!(judged(
             &prediction(&[], &[], &[], &before, Some(&plan)),
             &["C07-01"]
@@ -1468,7 +1478,7 @@ mod tests {
         let (root, after_plan) = machine(&[".zshrc"]);
         lay(root.path(), ".hushlogin");
         let plan = injected(0, "", after_plan);
-        let doctor = injected(0, "", snapshot::take(root.path()).unwrap());
+        let doctor = injected(0, "", take(root.path()));
         assert_eq!(
             violation(&health(&plan, &doctor)),
             "niwa doctor changed + ~/.hushlogin"
