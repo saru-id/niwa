@@ -14,9 +14,10 @@
 -- apply nobody watched refuses a tree somebody was still editing.
 -- That refusal is the reason the commits are here and not tidiness.
 --
--- The last step boots the agent out. It fires every minute, and the
--- laws read the machine after the last step; an agent still applying
--- underneath them would be a second hand on the machine.
+-- The agent is booted out before the last reading. It fires every
+-- minute, and both a step that only asks and the laws after the last
+-- step need a machine nothing else is writing to; an agent still
+-- applying underneath either would be a second hand on the machine.
 return scenario {
 	name = "unattended-converge",
 	cites = { "C08-15", "C11-02" },
@@ -99,10 +100,13 @@ return scenario {
 			echo "the agent never converged the machine"
 			exit 1]],
 
-		-- 12
-		expect.file("~/.converged"):contains("declared"),
-
-		-- 13 · the laws meet a machine nothing else is applying to
+		-- 12 · the agent goes before anything only asks the machine
+		--      questions. It applies every minute, and a step that
+		--      asks has to find the machine standing still; the laws
+		--      after the last step need the same.
 		sh [[launchctl bootout "gui/$(id -u)/rs.niwa.drill.converge"]],
+
+		-- 13
+		expect.file("~/.converged"):contains("declared"),
 	},
 }
