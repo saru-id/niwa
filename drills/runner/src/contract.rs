@@ -18,10 +18,11 @@ use crate::inventory::{
 use crate::luau;
 use crate::scenario::Binding;
 
-/// The facts every template may name, whatever the tool. `{uid}` is
-/// the user id that owns the machine's home; `{brew_prefix}` is the
-/// package prefix the machine's environment points at.
-const MACHINE_FACTS: [&str; 2] = ["uid", "brew_prefix"];
+/// The facts every template may name, whatever the tool. `{home}` is
+/// the machine's home directory, `{uid}` the user id that owns it, and
+/// `{brew_prefix}` the package prefix the machine's environment points
+/// at.
+const MACHINE_FACTS: [&str; 3] = ["home", "uid", "brew_prefix"];
 
 /// The refusals a behavior can speak with. One name per behavior that
 /// says anything, so a contract cannot carry words nothing reaches.
@@ -244,6 +245,15 @@ fn vocabulary(lua: &mlua::Lua) -> mlua::Result<Table> {
             Ok(effect)
         })?,
     )?;
+    fs.set(
+        "remove",
+        lua.create_function(|lua, path: String| {
+            let effect = lua.create_table()?;
+            effect.set("kind", "remove")?;
+            effect.set("path", path)?;
+            Ok(effect)
+        })?,
+    )?;
     words.set("fs", fs)?;
     Ok(words)
 }
@@ -277,14 +287,13 @@ fn read(header: &Table, id: &str) -> Result<Tool, String> {
 }
 
 /// The names a template may hold before any entry binds a word: the
-/// machine's own facts, and every fixture that is a single word.
+/// machine's own facts, and every fixture the tool names. A fixture
+/// that is one word stands for that word; a list stands for its words
+/// one per line, which is the shape a tool that answers with a list
+/// prints.
 fn machine_facts(fixtures: &BTreeMap<String, Fixture>) -> BTreeSet<String> {
     let mut facts: BTreeSet<String> = MACHINE_FACTS.iter().map(ToString::to_string).collect();
-    for (name, fixture) in fixtures {
-        if matches!(fixture, Fixture::Word(_)) {
-            facts.insert(name.clone());
-        }
-    }
+    facts.extend(fixtures.keys().cloned());
     facts
 }
 
@@ -344,6 +353,10 @@ fn refusals_of(
                 ),
             ));
         }
+        // A refusal answers instead of the entry, so it never lays an
+        // effect: a wounded tool that changed the machine would be
+        // the scenario proving the opposite of what it declared.
+        luau::only(&held, &["exit", "stdout", "stderr"], "a refusal", id)?;
         refusals.insert(
             name.clone(),
             respond_of(&held, facts, &format!("refusal {name}"), id)?,
@@ -436,7 +449,7 @@ fn entry_of(
     luau::only(
         entry,
         &[
-            "name", "cite", "argv", "types", "respond", "each", "item", "exit",
+            "name", "cite", "argv", "types", "respond", "each", "split", "item", "exit",
         ],
         "an entry",
         id,
@@ -498,7 +511,15 @@ fn answer_of(
             id,
             &format!("entry {name} both responds and answers per item; it does one or the other"),
         )),
-        (None, Some(table)) => says_of(&table, fixtures, facts, name, id),
+        (None, Some(table)) => {
+            if entry.contains_key("split").unwrap_or(false) {
+                return Err(luau::broke(
+                    id,
+                    &format!("entry {name} splits, and only an entry answering per item does"),
+                ));
+            }
+            says_of(&table, fixtures, facts, name, id)
+        }
         (Some(label), None) => each_of(entry, &label, fixtures, facts, name, id),
         (None, None) => Err(luau::broke(
             id,
@@ -509,6 +530,8 @@ fn answer_of(
 
 /// `respond = { exit = 0 }` is one answer; a list of clauses is an
 /// answer per condition, and the first whose condition holds wins.
+/// Either shape may lay an effect: `brew services start` writes the
+/// plist its own check reads back, and the invocation is not batched.
 fn says_of(
     table: &Table,
     fixtures: &BTreeMap<String, Fixture>,
@@ -516,25 +539,24 @@ fn says_of(
     name: &str,
     id: &str,
 ) -> Result<Answer, String> {
+    let known = ["when", "exit", "stdout", "stderr", "effect"];
     if table.raw_len() == 0 {
+        luau::only(table, &known[1..], "an answer", id)?;
         return Ok(Answer::Says(vec![Clause {
             when: Predicate::Otherwise,
             respond: respond_of(table, facts, &format!("entry {name}"), id)?,
+            effect: effects_of(table, facts, name, id)?,
         }]));
     }
     let mut clauses = Vec::new();
     for clause in table.sequence_values::<Table>() {
         let clause =
             clause.map_err(|error| luau::broke(id, &format!("entry {name}: respond: {error}")))?;
-        luau::only(
-            &clause,
-            &["when", "exit", "stdout", "stderr"],
-            "a clause",
-            id,
-        )?;
+        luau::only(&clause, &known, "a clause", id)?;
         clauses.push(Clause {
             when: predicate_of(&clause, fixtures, facts, name, id)?,
             respond: respond_of(&clause, facts, &format!("entry {name}"), id)?,
+            effect: effects_of(&clause, facts, name, id)?,
         });
     }
     ends_open(clauses.iter().map(|clause| &clause.when), name, id)?;
@@ -552,9 +574,23 @@ fn each_of(
     let listed: Table = entry
         .get("item")
         .map_err(|error| luau::broke(id, &format!("entry {name} needs item: {error}")))?;
+    let split = entry
+        .get::<Option<String>>("split")
+        .map_err(|error| luau::broke(id, &format!("entry {name}: split: {error}")))?;
+    if split.as_ref().is_some_and(String::is_empty) {
+        return Err(luau::broke(
+            id,
+            &format!("entry {name} splits on nothing, and a separator is at least one character"),
+        ));
+    }
     // Inside an item clause the word being answered about is `{item}`.
+    // An entry that splits answers about two halves of it, and the
+    // second is `{item_tail}`.
     let mut facts = facts.clone();
     facts.insert("item".to_string());
+    if split.is_some() {
+        facts.insert("item_tail".to_string());
+    }
     let mut clauses = Vec::new();
     for clause in listed.sequence_values::<Table>() {
         let clause =
@@ -582,6 +618,7 @@ fn each_of(
     luau::only(&exit, &["ok", "any_failed"], "an exit", id)?;
     Ok(Answer::Each {
         label: label.to_string(),
+        split,
         clauses,
         ok: code_of(&exit, "ok", name, id)?,
         any_failed: code_of(&exit, "any_failed", name, id)?,
@@ -656,15 +693,20 @@ fn effects_of(
         let effect =
             effect.map_err(|error| luau::broke(id, &format!("entry {name}: effect: {error}")))?;
         let kind = luau::text(&effect, "kind", "an effect", id)?;
-        if kind != "write" {
-            return Err(luau::broke(
-                id,
-                &format!("entry {name}: {kind} is no effect"),
-            ));
-        }
-        effects.push(Effect::Write {
-            path: template(&effect, "path", facts, &format!("entry {name}"), id)?,
-            content: template(&effect, "content", facts, &format!("entry {name}"), id)?,
+        let whose = format!("entry {name}");
+        let path = template(&effect, "path", facts, &whose, id)?;
+        effects.push(match kind.as_str() {
+            "write" => Effect::Write {
+                path,
+                content: template(&effect, "content", facts, &whose, id)?,
+            },
+            "remove" => Effect::Remove { path },
+            other => {
+                return Err(luau::broke(
+                    id,
+                    &format!("entry {name}: {other} is no effect"),
+                ));
+            }
         });
     }
     Ok(effects)
@@ -1102,6 +1144,80 @@ mod tests {
         );
         assert!(
             refusal(&source).contains("the last condition is `otherwise`"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    /// An invocation that is not batched still changes the machine:
+    /// `brew services start` writes the plist its own check reads.
+    #[test]
+    fn a_whole_invocation_may_lay_an_effect() {
+        let source = header(
+            "\tentries = { entry {\n\
+             \t\tname = \"x\", cite = \"src/services.rs:brew_service_start\",\n\
+             \t\targv = { \"services\", \"stop\", \"{formula}\" },\n\
+             \t\trespond = { exit = 0, effect = { fs.remove(\"{home}/{formula}.plist\") } },\n\
+             \t} },",
+        );
+        let tool = evaluate(&source, "brew").unwrap();
+        let Answer::Says(clauses) = &tool.entries[0].answer else {
+            panic!("the entry answers with one clause");
+        };
+        let [Effect::Remove { path }] = clauses[0].effect.as_slice() else {
+            panic!("the clause takes the plist off the machine");
+        };
+        assert_eq!(path, "{home}/{formula}.plist");
+    }
+
+    /// A wounded tool answers instead of the entry, so a refusal that
+    /// laid an effect would be a scenario proving the opposite of what
+    /// it declared.
+    #[test]
+    fn a_refusal_that_names_an_effect_is_refused() {
+        let source = header(
+            "\trefusals = { locked = { exit = 1, effect = {} } },\n\
+             \tentries = {},",
+        );
+        assert!(
+            refusal(&source).contains("unknown key in a refusal: effect"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    /// The separator cuts a word the entry answers about, so an entry
+    /// answering for the whole invocation has nothing to cut.
+    #[test]
+    fn an_entry_that_does_not_answer_per_item_may_not_split() {
+        let source = header(
+            "\tentries = { entry {\n\
+             \t\tname = \"x\", cite = \"src/mise.rs:install\", argv = { \"latest\", \"{request}\" },\n\
+             \t\tsplit = \"@\", respond = { exit = 0 },\n\
+             \t} },",
+        );
+        assert!(
+            refusal(&source).contains("splits, and only an entry answering per item does"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    /// `{item_tail}` is what the separator cut off, so an entry with
+    /// no separator names nothing by that word.
+    #[test]
+    fn the_tail_of_an_item_needs_a_separator_to_exist() {
+        let source = header(
+            "\tentries = { entry {\n\
+             \t\tname = \"x\", cite = \"src/mise.rs:install\",\n\
+             \t\targv = { \"use\", \"--global\", \"{requests...}\" },\n\
+             \t\teach = \"requests\",\n\
+             \t\titem = { { when = otherwise, stderr = \"{item_tail}\" } },\n\
+             \t\texit = { ok = 0, any_failed = 1 },\n\
+             \t} },",
+        );
+        assert!(
+            refusal(&source).contains("stderr names {item_tail}"),
             "{}",
             refusal(&source)
         );

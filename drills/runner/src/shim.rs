@@ -356,16 +356,24 @@ fn uid(control: &Path) -> Option<u32> {
 fn facts(tool: &Tool, bound: &Bindings, uid: u32) -> BTreeMap<String, String> {
     let mut facts = BTreeMap::new();
     facts.insert("uid".to_string(), uid.to_string());
-    if let Some(prefix) = std::env::var_os("HOMEBREW_PREFIX") {
-        facts.insert(
-            "brew_prefix".to_string(),
-            prefix.to_string_lossy().into_owned(),
-        );
+    for (name, variable) in [("home", "HOME"), ("brew_prefix", "HOMEBREW_PREFIX")] {
+        if let Some(held) = std::env::var_os(variable) {
+            facts.insert(name.to_string(), held.to_string_lossy().into_owned());
+        }
     }
     for (name, fixture) in &tool.fixtures {
-        if let Fixture::Word(word) = fixture {
-            facts.insert(name.clone(), word.clone());
-        }
+        // A list is what a tool that answers with a list prints: one
+        // word per line, and nothing at all when it holds none.
+        facts.insert(
+            name.clone(),
+            match fixture {
+                Fixture::Word(word) => word.clone(),
+                Fixture::List(words) => words
+                    .iter()
+                    .flat_map(|word| [word.as_str(), "\n"])
+                    .collect(),
+            },
+        );
     }
     for (label, words) in bound {
         if let [one] = words.as_slice() {
@@ -392,10 +400,15 @@ fn answer(
                 }
             }
             let clause = spoken.ok_or_else(|| format!("entry {} answered nothing", entry.name))?;
+            for effect in &clause.effect {
+                lay(effect, facts)
+                    .map_err(|error| format!("entry {} left nothing: {error}", entry.name))?;
+            }
             reply(&clause.respond, facts)
         }
         Answer::Each {
             label,
+            split,
             clauses,
             ok,
             any_failed,
@@ -407,7 +420,11 @@ fn answer(
             let mut said = String::new();
             for word in words {
                 let mut facts = facts.clone();
-                facts.insert("item".to_string(), word.clone());
+                let (head, tail) = cut(word, split.as_deref());
+                facts.insert("item".to_string(), head);
+                if split.is_some() {
+                    facts.insert("item_tail".to_string(), tail);
+                }
                 let mut spoken = None;
                 for clause in clauses {
                     if holds(&clause.when, tool, &facts)? {
@@ -463,9 +480,19 @@ fn holds(when: &Predicate, tool: &Tool, facts: &BTreeMap<String, String>) -> Res
     }
 }
 
+/// The word an item clause answers about, and what the entry's
+/// separator cuts off the end of it. A word holding no separator is
+/// the whole head, and the tail is nothing.
+fn cut(word: &str, split: Option<&str>) -> (String, String) {
+    let Some((head, tail)) = split.and_then(|held| word.split_once(held)) else {
+        return (word.to_string(), String::new());
+    };
+    (head.to_string(), tail.to_string())
+}
+
 /// A real install leaves a receipt, and niwa reads the receipt rather
 /// than the installer's exit code. An effect is how a contract leaves
-/// one.
+/// one, and how an uninstall takes it away again.
 fn lay(effect: &Effect, facts: &BTreeMap<String, String>) -> Result<(), String> {
     match effect {
         Effect::Write { path, content } => {
@@ -474,6 +501,20 @@ fn lay(effect: &Effect, facts: &BTreeMap<String, String>) -> Result<(), String> 
                 std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
             std::fs::write(path, filled(content, facts)?).map_err(|error| error.to_string())
+        }
+        Effect::Remove { path } => {
+            let path = PathBuf::from(filled(path, facts)?);
+            // A path that is not there is already gone, which is what
+            // an uninstall of something absent leaves behind.
+            let Ok(held) = std::fs::symlink_metadata(&path) else {
+                return Ok(());
+            };
+            if held.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            }
+            .map_err(|error| error.to_string())
         }
     }
 }
@@ -716,6 +757,45 @@ mod tests {
         let facts = machine(&[("uid", "502")]);
         let refused = filled("Cellar/{item}", &facts).unwrap_err();
         assert!(refused.contains("answers {item}"), "{refused}");
+    }
+
+    /// mise is told `node@lts`, and the tool and the version are two
+    /// facts about one word. A word with no separator is all head.
+    #[test]
+    fn a_split_word_answers_as_two_facts() {
+        assert_eq!(
+            cut("node@lts", Some("@")),
+            ("node".to_string(), "lts".to_string())
+        );
+        assert_eq!(cut("node", Some("@")), ("node".to_string(), String::new()));
+        assert_eq!(
+            cut("node@lts", None),
+            ("node@lts".to_string(), String::new())
+        );
+    }
+
+    /// A tool that answers with a list prints one word per line, and
+    /// a list holding nothing prints nothing at all.
+    #[test]
+    fn a_list_fixture_is_a_stream_of_lines() {
+        let tool = Tool {
+            name: "brew".to_string(),
+            fixtures: [
+                (
+                    "outdated".to_string(),
+                    Fixture::List(vec!["neovim".to_string(), "ripgrep".to_string()]),
+                ),
+                ("nothing".to_string(), Fixture::List(Vec::new())),
+            ]
+            .into_iter()
+            .collect(),
+            refusals: BTreeMap::new(),
+            entries: Vec::new(),
+            knobs: Vec::new(),
+        };
+        let facts = facts(&tool, &Bindings::new(), 501);
+        assert_eq!(facts["outdated"], "neovim\nripgrep\n");
+        assert_eq!(facts["nothing"], "");
     }
 
     #[test]

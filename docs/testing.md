@@ -31,7 +31,8 @@ carve-out is documented here.
   carries neither the developer's machine nor its terminal. An entry
   may also change the machine: a brew install writes the receipt niwa
   goes looking for afterwards, because niwa reads receipts and never
-  a tool's exit code.
+  a tool's exit code, and the uninstall beside it takes that receipt
+  away, because an undo is only as true as what the tool undid.
 - **Snapshots** cover every screen the design mocks, through the one
   output layer.
 - **Simulations** run property-based converge, drift, and undo cycles
@@ -39,6 +40,30 @@ carve-out is documented here.
 
 Anything that genuinely needs a real machine goes in a clearly named
 manual tier that no gate runs.
+
+## What a contract answers with
+
+An entry answers one of two ways. `respond` speaks for the whole
+invocation, either outright or as a list of clauses whose last
+condition is `otherwise`. `each` names the label whose words are
+answered about one at a time, which is the shape a batched install
+takes: brew is asked once and answers about every formula. `split`
+cuts each of those words in two, because mise is told `node@lts` and
+the tool and the version are two facts about one word.
+
+Either shape may carry an `effect`. `fs.write` lays a path and
+`fs.remove` takes one away, so an install leaves the receipt niwa
+reads and the uninstall beside it does not. A refusal carries none: a
+wounded tool answers instead of the entry, and one that changed the
+machine would be a scenario proving the opposite of what it declared.
+
+A contract writes its answers from the machine's own facts rather
+than from anything canned. The facts are `{home}`, `{uid}`,
+`{brew_prefix}`, every word a placeholder bound, and every fixture
+the tool names. A fixture that is one word stands for that word. One
+that is a list stands for its words one per line, which is what a
+tool answering with a list prints, and `fixture_holds` asks whether
+such a list holds a word.
 
 ## Wounded worlds
 

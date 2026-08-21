@@ -41,7 +41,8 @@ const INVENTORY: &str = r#"{
             "Says": [
               {
                 "when": "Otherwise",
-                "respond": { "exit": 0, "stdout": "", "stderr": "" }
+                "respond": { "exit": 0, "stdout": "", "stderr": "" },
+                "effect": []
               }
             ]
           }

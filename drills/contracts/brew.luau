@@ -4,8 +4,9 @@
 --
 -- A real install lays a receipt under the Cellar, and niwa reads that
 -- receipt rather than brew's exit code. So do these entries: an
--- install writes the receipt niwa will go looking for, and a formula
--- the machine has no bottle for writes nothing at all.
+-- install writes the receipt niwa will go looking for, a formula the
+-- machine has no bottle for writes nothing at all, and an uninstall
+-- takes the receipt back off the machine.
 return contract {
 	tool = "brew",
 
@@ -18,6 +19,12 @@ return contract {
 		-- both a bottled and an unbottled name is what a partial
 		-- install is.
 		unbottled = { "broken" },
+		-- Names Homebrew itself no longer serves. A config may still
+		-- declare one, which is the rot `check --upstream` is for.
+		ghosts = { "ghost-formula", "ghost-cask" },
+		-- What this machine has a newer version of. The count is what
+		-- the digest carries and the dashboard renders warm.
+		outdated = { "neovim", "ripgrep" },
 	},
 
 	refusals = {
@@ -89,12 +96,17 @@ return contract {
 			exit = { ok = 0, any_failed = 1 },
 		},
 
+		-- The receipt goes with the formula. An undo that left it
+		-- would leave niwa reading the package as still installed.
 		entry {
 			name = "uninstall-formula",
 			cite = "src/brew.rs:uninstall",
 			argv = { "uninstall", "{formula}" },
 			types = { formula = "name" },
-			respond = { exit = 0 },
+			respond = {
+				exit = 0,
+				effect = { fs.remove("{brew_prefix}/Cellar/{formula}") },
+			},
 		},
 
 		entry {
@@ -102,18 +114,30 @@ return contract {
 			cite = "src/brew.rs:uninstall",
 			argv = { "uninstall", "--cask", "{cask}" },
 			types = { cask = "name" },
-			respond = { exit = 0 },
+			respond = {
+				exit = 0,
+				effect = { fs.remove("{brew_prefix}/Caskroom/{cask}") },
+			},
 		},
 
-		-- Everything the config declares exists upstream. The drill
-		-- world has no network, so this is a fixture, not an answer
-		-- from Homebrew.
+		-- Does Homebrew still serve these? One invocation asks about
+		-- a whole kind, and brew's own error names each name it does
+		-- not know, which is the text niwa reads the ghosts out of.
 		entry {
 			name = "info-formulae",
 			cite = "src/brew.rs:exists_upstream",
 			argv = { "info", "--formula", "{names...}" },
 			types = { names = "name" },
-			respond = { exit = 0 },
+			each = "names",
+			item = {
+				{
+					when = fixture_holds("ghosts", "{item}"),
+					failed = true,
+					stderr = 'Error: No available formula with the name "{item}".\n',
+				},
+				{ when = otherwise },
+			},
+			exit = { ok = 0, any_failed = 1 },
 		},
 
 		-- The same question about casks. niwa asks it once per kind,
@@ -123,24 +147,42 @@ return contract {
 			cite = "src/brew.rs:exists_upstream",
 			argv = { "info", "--cask", "{names...}" },
 			types = { names = "name" },
-			respond = { exit = 0 },
+			each = "names",
+			item = {
+				{
+					when = fixture_holds("ghosts", "{item}"),
+					failed = true,
+					stderr = 'Error: No available cask with the name "{item}".\n',
+				},
+				{ when = otherwise },
+			},
+			exit = { ok = 0, any_failed = 1 },
 		},
 
-		-- Nothing is outdated: an empty list is what a converged
-		-- machine reads, and the digest counts the lines.
+		-- One name per line, which is what the digest counts.
 		entry {
 			name = "outdated-quiet",
 			cite = "src/upstream.rs:outdated_counts",
 			argv = { "outdated", "--quiet" },
-			respond = { exit = 0, stdout = "" },
+			respond = { exit = 0, stdout = "{outdated}" },
 		},
 
+		-- Homebrew writes the agent plist, and niwa's own check reads
+		-- that plist back rather than asking brew again.
 		entry {
 			name = "services-start",
 			cite = "src/services.rs:brew_service_start",
 			argv = { "services", "start", "{formula}" },
 			types = { formula = "name" },
-			respond = { exit = 0 },
+			respond = {
+				exit = 0,
+				effect = {
+					fs.write(
+						"{home}/Library/LaunchAgents/homebrew.mxcl.{formula}.plist",
+						'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict/></plist>\n'
+					),
+				},
+			},
 		},
 
 		entry {
@@ -148,7 +190,10 @@ return contract {
 			cite = "src/services.rs:brew_service_stop",
 			argv = { "services", "stop", "{formula}" },
 			types = { formula = "name" },
-			respond = { exit = 0 },
+			respond = {
+				exit = 0,
+				effect = { fs.remove("{home}/Library/LaunchAgents/homebrew.mxcl.{formula}.plist") },
+			},
 		},
 	},
 }

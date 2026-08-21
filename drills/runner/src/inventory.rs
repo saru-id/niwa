@@ -132,17 +132,22 @@ pub enum Answer {
     /// takes: brew is asked once and answers about each package.
     Each {
         label: String,
+        /// What cuts each word into the thing and what is asked of it.
+        /// mise is told `node@lts`, and the tool and the version are
+        /// two different facts about the same request.
+        split: Option<String>,
         clauses: Vec<Item>,
         ok: u8,
         any_failed: u8,
     },
 }
 
-/// One conditional answer.
+/// One conditional answer, and what answering it does to the machine.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Clause {
     pub when: Predicate,
     pub respond: Respond,
+    pub effect: Vec<Effect>,
 }
 
 /// One item's outcome inside a batched invocation. A failed item
@@ -172,6 +177,10 @@ pub enum Effect {
     /// A real install leaves a receipt, and niwa reads the receipt
     /// rather than the installer's exit code. So does a scenario's.
     Write { path: String, content: String },
+    /// The other half: an uninstall takes the receipt away. Without
+    /// it an undo would leave every receipt its apply laid, and the
+    /// machine after the undo would not be the machine before it.
+    Remove { path: String },
 }
 
 /// One word of an invocation shape.

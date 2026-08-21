@@ -11,7 +11,11 @@ return contract {
 
 	fixtures = {
 		-- The secrets this machine's keychain holds.
-		held = { "deploy-token" },
+		held = { "deploy-token", "kc-token" },
+		-- What every one of them is worth. Which account was asked
+		-- for is the question these scenarios ask; what the keychain
+		-- stores under it is not, so one word answers for all of them.
+		value = "from-the-keychain",
 	},
 
 	refusals = {
@@ -39,19 +43,21 @@ return contract {
 			},
 		},
 
-		-- The value itself, asked for only when a run applies a
-		-- secret. No scenario does, so this entry always refuses, and
-		-- only the entry above reads the `held` fixture.
-		--
-		-- A scenario that starts applying secrets finds that out
-		-- loudly. The keychain answers nothing, the age file is not
-		-- there either, and the plan fails naming both places it
-		-- looked.
+		-- The value itself, asked for when a run applies a secret.
+		-- One account list answers both questions, so a keychain that
+		-- says it holds a secret hands the same secret over.
 		entry {
 			name = "keychain-read",
 			cite = "src/secrets.rs:keychain_read",
 			argv = { "find-generic-password", "-s", "niwa", "-a", "{account}", "-w" },
-			respond = { exit = 44, stderr = "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n" },
+			respond = {
+				{ when = fixture_holds("held", "{account}"), exit = 0, stdout = "{value}\n" },
+				{
+					when = otherwise,
+					exit = 44,
+					stderr = "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.\n",
+				},
+			},
 		},
 	},
 }

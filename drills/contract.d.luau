@@ -11,23 +11,26 @@
 export type Predicate = { kind: string }
 
 -- What answering an entry does to the machine. `fs.write` lays the
--- file niwa goes looking for afterwards.
+-- file niwa goes looking for afterwards, and `fs.remove` takes one
+-- away again.
 export type Effect = { kind: string }
 
--- What a tool says and what it exits with. `exit` defaults to 0 and
--- both streams default to empty.
+-- What a tool says, what it exits with, and what it leaves behind.
+-- `exit` defaults to 0 and both streams default to empty.
 --
--- A stream may name a fact about the machine it runs on. `{uid}` is
--- the user id that owns the home, which is the number niwa itself
--- derives launchd targets from, and `{brew_prefix}` is the package
--- prefix the machine's environment points at. A fixture that is a
--- single word is a fact too, as is any placeholder that bound one
--- word. A brace pair holding anything else is text, so a receipt's
--- own JSON needs no escaping.
+-- A stream may name a fact about the machine it runs on. `{home}` is
+-- the machine's home directory, `{uid}` the user id that owns it,
+-- which is the number niwa itself derives launchd targets from, and
+-- `{brew_prefix}` the package prefix the machine's environment points
+-- at. Every fixture is a fact too: one that is a single word stands
+-- for that word, and a list stands for its words one per line. So is
+-- any placeholder that bound one word. A brace pair holding anything
+-- else is text, so a receipt's own JSON needs no escaping.
 export type Respond = {
 	exit: number?,
 	stdout: string?,
 	stderr: string?,
+	effect: { Effect }?,
 }
 
 -- One conditional answer. The first clause whose condition holds
@@ -38,11 +41,13 @@ export type RespondClause = {
 	exit: number?,
 	stdout: string?,
 	stderr: string?,
+	effect: { Effect }?,
 }
 
 -- One item's outcome inside a batched invocation, where `{item}` is
--- the word being answered about. A failed item speaks on stderr and
--- leaves nothing behind; the rest lay their effects.
+-- the word being answered about, and `{item_tail}` is what the
+-- entry's `split` cut off the end of it. A failed item speaks on
+-- stderr and leaves nothing behind; the rest lay their effects.
 export type ItemClause = {
 	when: Predicate,
 	failed: boolean?,
@@ -68,6 +73,8 @@ export type ItemClause = {
 -- invocation, either outright or as a list of clauses. `each` names
 -- the label whose words are answered about one at a time, `item`
 -- holds the clauses, and `exit` gives the code for all of them.
+-- `split` cuts each of those words in two, so `node@lts` answers as
+-- a tool and a version.
 export type Entry = {
 	name: string,
 	cite: string,
@@ -75,6 +82,7 @@ export type Entry = {
 	types: { [string]: string }?,
 	respond: (Respond | { RespondClause })?,
 	each: string?,
+	split: string?,
 	item: { ItemClause }?,
 	exit: { ok: number, any_failed: number }?,
 }
@@ -113,7 +121,8 @@ declare function fixture_holds(fixture: string, value: string): Predicate
 -- Always. Every list of clauses ends here.
 declare otherwise: Predicate
 
--- What an answer leaves on the machine.
+-- What an answer leaves on the machine, and what it takes off it.
 declare fs: {
 	write: (path: string, content: string) -> Effect,
+	remove: (path: string) -> Effect,
 }
