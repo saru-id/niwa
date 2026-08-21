@@ -540,12 +540,12 @@ mod tests {
     #[test]
     fn a_drill_that_failed_is_named_and_so_is_one_that_said_nothing() {
         let refused = short(
-            &["07-secrets (exit 1)".to_string()],
+            &["06-drift-pull (exit 1)".to_string()],
             &["12-day-one".to_string()],
         )
         .unwrap_or_default();
         assert!(
-            refused.contains("07-secrets (exit 1) did not pass"),
+            refused.contains("06-drift-pull (exit 1) did not pass"),
             "{refused}"
         );
         assert!(refused.contains("12-day-one recorded no call"), "{refused}");
