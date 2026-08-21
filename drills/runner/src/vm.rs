@@ -529,6 +529,13 @@ pub mod drive {
         ))
     }
 
+    /// Where a command the runner runs on a guest starts, when it is
+    /// not one scenario's own. It is the guest's own temporary
+    /// directory, which is outside every place a mark walks: a tool
+    /// that wrote a file where it was started would otherwise write
+    /// it into the home a law reads.
+    const WORK: &str = "/private/tmp";
+
     /// One command on a guest that is already up, key-only, and what
     /// it printed.
     ///
@@ -542,7 +549,7 @@ pub mod drive {
             .arg(key)
             .arg(host)
             .arg("--")
-            .arg(crate::machine::remotely(told))
+            .arg(crate::machine::remotely(Path::new(WORK), told))
             .env_clear();
         let transcript = spawn::piped(spawned, None, TART).map_err(|trouble| trouble.happened)?;
         if transcript.code == 0 {
@@ -583,7 +590,7 @@ pub mod drive {
             .arg(key)
             .arg(host)
             .arg("--")
-            .arg(crate::machine::remotely(&told))
+            .arg(crate::machine::remotely(Path::new(WORK), &told))
             .stdin(Stdio::null())
             .stdout(Stdio::from(file))
             .stderr(Stdio::null())

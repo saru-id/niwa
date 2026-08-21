@@ -103,6 +103,7 @@ return churn {
 	-- The managed preference domains. /Library/Preferences is where a
 	-- privileged declaration writes, so these are named one file at a
 	-- time for the reason the user domains above are.
+	moves { path = "[managed]/SystemConfiguration/", why = "configd rewrites the network and sharing state it keeps there" },
 	moves { path = "[managed]/com.apple.SoftwareUpdate.plist", why = "softwareupdated records when it last looked for an update" },
 	moves { path = "[managed]/com.apple.networkextension.uuidcache.plist", why = "the network extension daemon keeps its own cache of identifiers" },
 	moves { path = "[managed]/com.apple.powerlogd.plist", why = "powerlogd records its own last run" },

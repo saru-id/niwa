@@ -70,9 +70,10 @@ pub enum Transport {
         /// The private key the runner authenticates with. It is the
         /// only credential: the guest takes no password.
         key: PathBuf,
-        /// The shim, standing on the guest's own disk. A machine at
-        /// the far end answers about itself by running it.
-        shim: PathBuf,
+        /// The machine's own corner of the guest's disk. Everything
+        /// the runner put there stands under it, the shim among
+        /// them, and every command the runner runs starts there.
+        work: PathBuf,
     },
 }
 
@@ -246,7 +247,7 @@ impl Machine {
                 let transport = Transport::Ssh {
                     host: guest.host,
                     key: guest.key,
-                    shim: places.root.join("niwa-drill-shim"),
+                    work: places.root.clone(),
                 };
                 (places, transport)
             }
@@ -283,8 +284,8 @@ impl Machine {
                 contracts.plant(&machine.places.root)?;
                 stand_in(&machine.places.tools, niwa)?;
             }
-            (Transport::Ssh { shim, .. }, Some(share)) => {
-                let script = planting(&machine.places, shim, &share, contracts.linked());
+            (Transport::Ssh { work, .. }, Some(share)) => {
+                let script = planting(&machine.places, &shim(work), &share, contracts.linked());
                 machine.transport.arrange(&script)?;
             }
             (Transport::Ssh { .. }, None) => {
@@ -453,7 +454,8 @@ impl Machine {
 
     /// One niwa command, wired to this machine and nothing else.
     pub fn command(&self) -> Command {
-        self.transport.spawn(self.niwa(), &[], &self.wiring(false))
+        self.transport
+            .spawn(self.niwa(), &[], &self.wiring(false), self.root())
     }
 
     /// One command the scenario runs by its own hand.
@@ -463,8 +465,12 @@ impl Machine {
     /// `expect.calls` counts what niwa asked for and not what the
     /// scenario did to the machine around it.
     pub fn shell(&self, command: &str) -> Command {
-        self.transport
-            .spawn(Path::new("/bin/sh"), &["-c", command], &self.wiring(true))
+        self.transport.spawn(
+            Path::new("/bin/sh"),
+            &["-c", command],
+            &self.wiring(true),
+            self.root(),
+        )
     }
 
     /// One script the machine runs as work of its own, under `knobs`
@@ -482,7 +488,8 @@ impl Machine {
         let named = script.display().to_string();
         let mut told = vec![named.as_str()];
         told.extend_from_slice(args);
-        self.transport.spawn(Path::new("/bin/sh"), &told, &wiring)
+        self.transport
+            .spawn(Path::new("/bin/sh"), &told, &wiring, self.root())
     }
 
     /// Put these bytes on the machine, making the directories above
@@ -611,10 +618,10 @@ impl Machine {
         // machine is a non-goal, so a real machine writes its
         // profiles into its own corner and nobody reads them.
         if self.places.own.is_none() {
-            return self.root().join("%p-%m.profraw").into();
+            return self.root().join(PROFILE).into();
         }
         std::env::var_os("LLVM_PROFILE_FILE")
-            .unwrap_or_else(|| OsString::from(self.root().join("%p-%m.profraw")))
+            .unwrap_or_else(|| OsString::from(self.root().join(PROFILE)))
     }
 }
 
@@ -622,29 +629,44 @@ impl Transport {
     /// One command, with the whole environment it runs under and
     /// nothing else.
     ///
+    /// It runs from the machine's own corner rather than from
+    /// wherever the caller stood. A tool that writes a file into the
+    /// directory it was started in would otherwise write it into the
+    /// guest's home, where a law reads it as a change to the machine.
+    ///
     /// The remote form clears the guest's own environment with
     /// `env -i`, because an ssh login shell brings one, and asks for
     /// a pty with `-tt`, because a verb a person watches is judged on
-    /// what a terminal showed.
-    fn spawn(&self, program: &Path, args: &[&str], wiring: &[(String, OsString)]) -> Command {
+    /// what a terminal showed. It goes over as one quoted line for
+    /// the reason `remotely` gives.
+    fn spawn(
+        &self,
+        program: &Path,
+        args: &[&str],
+        wiring: &[(String, OsString)],
+        from: &Path,
+    ) -> Command {
         match self {
             Self::Local => {
                 let mut spawned = Command::new(program);
-                spawned.args(args).env_clear();
+                spawned.args(args).env_clear().current_dir(from);
                 for (name, value) in wiring {
                     spawned.env(name, value);
                 }
                 spawned
             }
             Self::Ssh { host, key, .. } => {
-                let mut spawned = dial(host, key);
-                spawned.arg("-tt").arg("--").arg("env").arg("-i");
+                let mut told = format!("cd {} && exec env -i", quoted(&spelled(from)));
                 for (name, value) in wiring {
-                    let mut set = OsString::from(format!("{name}="));
-                    set.push(value);
-                    spawned.arg(set);
+                    told.push(' ');
+                    told.push_str(&quoted(&format!("{name}={}", value.to_string_lossy())));
                 }
-                spawned.arg(program).args(args);
+                for word in std::iter::once(spelled(program).as_str()).chain(args.iter().copied()) {
+                    told.push(' ');
+                    told.push_str(&quoted(word));
+                }
+                let mut spawned = dial(host, key);
+                spawned.arg("-tt").arg("--").arg(told);
                 spawned
             }
         }
@@ -665,9 +687,9 @@ impl Transport {
                 }
                 std::fs::write(to, bytes).map_err(|error| error.to_string())
             }
-            Self::Ssh { host, key, .. } => {
+            Self::Ssh { host, key, work } => {
                 let mut spawned = dial(host, key);
-                spawned.arg("--").arg(remotely(&laying(to)));
+                spawned.arg("--").arg(remotely(work, &laying(to)));
                 // The bytes go through as text: everything a scenario
                 // sends is a config, a script or a compiled inventory,
                 // and all three are UTF-8.
@@ -703,9 +725,9 @@ impl Transport {
                 spawned.arg("-c").arg(script);
                 spawned
             }
-            Self::Ssh { host, key, .. } => {
+            Self::Ssh { host, key, work } => {
                 let mut spawned = dial(host, key);
-                spawned.arg("--").arg(remotely(script));
+                spawned.arg("--").arg(remotely(work, script));
                 spawned
             }
         };
@@ -732,12 +754,15 @@ impl Transport {
     fn probe(&self, request: &Request) -> Response {
         match self {
             Self::Local => crate::probe::answer(request),
-            Self::Ssh { host, key, shim } => {
+            Self::Ssh { host, key, work } => {
                 let Ok(asked) = serde_json::to_string(request) else {
                     return Response::Unanswered("the request did not render".to_string());
                 };
                 let mut spawned = dial(host, key);
-                spawned.arg("--").arg(shim).arg("--probe");
+                spawned.arg("--").arg(remotely(
+                    work,
+                    &format!("exec {} --probe", quoted(&spelled(&shim(work)))),
+                ));
                 match crate::spawn::piped(spawned, Some(&asked), REACH) {
                     Err(trouble) => Response::Unanswered(trouble.happened),
                     Ok(transcript) => transcript
@@ -868,13 +893,32 @@ fn planting<'a>(
 /// One shell script, as ssh has to be handed it.
 ///
 /// ssh joins everything after the host with spaces and gives the
-/// result to the guest's login shell as one line. A script passed as
-/// separate arguments arrives as separate words, and `sh -c` reads
-/// only the first of them, so the whole script is one quoted word
-/// before it ever leaves this computer.
-pub fn remotely(script: &str) -> String {
-    format!("/bin/sh -c {}", quoted(script))
+/// result to the guest's login shell as one line, so a script goes
+/// over as one argument and every path inside it is quoted for that
+/// shell. It starts in the machine's own corner and names where an
+/// instrumented build writes its profile, because a tool that wrote
+/// where it was started would write into the home a law reads.
+pub fn remotely(work: &Path, script: &str) -> String {
+    format!(
+        "cd {} && LLVM_PROFILE_FILE={} {script}",
+        quoted(&spelled(work)),
+        quoted(&spelled(&work.join(PROFILE)))
+    )
 }
+
+/// The shim, standing in the machine's own corner of the guest's
+/// disk. A machine at the far end answers about itself by running it.
+fn shim(work: &Path) -> PathBuf {
+    work.join("niwa-drill-shim")
+}
+
+/// Where an instrumented build writes its coverage profiles.
+///
+/// Every command the runner runs on a machine names it, because a
+/// build that was not told writes a file into the directory it was
+/// started in, and on a real machine a law would read that file as a
+/// change to the machine.
+const PROFILE: &str = "%p-%m.profraw";
 
 /// The command that lays one file at the far end, with the
 /// directories above it.
@@ -952,7 +996,7 @@ mod tests {
         Transport::Ssh {
             host: "admin@192.168.64.5".to_string(),
             key: PathBuf::from("/keys/drills"),
-            shim: PathBuf::from("/Users/admin/.niwa-drill/niwa-drill-shim"),
+            work: PathBuf::from("/private/tmp/niwa-drill/drill-x-1"),
         }
     }
 
@@ -968,7 +1012,12 @@ mod tests {
     #[test]
     fn a_remote_command_carries_the_wiring_ssh_would_otherwise_drop() {
         let wiring = [("HOME".to_string(), OsString::from("/Users/admin"))];
-        let spawned = far().spawn(Path::new("niwa"), &["plan", "--json"], &wiring);
+        let spawned = far().spawn(
+            Path::new("niwa"),
+            &["plan", "--json"],
+            &wiring,
+            Path::new("/private/tmp/niwa-drill/drill-x-1"),
+        );
         assert_eq!(spawned.get_program(), "ssh");
         let mut wanted: Vec<String> = DIALED.iter().map(ToString::to_string).collect();
         wanted.extend(
@@ -977,16 +1026,30 @@ mod tests {
                 "admin@192.168.64.5",
                 "-tt",
                 "--",
-                "env",
-                "-i",
-                "HOME=/Users/admin",
-                "niwa",
-                "plan",
-                "--json",
+                concat!(
+                    "cd '/private/tmp/niwa-drill/drill-x-1' && exec env -i ",
+                    "'HOME=/Users/admin' 'niwa' 'plan' '--json'"
+                ),
             ]
             .map(ToString::to_string),
         );
         assert_eq!(argv(&spawned), wanted);
+    }
+
+    /// A tool that writes a file into the directory it was started in
+    /// would write it into the guest's home, where a law reads it as a
+    /// change to the machine. Both hosts start a command in the
+    /// machine's own corner instead.
+    #[test]
+    fn a_command_starts_in_the_machines_own_corner() {
+        let wiring = [("HOME".to_string(), OsString::from("/tmp/drill-x/home"))];
+        let spawned = Transport::Local.spawn(
+            Path::new("/bin/sh"),
+            &["-c", "true"],
+            &wiring,
+            Path::new("/tmp/drill-x"),
+        );
+        assert_eq!(spawned.get_current_dir(), Some(Path::new("/tmp/drill-x")));
     }
 
     /// A payload crosses as bytes on one `cat`, under the directories
@@ -1013,9 +1076,14 @@ mod tests {
     /// `sh -c` reads only the first of it.
     #[test]
     fn a_script_reaches_the_far_end_as_one_word() {
-        let held = remotely("mkdir -p /a && cat >/a/b");
-        assert_eq!(held, "/bin/sh -c 'mkdir -p /a && cat >/a/b'");
-        assert_eq!(remotely("echo it's"), "/bin/sh -c 'echo it'\\''s'");
+        assert_eq!(
+            remotely(Path::new("/private/tmp/w"), "mkdir -p /a && cat >/a/b"),
+            concat!(
+                "cd '/private/tmp/w' && ",
+                "LLVM_PROFILE_FILE='/private/tmp/w/%p-%m.profraw' ",
+                "mkdir -p /a && cat >/a/b"
+            )
+        );
     }
 
     /// The two hosts build one machine.
@@ -1148,23 +1216,24 @@ mod tests {
     /// shim that stands on its own disk.
     #[test]
     fn a_remote_probe_runs_the_shim_on_the_guests_own_disk() {
-        let Transport::Ssh { host, key, shim } = far() else {
+        let Transport::Ssh { host, key, work } = far() else {
             panic!("the transport is the far end");
         };
         let mut spawned = dial(&host, &key);
-        spawned.arg("--").arg(&shim).arg("--probe");
-        let mut wanted: Vec<String> = DIALED.iter().map(ToString::to_string).collect();
-        wanted.extend(
-            [
-                "/keys/drills",
-                "admin@192.168.64.5",
-                "--",
-                "/Users/admin/.niwa-drill/niwa-drill-shim",
-                "--probe",
-            ]
-            .map(ToString::to_string),
+        spawned.arg("--").arg(remotely(
+            &work,
+            &format!("exec {} --probe", quoted(&spelled(&shim(&work)))),
+        ));
+        let told = argv(&spawned).pop().unwrap();
+        assert!(
+            told.contains("cd '/private/tmp/niwa-drill/drill-x-1'"),
+            "{told}"
         );
-        assert_eq!(argv(&spawned), wanted);
+        assert!(told.contains("LLVM_PROFILE_FILE="), "{told}");
+        assert!(
+            told.ends_with("exec '/private/tmp/niwa-drill/drill-x-1/niwa-drill-shim' --probe"),
+            "{told}"
+        );
     }
 
     /// A local command is the program itself, under that environment
@@ -1172,7 +1241,12 @@ mod tests {
     #[test]
     fn a_local_command_runs_the_program_with_the_environment_cleared() {
         let wiring = [("HOME".to_string(), OsString::from("/tmp/drill-x/home"))];
-        let spawned = Transport::Local.spawn(Path::new("/bin/sh"), &["-c", "true"], &wiring);
+        let spawned = Transport::Local.spawn(
+            Path::new("/bin/sh"),
+            &["-c", "true"],
+            &wiring,
+            Path::new("/tmp/drill-x"),
+        );
         assert_eq!(spawned.get_program(), "/bin/sh");
         let argv: Vec<String> = spawned
             .get_args()
