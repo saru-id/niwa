@@ -7,6 +7,18 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A harvest machine's control file. Its presence is what puts the
+/// shim in record mode: there is no inventory to answer from yet, so
+/// every call is written down and passed on to the real tool.
+#[derive(Serialize, Deserialize)]
+pub struct Record {
+    /// The binary the wrapper hands the run to.
+    pub niwa: String,
+    /// The shim itself, named so the wrapper links to a path that
+    /// outlives any copy of the shim a drill makes and deletes.
+    pub shim: String,
+}
+
 /// Every tool a machine answers for.
 #[derive(Serialize, Deserialize)]
 pub struct Inventory {
@@ -33,6 +45,14 @@ pub struct Entry {
     /// The arguments after the tool's own name.
     pub argv: Vec<String>,
     pub respond: Respond,
+}
+
+impl Entry {
+    /// Does this entry hold that invocation? Words match exactly and
+    /// positionally.
+    pub fn holds(&self, args: &[String]) -> bool {
+        self.argv == args
+    }
 }
 
 /// What the tool says and what it exits with.

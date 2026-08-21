@@ -31,6 +31,15 @@ carve-out is documented here.
   tool set is not inventoried at this version, so a scenario that
   would reach brew, launchd, the keychain or the network belongs in a
   shell drill until it is.
+
+`drills harvest <dir>` writes the contracts' raw material. It runs
+every shell drill with the shim standing in for each tool on the
+drill's own PATH, records what niwa asked for, and writes a summary
+and one `<tool>.luau.proposed` per tool into the directory named. A
+proposal is not a contract: a person names each entry, cites the niwa
+code that makes the call, and decides which words are placeholders.
+Harvest also names any drill that recorded nothing, because an empty
+trace is how a broken interposition looks.
 - **Snapshots** cover every screen the design mocks, through the one
   output layer.
 - **Simulations** run property-based converge, drift, and undo cycles

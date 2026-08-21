@@ -15,6 +15,7 @@ use contract::Contracts;
 
 mod contract;
 mod execute;
+mod harvest;
 mod inventory;
 mod luau;
 mod pty;
@@ -49,6 +50,12 @@ enum Verb {
         /// Path to a scenario file
         file: PathBuf,
     },
+    /// Run the shell drills with the shim in place, and propose
+    /// contract entries from what niwa asked for
+    Harvest {
+        /// Where the summary and the proposals are written
+        into: PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -73,26 +80,50 @@ fn main() -> ExitCode {
             }
         }
         Verb::Replay { file } => run(&[file]),
+        Verb::Harvest { into } => harvest(&into),
     }
 }
 
-fn run(scenarios: &[PathBuf]) -> ExitCode {
+/// The binary under test and the contracts every verb runs against,
+/// or the refusal that says which one is missing.
+fn equipment() -> Result<(PathBuf, Contracts), String> {
     let niwa = binary();
     if !niwa.exists() {
-        refuse_without_binary(&niwa);
-        return ExitCode::FAILURE;
+        return Err(without_binary(&niwa));
     }
     // The shim is built by the same `cargo build` as the binary under
     // test, so it sits beside it wherever that was put.
     let shim = niwa.with_file_name("niwa-drill-shim");
     if !shim.exists() {
-        refuse_without_shim(&shim);
-        return ExitCode::FAILURE;
+        return Err(without_shim(&shim));
     }
-    let contracts = match Contracts::load(&Path::new(REPO).join("drills/contracts"), shim) {
-        Ok(contracts) => contracts,
-        Err(detail) => {
-            eprintln!("{}", report::uncompiled(&detail));
+    Contracts::load(&Path::new(REPO).join("drills/contracts"), shim)
+        .map(|contracts| (niwa, contracts))
+        .map_err(|detail| report::uncompiled(&detail))
+}
+
+fn harvest(into: &Path) -> ExitCode {
+    let (niwa, contracts) = match equipment() {
+        Ok(held) => held,
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match harvest::run(into, &niwa, &contracts) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(scenarios: &[PathBuf]) -> ExitCode {
+    let (niwa, contracts) = match equipment() {
+        Ok(held) => held,
+        Err(refusal) => {
+            eprintln!("{refusal}");
             return ExitCode::FAILURE;
         }
     };
@@ -225,22 +256,28 @@ fn discover(directory: &Path, filter: Option<&str>) -> Result<Vec<PathBuf>, Stri
 ///
 /// The check is here rather than left to the terminal, which reports
 /// a missing binary as an aborted fork inside the transcript.
-fn refuse_without_binary(niwa: &Path) {
-    eprintln!("✗ running the scenarios");
-    eprintln!("  there is no binary at {}", niwa.display());
-    eprintln!("  the scenarios drive a built niwa, at that path or at NIWA_BIN");
-    eprintln!("  build it with cargo build, or run make drills, which builds it first");
-    eprintln!("  nothing was touched");
+fn without_binary(niwa: &Path) -> String {
+    format!(
+        "✗ running the drills\n  \
+         there is no binary at {}\n  \
+         the drills drive a built niwa, at that path or at NIWA_BIN\n  \
+         build it with cargo build, or run make drills, which builds it first\n  \
+         nothing was touched",
+        niwa.display()
+    )
 }
 
-/// Every tool a scenario's machine offers is a symlink to the shim,
-/// so without it the machine has no tools at all.
-fn refuse_without_shim(shim: &Path) {
-    eprintln!("✗ running the scenarios");
-    eprintln!("  there is no shim at {}", shim.display());
-    eprintln!("  every tool on a scenario's machine is a symlink to that binary");
-    eprintln!("  build it with cargo build, or run make drills, which builds it first");
-    eprintln!("  nothing was touched");
+/// Every tool a drill machine offers is a symlink to the shim, so
+/// without it the machine has no tools at all.
+fn without_shim(shim: &Path) -> String {
+    format!(
+        "✗ running the drills\n  \
+         there is no shim at {}\n  \
+         every tool on a drill machine is a symlink to that binary\n  \
+         build it with cargo build, or run make drills, which builds it first\n  \
+         nothing was touched",
+        shim.display()
+    )
 }
 
 /// The four questions, in order: the real world is a later tier and

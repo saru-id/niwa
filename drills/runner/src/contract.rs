@@ -42,6 +42,14 @@ impl Contracts {
         })
     }
 
+    pub fn tools(&self) -> &[Tool] {
+        &self.inventory.tools
+    }
+
+    pub fn shim(&self) -> &Path {
+        &self.shim
+    }
+
     /// The control directory and one symlink per inventoried tool.
     /// The name the symlink carries is what tells the shim which tool
     /// it was called as, so the link name and the contract's `tool`

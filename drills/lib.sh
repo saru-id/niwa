@@ -12,9 +12,14 @@ set -eu
 # The host's environment never reaches a drill. Everything outside
 # this allowlist is dropped, so no stray variable (ZDOTDIR, GIT_*,
 # XDG_*, HOMEBREW_*) can point a tool at the real machine.
+#
+# NIWA_DRILL_DIR is set only by `drills harvest`, which replaces
+# NIWA_BIN with a shim. A drill that copies the binary under test
+# copies that shim, and a copy has no control directory beside it to
+# find; this variable is how it finds one. Unset in every other run.
 for var in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
     case "$var" in
-    HOME | PATH | PWD | TERM | LANG | TMPDIR | SHLVL | _ | NIWA_BIN | LLVM_PROFILE_FILE) ;;
+    HOME | PATH | PWD | TERM | LANG | TMPDIR | SHLVL | _ | NIWA_BIN | NIWA_DRILL_DIR | LLVM_PROFILE_FILE) ;;
     *) unset "$var" 2>/dev/null || true ;;
     esac
 done
