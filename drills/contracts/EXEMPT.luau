@@ -19,24 +19,6 @@
 -- is neither inventoried nor here.
 return exempt {
 	{
-		tool = "cat",
-		argv = { "{path}" },
-		drill = "13-custom-kinds",
-		line = 'read.exec("cat $HOME/register 2>/dev/null")',
-	},
-	{
-		tool = "mkdir",
-		argv = { "-p", "{path}" },
-		drill = "13-custom-kinds",
-		line = "act.exec(`mkdir -p $HOME/markers && touch $HOME/markers/{spec.name}`)",
-	},
-	{
-		tool = "touch",
-		argv = { "{path}" },
-		drill = "13-custom-kinds",
-		line = "act.exec(`touch $HOME/rooted-{spec.name}`)",
-	},
-	{
 		tool = "nvim",
 		argv = { "--headless", "+Lazy! sync", "+qa" },
 		drill = "10-example-acceptance",
