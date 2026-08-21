@@ -229,10 +229,12 @@ const INTERIOR: [&str; 10] = [
 ];
 
 /// The shell's own words that a command follows. `until xcode-select
-/// -p` runs one command, and the word before it is syntax.
-const BEFORE: [&str; 15] = [
+/// -p` runs one command, and the word before it is syntax. `time` is
+/// not here: it runs the program after it, so `shell::WRAPPERS` steps
+/// over it the way it steps over `env`.
+const BEFORE: [&str; 14] = [
     "if", "then", "else", "elif", "fi", "while", "until", "do", "done", "case", "esac", "for",
-    "in", "function", "time",
+    "in", "function",
 ];
 
 /// The shell's own commands. Each takes the rest of the words as its
@@ -419,52 +421,38 @@ enum Quoting {
 ///
 /// A word holding `$` ends the reading: the shell resolves a name this
 /// scan cannot know, and the one the installer builds that way is the
-/// path to the binary it laid down itself.
+/// path to the binary it laid down itself. A `!` negates a pipeline's
+/// status and is not part of the program's name, so it is trimmed off
+/// the front of each word.
 fn leading(piece: &str) -> Option<&str> {
-    for word in piece.split_ascii_whitespace() {
-        let word = word.trim_start_matches('!');
-        if assigns(word) {
-            continue;
-        }
-        if word.contains('$') {
-            return None;
-        }
-        // An option, a redirection, a glob and a number are all words
-        // a shell reads in a command and none of them is its name.
-        if word.starts_with('-')
-            || word.contains(['<', '>', '*', '?'])
-            || !word.contains(|held: char| held.is_ascii_alphabetic())
-        {
-            continue;
-        }
-        let name = word.rsplit_once('/').map_or(word, |(_, last)| last);
-        if BUILTINS.contains(&name) {
-            return None;
-        }
-        if BEFORE.contains(&name) || WRAPPERS.contains(&name) {
-            continue;
-        }
-        return Some(name);
-    }
-    None
-}
-
-/// The words that run another program and stand where that program's
-/// name would be.
-const WRAPPERS: [&str; 5] = ["env", "command", "nohup", "sudo", "exec"];
-
-/// Is this `NAME=value`? A word of that shape before a command sets a
-/// variable for that command alone, and the program is the word after
-/// it.
-fn assigns(word: &str) -> bool {
-    let Some((name, _)) = word.split_once('=') else {
-        return false;
-    };
-    !name.is_empty()
-        && name.starts_with(|held: char| held.is_ascii_alphabetic() || held == '_')
-        && name
-            .chars()
-            .all(|held| held.is_ascii_alphanumeric() || held == '_')
+    crate::shell::program(
+        piece
+            .split_ascii_whitespace()
+            .map(|word| word.trim_start_matches('!')),
+        |word| {
+            if word.contains('$') {
+                return crate::shell::Reading::Stops;
+            }
+            // An option, a redirection, a glob and a number are all
+            // words a shell reads in a command and none of them is its
+            // name.
+            if word.starts_with('-')
+                || word.contains(['<', '>', '*', '?'])
+                || !word.contains(|held: char| held.is_ascii_alphabetic())
+            {
+                return crate::shell::Reading::Before;
+            }
+            let name = crate::shell::resolved(word);
+            if BUILTINS.contains(&name) {
+                return crate::shell::Reading::Stops;
+            }
+            if BEFORE.contains(&name) {
+                return crate::shell::Reading::Before;
+            }
+            crate::shell::Reading::Program
+        },
+    )
+    .map(crate::shell::resolved)
 }
 
 /// A drill that failed and a drill that recorded nothing are the two

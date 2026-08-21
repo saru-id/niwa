@@ -93,22 +93,13 @@ pub fn load(path: &Path) -> Result<Vec<Exempt>, String> {
 /// one would be judged by a law stricter than its rows.
 const UNCARVED: [&str; 2] = ["niwa.run", "niwa.once"];
 
-/// What opens a command a config hands to the shell.
-const EXEC: &str = "exec(";
-
-/// The two ways a shell builds a command out of another command's
-/// output. Reading one means reading a second command inside the
-/// first, and the guard refuses instead. No config the drills carry
+/// The four ways a shell runs one command inside another: two that
+/// build a command from another's output, two that run one as a `<`/`>`
+/// argument. Reading any of them means reading a second command inside
+/// the first, and the guard refuses instead. No config the drills carry
 /// needs one, and a refusal costs less than a reader that could be
 /// wrong.
-const SUBSTITUTIONS: [&str; 2] = ["$(", "`"];
-
-/// The words that run another program and stand where that program's
-/// name would be. A guard that stopped at one of these would read
-/// `env` where the shell reads what follows it.
-const WRAPPERS: [&str; 8] = [
-    "env", "command", "nohup", "sudo", "xargs", "time", "nice", "exec",
-];
+const SUBSTITUTIONS: [&str; 4] = ["$(", "`", "<(", ">("];
 
 /// The first refusal this scenario's configs earn, if any.
 ///
@@ -138,13 +129,17 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
             ),
         });
     }
-    for command in commands(source) {
-        let Some(command) = command else {
-            return Some(Trouble::plain(
-                "a command reaches exec through something this file does not spell out".to_string(),
-                "every command a config hands to exec is written out where the guard reads it"
-                    .to_string(),
-            ));
+    for reached in reaches(source) {
+        let command = match reached {
+            Reached::Command(command) => command,
+            Reached::Unread => {
+                return Some(Trouble::plain(
+                    "a config reaches exec through something this file does not spell out"
+                        .to_string(),
+                    "every command a config hands to exec is a parenthesized string the guard reads whole"
+                        .to_string(),
+                ));
+            }
         };
         if let Some(construct) = SUBSTITUTIONS
             .into_iter()
@@ -161,54 +156,184 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
                 ),
             });
         }
-        if let Some(named) = leading(command).find(|word| tools.contains(word)) {
-            return Some(Trouble {
-                origin: Origin::Judged,
-                happened: format!("the command `{command}` names {named}"),
-                expected: "a user command may not name an inventoried tool; the ledger cannot tell that call from niwa's".to_string(),
-                seen: None,
-                next: Some(format!(
-                    "give {named} a PATH segment of its own on the machine, or write the command with a tool nothing inventories"
-                )),
-            });
+        for position in programs(command) {
+            let Some(word) = position else {
+                continue;
+            };
+            // A path spells its tool in its last component whatever an
+            // expansion ahead of it holds, so a named tool is caught
+            // before the word is judged unreadable.
+            let named = crate::shell::resolved(word);
+            if tools.contains(&named) {
+                return Some(Trouble {
+                    origin: Origin::Judged,
+                    happened: format!("the command `{command}` names {named}"),
+                    expected: "a user command may not name an inventoried tool; the ledger cannot tell that call from niwa's".to_string(),
+                    seen: None,
+                    next: Some(format!(
+                        "give {named} a PATH segment of its own on the machine, or write the command with a tool nothing inventories"
+                    )),
+                });
+            }
+            if !bare(named) {
+                return Some(Trouble {
+                    origin: Origin::Judged,
+                    happened: format!(
+                        "the command `{command}` runs `{word}` where a program's name goes"
+                    ),
+                    expected: "a command position resolves to a plain bare name, or the guard cannot know which program the shell runs: a quote, an escape or an expansion hides it".to_string(),
+                    seen: None,
+                    next: Some(
+                        "write the command's program as a plain name, or write the command with a tool nothing inventories".to_string(),
+                    ),
+                });
+            }
         }
     }
     None
 }
 
-/// Every command a config hands to the shell: the text inside each
-/// `exec(...)`.
+/// One `exec` a config reaches, with the command it runs when the guard
+/// can read one.
+enum Reached<'a> {
+    /// The text of a parenthesized `exec("...")` command, read whole.
+    Command(&'a str),
+    /// An `exec` the guard could not read a command from: a command
+    /// built at runtime, or an `exec` written without a parenthesized
+    /// string literal (a Luau string call, `read.exec "cmd"`, reaches
+    /// the same code with a command the parenthesis scan never sees).
+    Unread,
+}
+
+/// Every `exec` a config reaches, in source order, with the command it
+/// runs when the guard can read one.
 ///
-/// A command the file does not spell out comes back as nothing. A
-/// guard that cannot read a command cannot vouch for it, and the
-/// caller refuses rather than passing over it.
-fn commands(source: &str) -> Vec<Option<&str>> {
+/// A config reaches exec as `read.exec(...)` or `act.exec(...)`. The
+/// scan reads the `exec` identifier where a shell command — not a
+/// string or a comment — is what follows it, so an `exec` written
+/// inside a string or named in a comment is passed over. An `exec`
+/// reached any way other than a parenthesized string literal comes back
+/// unread, and the caller refuses rather than vouch for a command it
+/// never saw.
+fn reaches(source: &str) -> Vec<Reached<'_>> {
     let mut found = Vec::new();
-    let mut rest = source;
-    // Every turn drops at least the five characters of `exec(`, so
-    // the scan always ends.
-    while let Some(at) = rest.find(EXEC) {
-        rest = &rest[at + EXEC.len()..];
-        let opened = rest.trim_start();
-        let Some(quote) = opened.chars().next().filter(|held| "\"'`".contains(*held)) else {
-            found.push(None);
+    let bytes = source.as_bytes();
+    let mut at = 0;
+    while at < source.len() {
+        // A comment and a string are text: an `exec` inside one is not
+        // a call, so both are stepped over whole.
+        if source[at..].starts_with("--") {
+            at = past_comment(source, at);
             continue;
-        };
-        let inside = &opened[quote.len_utf8()..];
-        if let Some(close) = closing(inside, quote) {
-            found.push(Some(&inside[..close]));
-            rest = &inside[close..];
-        } else {
-            found.push(None);
-            rest = inside;
         }
+        if let Some(next) = past_string(source, at) {
+            at = next;
+            continue;
+        }
+        if source[at..].starts_with("exec")
+            && !before_is_identifier(source, at)
+            && !is_identifier_byte(bytes.get(at + 4).copied())
+        {
+            let after = at + 4;
+            let rest = source[after..].trim_start();
+            found.push(rest.strip_prefix('(').map_or(Reached::Unread, read_call));
+            at = after;
+            continue;
+        }
+        at += char_len(source, at);
     }
     found
 }
 
+/// The command a parenthesized `exec(...)` runs, read from the string
+/// literal that opens it. A command built any other way is unread.
+fn read_call(inside: &str) -> Reached<'_> {
+    let opened = inside.trim_start();
+    let Some(quote) = opened.chars().next().filter(|held| "\"'`".contains(*held)) else {
+        return Reached::Unread;
+    };
+    let body = &opened[quote.len_utf8()..];
+    closing(body, quote).map_or(Reached::Unread, |close| Reached::Command(&body[..close]))
+}
+
+/// The index past a comment that opens at `at`: the rest of its line,
+/// or, when it opens a long bracket, the matching close.
+fn past_comment(source: &str, at: usize) -> usize {
+    let rest = &source[at + 2..];
+    if let Some(level) = long_open(rest) {
+        return past_long(source, at + 2 + level + 2, level);
+    }
+    rest.find('\n')
+        .map_or(source.len(), |line| at + 2 + line + 1)
+}
+
+/// The index past a string literal that opens at `at`, or None when no
+/// string opens there. A short string closes on its own quote; a long
+/// bracket closes on a matching `]=]`.
+fn past_string(source: &str, at: usize) -> Option<usize> {
+    let rest = &source[at..];
+    let opener = rest.chars().next()?;
+    if "\"'`".contains(opener) {
+        let body = &rest[opener.len_utf8()..];
+        return Some(closing(body, opener).map_or(source.len(), |close| {
+            at + opener.len_utf8() + close + opener.len_utf8()
+        }));
+    }
+    let level = long_open(rest)?;
+    Some(past_long(source, at + level + 2, level))
+}
+
+/// The bracket level a long string or comment opens with here, if any:
+/// `[[` is level zero, `[=[` is level one, and so on.
+fn long_open(rest: &str) -> Option<usize> {
+    let mut chars = rest.char_indices();
+    if chars.next()?.1 != '[' {
+        return None;
+    }
+    let mut level = 0;
+    for (_, character) in chars {
+        match character {
+            '=' => level += 1,
+            '[' => return Some(level),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The index past a long bracket whose body starts at `from`, closing
+/// on `]` followed by `level` `=` and `]`. An unclosed bracket runs to
+/// the end.
+fn past_long(source: &str, from: usize, level: usize) -> usize {
+    let close = format!("]{}]", "=".repeat(level));
+    source[from..]
+        .find(&close)
+        .map_or(source.len(), |end| from + end + close.len())
+}
+
+/// Is the character before `at` one an identifier is made of? A `.exec`
+/// is a call; an `execute` or a `myexec` is not.
+fn before_is_identifier(source: &str, at: usize) -> bool {
+    source[..at]
+        .chars()
+        .next_back()
+        .is_some_and(|held| held.is_ascii_alphanumeric() || held == '_')
+}
+
+/// Is this byte one an identifier is made of?
+fn is_identifier_byte(byte: Option<u8>) -> bool {
+    byte.is_some_and(|held| held.is_ascii_alphanumeric() || held == b'_')
+}
+
+/// The length of the character at `at`, so the scan always advances by
+/// a whole character.
+fn char_len(source: &str, at: usize) -> usize {
+    source[at..].chars().next().map_or(1, char::len_utf8)
+}
+
 /// Where the quote that opened this string closes it. A backslash
 /// takes the character after it out of the reckoning, which is what
-/// all three of Luau's string forms do with one.
+/// all three of Luau's short string forms do with one.
 fn closing(inside: &str, quote: char) -> Option<usize> {
     let mut held = inside.char_indices();
     while let Some((at, character)) = held.next() {
@@ -221,59 +346,73 @@ fn closing(inside: &str, quote: char) -> Option<usize> {
     None
 }
 
-/// The name in command position of each command this text holds.
+/// The word in each command position of this text, or None where a
+/// position runs no program.
 ///
-/// A shell starts another command at every `;`, `&&`, `||`, `|` and
-/// newline, and the guard reads each one. The caller has already
-/// refused a substitution, so every command here is one the shell runs
-/// as written.
-fn leading(command: &str) -> impl Iterator<Item = &str> {
+/// A shell starts another command at every `;`, `&&`, `||`, `|`,
+/// newline, subshell `( )` and brace group `{ }`, and the guard reads
+/// each one. The caller has already refused a substitution, so every
+/// command here is one the shell runs as written.
+fn programs(command: &str) -> impl Iterator<Item = Option<&str>> {
     command
-        .split([';', '&', '|', '\n'])
-        .filter_map(|piece| named(piece.split_ascii_whitespace()))
+        .split([';', '&', '|', '\n', '(', ')', '{', '}'])
+        .map(program_word)
 }
 
-/// The program one command runs, past everything a shell reads before
-/// it.
+/// The word that names one command's program, past everything a shell
+/// reads before it.
 ///
-/// A command may set variables for itself, and it may hand itself to a
-/// wrapper that runs the real program. What comes back is the last
-/// path component of the first word that is neither. That component is
-/// the name PATH resolves and the name a shim answers for, so a
-/// machine reaches `/opt/homebrew/bin/brew` and plain `brew` the same
-/// way.
-fn named<'a>(words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let mut wrapped = false;
-    for word in words {
-        if assigns(word) {
-            continue;
-        }
-        // A wrapper's own options stand between it and the program it
-        // runs, so a word that looks like one is stepped over too.
-        if wrapped && word.starts_with('-') {
-            continue;
-        }
-        let name = word.rsplit_once('/').map_or(word, |(_, last)| last);
-        if WRAPPERS.contains(&name) {
-            wrapped = true;
-            continue;
-        }
-        return Some(name);
-    }
-    None
+/// Redirections are dropped first, so a program hidden behind `>out` is
+/// still the word the walk reads. Assignments and wrappers the shared
+/// walk steps over. What is left is returned as written, for the caller
+/// to resolve and judge.
+fn program_word(piece: &str) -> Option<&str> {
+    let words: Vec<&str> = piece.split_ascii_whitespace().collect();
+    crate::shell::program(without_redirects(&words).into_iter(), |_| {
+        crate::shell::Reading::Program
+    })
 }
 
-/// Is this `NAME=value`? A word of that shape before a command sets a
-/// variable for that command alone, and the program is the word after
-/// it.
-fn assigns(word: &str) -> bool {
-    let Some((name, _)) = word.split_once('=') else {
-        return false;
-    };
-    name.starts_with(|held: char| held.is_ascii_alphabetic() || held == '_')
-        && name
-            .chars()
-            .all(|held| held.is_ascii_alphanumeric() || held == '_')
+/// Is this name one a shell passes to exec unchanged? A quote, an
+/// escape, an expansion, a glob or a grouping character means the name
+/// the shell runs is not the name written, and the guard refuses rather
+/// than guess which program it is.
+fn bare(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains([
+            '"', '\'', '\\', '$', '`', '*', '?', '[', ']', '(', ')', '{', '}', '<', '>', '~', '!',
+        ])
+}
+
+/// This command's words with its redirections dropped, so the program
+/// they stand in front of is the word the walk reads. A redirection is
+/// a self-contained word holding `<` or `>`, or a bare operator whose
+/// target is the word after it.
+fn without_redirects<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let mut kept = Vec::new();
+    let mut drop_next = false;
+    for word in words {
+        if drop_next {
+            drop_next = false;
+            continue;
+        }
+        if redirect_operator(word) {
+            drop_next = true;
+            continue;
+        }
+        if word.contains(['<', '>']) {
+            continue;
+        }
+        kept.push(*word);
+    }
+    kept
+}
+
+/// Is this a bare redirection operator, whose target is the next word?
+/// `2>` and `>` are; `2>&1` and `>out` carry their own target.
+fn redirect_operator(word: &str) -> bool {
+    let rest = word.trim_start_matches(|held: char| held.is_ascii_digit());
+    matches!(rest, ">" | ">>" | "<" | "<<" | "<>")
 }
 
 #[cfg(test)]
@@ -461,5 +600,100 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    /// A Luau string call reaches the same exec with a command the
+    /// parenthesis scan never sees, so an exec written without
+    /// parentheses is refused before its command is read.
+    #[test]
+    fn a_string_call_exec_is_refused() {
+        let trouble = refusal(r#"read.exec "brew --prefix""#);
+        assert!(
+            trouble.happened.contains("does not spell out"),
+            "{}",
+            trouble.happened
+        );
+        assert!(
+            refusal(r#"act.exec "brew install jq""#)
+                .happened
+                .contains("does not spell out")
+        );
+    }
+
+    /// A subshell and a brace group each start a command of their own,
+    /// and the tool inside one is read where it would otherwise hide.
+    #[test]
+    fn a_tool_inside_a_group_is_refused() {
+        assert_eq!(
+            refusal(r#"act.exec("(brew install jq)")"#).happened,
+            "the command `(brew install jq)` names brew"
+        );
+        assert_eq!(
+            refusal(r#"act.exec("{ brew install jq; }")"#).happened,
+            "the command `{ brew install jq; }` names brew"
+        );
+    }
+
+    /// A redirection stands in front of the program it redirects for,
+    /// and dropping it leaves the tool the command runs.
+    #[test]
+    fn a_tool_behind_a_redirect_is_refused() {
+        assert_eq!(
+            refusal(r#"act.exec(">out brew install jq")"#).happened,
+            "the command `>out brew install jq` names brew"
+        );
+        assert_eq!(
+            refusal(r#"act.exec("> out git status")"#).happened,
+            "the command `> out git status` names git"
+        );
+    }
+
+    /// A quoted or expanded program name is one the shell resolves and
+    /// this guard cannot, so an unreadable command position is refused
+    /// rather than passed over.
+    #[test]
+    fn an_unreadable_program_name_is_refused() {
+        let trouble = refusal(r#"act.exec("'brew' install jq")"#);
+        assert!(
+            trouble.happened.contains("where a program's name goes"),
+            "{}",
+            trouble.happened
+        );
+        assert!(
+            refusal(r#"act.exec("$TOOL install jq")"#)
+                .happened
+                .contains("where a program's name goes")
+        );
+    }
+
+    /// A process substitution runs a command as a file argument, and
+    /// the guard reads the words a shell runs rather than the ones it
+    /// builds.
+    #[test]
+    fn a_process_substitution_is_refused() {
+        assert_eq!(
+            refusal(r#"read.exec("diff <(brew --prefix) x")"#).happened,
+            "the command `diff <(brew --prefix) x` holds <("
+        );
+    }
+
+    /// A path spells its tool in its last component whatever the
+    /// expansion ahead of it holds, so a tool named through one is
+    /// still caught.
+    #[test]
+    fn a_tool_named_through_an_expansion_is_refused() {
+        assert_eq!(
+            refusal(r#"act.exec("$PREFIX/bin/brew install jq")"#).happened,
+            "the command `$PREFIX/bin/brew install jq` names brew"
+        );
+    }
+
+    /// The word `exec` inside a command string or a comment is text,
+    /// not a call, and a program nothing inventories is left alone.
+    #[test]
+    fn an_exec_in_a_string_or_comment_is_not_a_call() {
+        assert!(sound(
+            "-- reach exec later\nact.exec(\"echo running exec now\")"
+        ));
     }
 }

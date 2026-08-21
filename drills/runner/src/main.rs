@@ -37,6 +37,7 @@ mod release;
 mod report;
 mod retire;
 mod scenario;
+mod shell;
 mod spawn;
 mod vm;
 
