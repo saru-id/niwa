@@ -1,6 +1,0 @@
----
-source: drills/runner/src/execute.rs
-assertion_line: 214
-expression: text
----
-✓ 3 resources · nothing to do

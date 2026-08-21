@@ -9,7 +9,7 @@ use super::snapshot::Change;
 
 /// The paths every law ignores. A trailing slash carves the directory
 /// and everything under it.
-const CARVED: [&str; 1] = [
+const CARVED: [&str; 2] = [
     // Per-machine state, which is niwa's own bookkeeping and never
     // the machine: the journal every apply appends to (C09-03), the
     // `once` markers it keeps (C05-30), the bytes every overwrite
@@ -19,6 +19,13 @@ const CARVED: [&str; 1] = [
     // download cache. `~/.config/niwa` is not here: the config repo
     // is the person's, and a law reads it as part of the machine.
     "~/.local/state/niwa/",
+    // The stamp, which every apply rewrites because it carries the
+    // second that apply ran in (C10-06). Two applies of one scenario
+    // usually land in one second and write the same bytes; the one
+    // that straddles a second does not, and that is not a change to
+    // the machine. It lives inside the config repo, so it is named on
+    // its own rather than covered by the line above.
+    "~/.config/niwa/state/",
 ];
 
 /// The changes a law is left to judge.
@@ -49,12 +56,18 @@ mod tests {
         assert!(carved("~/.local/state/niwa/archive/1/etc"));
     }
 
+    #[test]
+    fn the_stamp_is_carved_and_the_script_beside_it_is_not() {
+        assert!(carved("~/.config/niwa/state/drillhost.toml"));
+        assert!(!carved("~/.config/niwa/init.luau"));
+    }
+
     /// The config repo is the person's own tree, and what an apply
     /// leaves in the home is the machine itself.
     #[test]
     fn the_home_and_the_config_repo_are_not_carved() {
         assert!(!carved("~/.zshrc"));
-        assert!(!carved("~/.config/niwa/init.luau"));
+        assert!(!carved("~/.config/niwa"));
         assert!(!carved("~/.local/state"));
         assert!(!carved("[bin]/niwa"));
     }

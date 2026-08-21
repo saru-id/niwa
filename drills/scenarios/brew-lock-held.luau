@@ -36,13 +36,23 @@ return scenario {
 		--     reached
 		expect.file("~/.after-the-lock"):absent(),
 
-		-- 5 · the behavior's step has passed; the world is healed
+		-- 5 · work is still pending, so the apply after this one
+		--     moves the machine
+		run "niwa plan" { exit = 2 },
+
+		-- 6 · the behavior's step has passed; the world is healed
 		run "niwa apply --yes" { snapshot = "healed-apply" },
 
-		-- 6 · the healed run finished the work the wounded one left
+		-- 7 · the healed run finished the work the wounded one left
 		expect.file("~/.after-the-lock"):exists(),
 
-		-- 7 · and a third apply changes nothing
-		run "niwa apply --yes" { snapshot = "second-apply-is-a-no-op" },
+		-- 8 · nothing is pending now, so the apply after this one
+		--     leaves the machine alone
+		run "niwa plan",
+
+		-- 9 · and a third apply changes nothing. The law owns that:
+		--     it reads the machine either side of this step rather
+		--     than the screen the step prints.
+		run "niwa apply --yes",
 	},
 }

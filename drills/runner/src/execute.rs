@@ -110,7 +110,7 @@ fn lawful(
         }
         .render()
     };
-    let judged = match crate::laws::judge(&sandbox, niwa, marks) {
+    let judged = match crate::laws::judge(&sandbox, niwa, &scenario.steps, marks) {
         Ok(judged) => judged,
         Err(trouble) => {
             record(&sandbox, marks, None, None);

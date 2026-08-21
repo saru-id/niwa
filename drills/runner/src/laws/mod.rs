@@ -20,6 +20,7 @@ use std::time::Duration;
 use crate::pty;
 use crate::report::Trouble;
 use crate::sandbox::Sandbox;
+use crate::scenario::Step;
 use snapshot::Mark;
 
 /// One law, and the rows that bound it.
@@ -32,6 +33,27 @@ pub struct Law {
     /// never stricter than what these rows say.
     pub rows: &'static [&'static str],
 }
+
+/// L1 · applying twice changes almost nothing.
+///
+/// C01-01: "Applying an already-applied config changes almost nothing
+/// (idempotence)".
+///
+/// C05-30: "`niwa.once` runs exactly once, keeps the marker in the
+/// journal, is irreversible".
+///
+/// "Almost" is the carve-outs: the journal the marker lives in, the
+/// archives, the rest of niwa's per-machine state, and the stamp.
+/// C01-03 lets a `changed`-gated `niwa.run` move the machine on a
+/// second apply, and this law does not read that: the scenario
+/// vocabulary has no way to declare a `run`, so no machine judged
+/// here holds one. A scenario that could would need the carve-out
+/// read from the call ledger.
+const IDEMPOTENT: Law = Law {
+    id: "L1",
+    title: "applying twice changes almost nothing",
+    rows: &["C01-01", "C05-30"],
+};
 
 /// L3 · niwa's reading agrees with what is on disk.
 ///
@@ -59,9 +81,14 @@ const READING: Law = Law {
 /// C07-05: "Predictions past the first change are approximate and the
 /// plan marks where prediction begins".
 ///
-/// Only the first half is judged here: the injected plan changes
-/// nothing outside niwa's own state directory, which is where a plan
-/// pass keeps its bookkeeping and lays no effect.
+/// The first half is the injected plan itself: it lays no effect, so
+/// what it changed outside niwa's own bookkeeping is nothing. The
+/// second half reads a plan the scenario ran and the apply that
+/// followed it: a plan that found work pending is followed by an
+/// apply that moves the machine, and a plan that found none by one
+/// that does not. Nothing is claimed per item. The row says the
+/// prediction past the first change is approximate, and a law may be
+/// weaker than its row but never stricter.
 const PREDICTION: Law = Law {
     id: "L4",
     title: "the plan predicts what apply then does",
@@ -84,7 +111,7 @@ const HEALTH: Law = Law {
 };
 
 /// Every law, in the order the spec names them.
-pub const ALL: [&Law; 3] = [&READING, &PREDICTION, &HEALTH];
+pub const ALL: [&Law; 4] = [&IDEMPOTENT, &READING, &PREDICTION, &HEALTH];
 
 /// What one law made of one machine.
 pub enum Verdict {
@@ -120,6 +147,7 @@ struct Injected {
 pub fn judge(
     sandbox: &Sandbox,
     niwa: &Path,
+    steps: &[Step],
     marks: &[Mark],
 ) -> Result<Vec<(&'static Law, Verdict)>, Trouble> {
     let last = marks.last().ok_or_else(|| {
@@ -135,11 +163,37 @@ pub fn judge(
     let doctor = inject(sandbox, niwa, &["doctor"])?;
     // One verdict per law, in the table's own order.
     let verdicts = [
+        idempotent(steps, marks),
         reading(&plan, last),
-        prediction(last, &plan),
+        prediction(steps, marks, last, &plan),
         health(&plan, &doctor),
     ];
     Ok(ALL.into_iter().zip(verdicts).collect())
+}
+
+/// L1. The second of two applies standing adjacent changed nothing
+/// outside the carve-outs.
+fn idempotent(steps: &[Step], marks: &[Mark]) -> Verdict {
+    let pairs = pairs(steps, applied, applied);
+    if pairs.is_empty() {
+        return Verdict::NotApplicable(
+            "no two applies of one config stand adjacent in the steps".to_string(),
+        );
+    }
+    let mut moved = Vec::new();
+    for (_, second) in pairs {
+        let Some(changes) = between(marks, second) else {
+            continue;
+        };
+        if !changes.is_empty() {
+            moved.push(format!("step {second} changed {}", spoken(&changes)));
+        }
+    }
+    if moved.is_empty() {
+        Verdict::Judged
+    } else {
+        Verdict::Violated(moved.join("; "))
+    }
 }
 
 /// L3. Every file and link the plan speaks about is on the machine if
@@ -195,14 +249,123 @@ fn reading(plan: &Injected, last: &Mark) -> Verdict {
     }
 }
 
-/// L4, first half. The injected plan laid no effect: what it changed
-/// outside niwa's own bookkeeping is nothing.
-fn prediction(last: &Mark, plan: &Injected) -> Verdict {
-    let moved = carve::kept(snapshot::diff(last, &plan.after));
-    if moved.is_empty() {
+/// L4. The injected plan laid no effect, and every plan the scenario
+/// ran told the apply that followed it what kind of run to expect.
+fn prediction(steps: &[Step], marks: &[Mark], last: &Mark, plan: &Injected) -> Verdict {
+    let mut broke = Vec::new();
+    let suppressed = carve::kept(snapshot::diff(last, &plan.after));
+    if !suppressed.is_empty() {
+        broke.push(format!("the injected plan changed {}", spoken(&suppressed)));
+    }
+    for (first, second) in pairs(steps, planned, applied) {
+        // Exit 2 is work pending and exit 0 is a machine already in
+        // sync. A plan that failed predicted nothing.
+        let Some(pending) = exit_of(steps, first).and_then(|exit| match exit {
+            0 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let Some(changes) = between(marks, second) else {
+            continue;
+        };
+        if pending && changes.is_empty() {
+            broke.push(format!(
+                "the plan at step {first} found work pending, and the apply at step {second} changed nothing"
+            ));
+        } else if !pending && !changes.is_empty() {
+            broke.push(format!(
+                "the plan at step {first} found nothing pending, and the apply at step {second} changed {}",
+                spoken(&changes)
+            ));
+        }
+    }
+    if broke.is_empty() {
         Verdict::Judged
     } else {
-        Verdict::Violated(format!("the injected plan changed {}", spoken(&moved)))
+        Verdict::Violated(broke.join("; "))
+    }
+}
+
+/// What one step changed, outside the carve-outs. `marks[n]` is the
+/// machine as step n left it, so step n's own diff runs from `n - 1`.
+fn between(marks: &[Mark], step: usize) -> Option<Vec<snapshot::Change>> {
+    let before = marks.get(step - 1)?;
+    let after = marks.get(step)?;
+    Some(carve::kept(snapshot::diff(before, after)))
+}
+
+/// An apply the laws can measure: the whole config, and it finished.
+///
+/// `--interactive` and `--only` apply part of the config on purpose,
+/// so what they leave undone is a decision and not a disagreement.
+/// An apply the scenario expected to fail applied whatever it reached
+/// before it stopped.
+fn applied(step: &Step) -> bool {
+    match step {
+        Step::Run { command, options } => {
+            command.get(1).is_some_and(|verb| verb == "apply")
+                && options.exit == 0
+                && !command
+                    .iter()
+                    .any(|word| word == "--interactive" || word == "--only")
+        }
+        Step::Config(_) | Step::File { .. } => false,
+    }
+}
+
+fn planned(step: &Step) -> bool {
+    matches!(step, Step::Run { command, .. } if command.get(1).is_some_and(|verb| verb == "plan"))
+}
+
+/// A step that leaves the machine as it found it, so two verbs it
+/// stands between are still adjacent. Everything else parts them: a
+/// config rewrites what is declared, and any other verb may move the
+/// machine.
+fn inert(step: &Step) -> bool {
+    match step {
+        Step::File { .. } => true,
+        Step::Run { command, .. } => {
+            matches!(command.get(1).map(String::as_str), Some("plan" | "check"))
+        }
+        Step::Config(_) => false,
+    }
+}
+
+/// Every pair of steps of these two shapes standing adjacent, as step
+/// numbers a report and a mark both count from one.
+fn pairs(
+    steps: &[Step],
+    first: fn(&Step) -> bool,
+    second: fn(&Step) -> bool,
+) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        if !first(step) {
+            continue;
+        }
+        let Some(next) = steps
+            .iter()
+            .enumerate()
+            .skip(index + 1)
+            .find(|(_, held)| !inert(held))
+        else {
+            continue;
+        };
+        if second(next.1) {
+            found.push((index + 1, next.0 + 1));
+        }
+    }
+    found
+}
+
+/// What the scenario said a run step exits with, which is what it did
+/// exit with: a step that exited otherwise never reached the laws.
+fn exit_of(steps: &[Step], step: usize) -> Option<i32> {
+    match steps.get(step - 1)? {
+        Step::Run { options, .. } => Some(options.exit),
+        Step::Config(_) | Step::File { .. } => None,
     }
 }
 
@@ -330,12 +493,182 @@ mod tests {
         format!("{{\"identity\":\"{identity}\",\"action\":\"{action}\"}}")
     }
 
+    fn options(exit: i32) -> crate::scenario::RunOptions {
+        crate::scenario::RunOptions {
+            exit,
+            deadline: Duration::from_secs(1),
+            snapshot: None,
+            tty: Vec::new(),
+        }
+    }
+
+    fn run(command: &[&str], exit: i32) -> Step {
+        Step::Run {
+            command: command.iter().map(ToString::to_string).collect(),
+            options: options(exit),
+        }
+    }
+
+    fn apply(exit: i32) -> Step {
+        run(&["niwa", "apply", "--yes"], exit)
+    }
+
+    fn planning(exit: i32) -> Step {
+        run(&["niwa", "plan"], exit)
+    }
+
+    fn assertion() -> Step {
+        Step::File {
+            path: "~/.zshrc".to_string(),
+            present: true,
+        }
+    }
+
     fn violation(verdict: &Verdict) -> String {
         match verdict {
             Verdict::Violated(what) => what.clone(),
             Verdict::Judged => panic!("the law judged the machine lawful"),
             Verdict::NotApplicable(why) => panic!("the law did not apply: {why}"),
         }
+    }
+
+    /// The negative control: the second apply of a pair moved the
+    /// machine, which is the one thing L1 is here to catch.
+    #[test]
+    fn a_second_apply_that_moved_the_machine_violates_l1() {
+        let (root, first) = machine(&[".zshrc"]);
+        let second = snapshot::take(root.path()).unwrap();
+        lay(root.path(), ".hushlogin");
+        let third = snapshot::take(root.path()).unwrap();
+        assert_eq!(
+            violation(&idempotent(&[apply(0), apply(0)], &[first, second, third])),
+            "step 2 changed + ~/.hushlogin"
+        );
+    }
+
+    /// "Almost nothing" is the journal and the archives beside it.
+    #[test]
+    fn a_second_apply_that_only_archived_is_judged() {
+        let (root, first) = machine(&[".zshrc", ".local/state/niwa/journal.json"]);
+        let second = snapshot::take(root.path()).unwrap();
+        lay(root.path(), ".local/state/niwa/archive/1/zshrc");
+        let third = snapshot::take(root.path()).unwrap();
+        assert!(matches!(
+            idempotent(&[apply(0), apply(0)], &[first, second, third]),
+            Verdict::Judged
+        ));
+    }
+
+    /// A file assertion and a plan leave the machine as they found
+    /// it, so the applies on either side are still adjacent.
+    #[test]
+    fn a_plan_between_two_applies_leaves_them_adjacent() {
+        let (root, first) = machine(&[".zshrc"]);
+        let second = snapshot::take(root.path()).unwrap();
+        let third = snapshot::take(root.path()).unwrap();
+        let fourth = snapshot::take(root.path()).unwrap();
+        lay(root.path(), ".hushlogin");
+        let fifth = snapshot::take(root.path()).unwrap();
+        let steps = [apply(0), assertion(), planning(0), apply(0)];
+        let marks = [first, second, third, fourth, fifth];
+        assert!(
+            violation(&idempotent(&steps, &marks)).contains("step 4 changed"),
+            "the pair was not found"
+        );
+    }
+
+    /// A config between two applies is a different config, and the
+    /// row is about applying the same one twice.
+    #[test]
+    fn a_config_between_two_applies_parts_them() {
+        let (_root, mark) = machine(&[]);
+        let steps = [apply(0), Step::Config(String::new()), apply(0)];
+        assert!(matches!(
+            idempotent(&steps, std::slice::from_ref(&mark)),
+            Verdict::NotApplicable(_)
+        ));
+    }
+
+    /// An interactive apply does part of the config by decision, so
+    /// the run after it is not a second apply of the same work.
+    #[test]
+    fn two_interactive_applies_are_no_pair() {
+        let (_root, mark) = machine(&[]);
+        let steps = [
+            run(&["niwa", "apply", "--interactive"], 0),
+            run(&["niwa", "apply", "--interactive"], 0),
+        ];
+        assert!(matches!(
+            idempotent(&steps, std::slice::from_ref(&mark)),
+            Verdict::NotApplicable(_)
+        ));
+    }
+
+    /// An apply the scenario expected to fail applied only what it
+    /// reached, so the apply after it has work left to do.
+    #[test]
+    fn an_apply_that_failed_is_no_pair() {
+        let (_root, mark) = machine(&[]);
+        assert!(matches!(
+            idempotent(&[apply(1), apply(0)], std::slice::from_ref(&mark)),
+            Verdict::NotApplicable(_)
+        ));
+    }
+
+    #[test]
+    fn a_pending_plan_whose_apply_changed_nothing_violates_l4() {
+        let (root, first) = machine(&[".zshrc"]);
+        let second = snapshot::take(root.path()).unwrap();
+        let third = snapshot::take(root.path()).unwrap();
+        let last = snapshot::take(root.path()).unwrap();
+        let plan = injected(2, "", snapshot::take(root.path()).unwrap());
+        assert_eq!(
+            violation(&prediction(
+                &[planning(2), apply(0)],
+                &[first, second, third],
+                &last,
+                &plan
+            )),
+            "the plan at step 1 found work pending, and the apply at step 2 changed nothing"
+        );
+    }
+
+    #[test]
+    fn an_in_sync_plan_whose_apply_moved_the_machine_violates_l4() {
+        let (root, first) = machine(&[".zshrc"]);
+        let second = snapshot::take(root.path()).unwrap();
+        lay(root.path(), ".hushlogin");
+        let third = snapshot::take(root.path()).unwrap();
+        let last = snapshot::take(root.path()).unwrap();
+        let plan = injected(0, "", snapshot::take(root.path()).unwrap());
+        assert_eq!(
+            violation(&prediction(
+                &[planning(0), apply(0)],
+                &[first, second, third],
+                &last,
+                &plan
+            )),
+            "the plan at step 1 found nothing pending, and the apply at step 2 changed + ~/.hushlogin"
+        );
+    }
+
+    #[test]
+    fn a_pending_plan_whose_apply_moved_the_machine_is_judged() {
+        let (root, first) = machine(&[".zshrc"]);
+        let second = snapshot::take(root.path()).unwrap();
+        lay(root.path(), ".hushlogin");
+        let third = snapshot::take(root.path()).unwrap();
+        let last = snapshot::take(root.path()).unwrap();
+        let plan = injected(2, "", snapshot::take(root.path()).unwrap());
+        assert!(matches!(
+            prediction(
+                &[planning(2), apply(0)],
+                &[first, second, third],
+                &last,
+                &plan
+            ),
+            Verdict::Judged
+        ));
     }
 
     #[test]
@@ -411,7 +744,7 @@ mod tests {
         lay(root.path(), ".hushlogin");
         let plan = injected(2, "", snapshot::take(root.path()).unwrap());
         assert_eq!(
-            violation(&prediction(&before, &plan)),
+            violation(&prediction(&[], &[], &before, &plan)),
             "the injected plan changed + ~/.hushlogin"
         );
     }
@@ -423,7 +756,10 @@ mod tests {
         let (root, before) = machine(&[".zshrc", ".local/state/niwa/journal.json"]);
         lay(root.path(), ".local/state/niwa/digest.json");
         let plan = injected(2, "", snapshot::take(root.path()).unwrap());
-        assert!(matches!(prediction(&before, &plan), Verdict::Judged));
+        assert!(matches!(
+            prediction(&[], &[], &before, &plan),
+            Verdict::Judged
+        ));
     }
 
     #[test]
