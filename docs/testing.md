@@ -21,6 +21,17 @@ carve-out is documented here.
   pseudo-terminal, and holds what the terminal showed against a
   snapshot. A scenario about a run with no terminal asks for pipes
   instead. `make drills` runs them after the shell drills.
+- **Real-world drills** are scenarios pinned to a real machine. That
+  machine is a clone of a pinned macOS image, reached over ssh, with
+  no stub in front of anything. The shims still lead its `PATH`, but
+  there they write the call down and hand it to the tool standing
+  behind them. curl fetches over the network, brew reads the prefix
+  the guest has, and the contracts hold what was asked after the run
+  rather than at the call. They gate releases and not commits.
+  `drills doctor` reads this computer and `drills run --world real`
+  runs the scenarios, both started by hand. The same six laws judge
+  both worlds. A scenario says which world it is for, and a run of
+  the other one skips it out loud.
 - **Generated cases** are scenarios nobody wrote. `drills generate`
   draws them from a seed and a curated pool of declarations and
   writes them under `target/`. They cite nothing and assert nothing
@@ -43,8 +54,12 @@ carve-out is documented here.
 - **Simulations** run property-based converge, drift, and undo cycles
   against the model's invariants.
 
-Anything that genuinely needs a real machine goes in a clearly named
-manual tier that no gate runs.
+The manual tier is what no machine this repository boots can check: a
+real App Store install, because no Apple ID enters a disposable
+machine; a Settings pane opening from a deep link; a notification
+visibly posted; and a hyperlink rendering in a real terminal.
+`drills/manual/README.md` holds them, and it shrinks one check at a
+time as a real-world scenario takes one over.
 
 ## What a contract answers with
 
@@ -580,3 +595,8 @@ nobody re-derives it:
 - **Custom `reverse` through undo.** Validated at definition,
   journaled irreversible by name; driving the handler from undo
   is not driven at this version: undo runs without a Lua VM.
+- **Tool-internal behavior in the stub world.** A contract models
+  niwa's assumptions about a tool, never the tool itself. A claim
+  that lives inside a tool is the real world's: whether launchd
+  spawns the agent, whether the archive unpacks. The scenario that
+  makes one says `only = "real"` in its header.

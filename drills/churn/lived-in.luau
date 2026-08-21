@@ -11,8 +11,8 @@
 -- with software added: the same daemons run under the same launchd,
 -- so the same paths move. The harvest then ran on top of it, and the
 -- first window read nothing the list does not already name. The
--- package manager adds no churn of its own: brew moves nothing while
--- nobody runs it.
+-- package manager adds no churn of its own. Homebrew moves nothing
+-- while nobody runs it.
 --
 -- The rest of what drills/churn/factory-new.luau says applies here
 -- word for word: this is not the carve list, a path that moved and is

@@ -8,8 +8,8 @@
 //! a guest then installs is this checkout's own niwa, arriving the
 //! way a person's would.
 //!
-//! The address is the guest's own gateway, which is this computer:
-//! `NIWA_RELEASE_BASE` is the installer's documented way in, and a
+//! The address is the guest's own gateway, which is this computer.
+//! `NIWA_RELEASE_BASE` is the installer's documented way in. A
 //! scenario names the served release rather than an address, because
 //! the port is this run's own.
 

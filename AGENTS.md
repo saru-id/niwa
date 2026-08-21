@@ -43,9 +43,18 @@ checksum.
   interface chapter of the design, and is covered by a snapshot test.
 - Errors answer four questions, in order: what was being done, what
   happened, what to do next, and what state the machine is in.
-- Tests and drills never touch the real home directory, real
-  preferences, real services, or real package managers. They run in
-  sandboxes. Every spawned process has a timeout.
+- Tests and stub-world drills never touch the real home directory,
+  real preferences, real services, or real package managers. They run
+  in sandboxes. Every spawned process has a timeout.
+- Real-world drills are the one exception. They run only on a machine
+  something attests can be thrown away. `Disposal` in the drill runner
+  is that attestation, and it holds one thing today, a virtual machine
+  the runner cloned and will delete. The runner refuses a real-world
+  drill on any other machine, before it builds anything. Everything
+  else in the first rule still applies: bounded processes, no real
+  Apple ID, no real remote. Such a drill reaches the network only
+  where the claim is about the network, which is the release the
+  installer fetches.
 
 ## Prose rules
 
