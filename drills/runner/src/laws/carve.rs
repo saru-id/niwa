@@ -9,7 +9,7 @@ use super::snapshot::Change;
 
 /// The paths every law ignores. A trailing slash carves the directory
 /// and everything under it.
-const CARVED: [&str; 2] = [
+const CARVED: [&str; 4] = [
     // Per-machine state, which is niwa's own bookkeeping and never
     // the machine: the journal every apply appends to (C09-03), the
     // `once` markers it keeps (C05-30), the bytes every overwrite
@@ -19,6 +19,13 @@ const CARVED: [&str; 2] = [
     // download cache. `~/.config/niwa` is not here: the config repo
     // is the person's, and a law reads it as part of the machine.
     "~/.local/state/niwa/",
+    // The two directories on the way to it. niwa makes them when it
+    // first writes its state and never takes them back, because they
+    // are the XDG places and not niwa's own. They are carved one path
+    // each, so `~/.local/share/niwa` stays in plain sight: that one
+    // is niwa's, and uninstall removes it (C11-04).
+    "~/.local",
+    "~/.local/state",
     // The stamp, which every apply rewrites because it carries the
     // second that apply ran in (C10-06). Two applies of one scenario
     // usually land in one second and write the same bytes; the one
@@ -38,10 +45,10 @@ pub fn kept(changes: Vec<Change>) -> Vec<Change> {
 
 fn carved(path: &str) -> bool {
     CARVED.iter().any(|held| {
-        path.starts_with(held)
-            || held
-                .strip_suffix('/')
-                .is_some_and(|directory| path == directory)
+        held.strip_suffix('/').map_or_else(
+            || path == *held,
+            |directory| path == directory || path.starts_with(held),
+        )
     })
 }
 
@@ -62,13 +69,23 @@ mod tests {
         assert!(!carved("~/.config/niwa/init.luau"));
     }
 
+    /// A carved directory covers what it holds; a carved path is
+    /// itself and nothing else. `~/.local` is one path, so the shared
+    /// data directory beside the state directory stays in sight.
+    #[test]
+    fn a_carved_path_covers_no_directory() {
+        assert!(carved("~/.local"));
+        assert!(carved("~/.local/state"));
+        assert!(!carved("~/.local/share"));
+        assert!(!carved("~/.local/share/niwa"));
+    }
+
     /// The config repo is the person's own tree, and what an apply
     /// leaves in the home is the machine itself.
     #[test]
     fn the_home_and_the_config_repo_are_not_carved() {
         assert!(!carved("~/.zshrc"));
         assert!(!carved("~/.config/niwa"));
-        assert!(!carved("~/.local/state"));
         assert!(!carved("[bin]/niwa"));
     }
 }

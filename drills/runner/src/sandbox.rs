@@ -16,6 +16,9 @@ use crate::inventory::Behaving;
 pub struct Sandbox {
     root: TempDir,
     home: PathBuf,
+    /// The binary this machine's verbs run, standing on the machine
+    /// wherever it could be put there.
+    niwa: PathBuf,
     /// The environment the contracts ask every niwa on this machine to
     /// run under.
     knobs: Vec<(String, String)>,
@@ -24,7 +27,17 @@ pub struct Sandbox {
 impl Sandbox {
     /// A home, a bin holding the tools the contracts cover, and the
     /// directories niwa's environment variables point at.
-    pub fn new(id: &str, contracts: &Contracts, behaviors: Vec<Behaving>) -> Result<Self, String> {
+    ///
+    /// `removed` says the scenario runs a verb that takes the binary
+    /// off the machine, which decides what happens when the machine
+    /// and the binary cannot share an inode.
+    pub fn new(
+        id: &str,
+        contracts: &Contracts,
+        behaviors: Vec<Behaving>,
+        niwa: &Path,
+        removed: bool,
+    ) -> Result<Self, String> {
         let root = tempfile::Builder::new()
             .prefix(&format!("drill-{id}-"))
             .tempdir()
@@ -40,9 +53,11 @@ impl Sandbox {
                 .map_err(|error| format!("the sandbox was not built: {error}"))?;
         }
         contracts.plant(root.path(), behaviors)?;
+        let niwa = stand_in(&root.path().join("bin"), niwa, removed)?;
         Ok(Self {
             root,
             home,
+            niwa,
             knobs: contracts
                 .knobs()
                 .map(|knob| (knob.name.clone(), knob.value.clone()))
@@ -80,12 +95,17 @@ impl Sandbox {
         self.root.keep()
     }
 
+    /// The binary this machine's verbs run.
+    pub fn niwa(&self) -> &Path {
+        &self.niwa
+    }
+
     /// One niwa command, wired to this machine and nothing else.
-    pub fn command(&self, niwa: &Path) -> Command {
+    pub fn command(&self) -> Command {
         let root = self.root.path();
         let mut path = OsString::from(root.join("bin"));
         path.push(":/usr/bin:/bin");
-        let mut command = Command::new(niwa);
+        let mut command = Command::new(&self.niwa);
         command
             .env_clear()
             .env("HOME", &self.home)
@@ -121,4 +141,25 @@ impl Sandbox {
         std::env::var_os("LLVM_PROFILE_FILE")
             .unwrap_or_else(|| OsString::from(self.root.path().join("%p-%m.profraw")))
     }
+}
+
+/// The binary the scenarios drive, put on the machine's own PATH.
+///
+/// `niwa uninstall` removes the file `current_exe()` names, and the
+/// developer's build is not a drill's to delete. A hard link costs
+/// nothing and shares one inode, so it is what every machine gets. A
+/// binary on another filesystem cannot be linked to: a scenario that
+/// removes it is given a copy, and one that does not runs the binary
+/// where it stands.
+fn stand_in(bin: &Path, niwa: &Path, removed: bool) -> Result<PathBuf, String> {
+    let stood = bin.join("niwa");
+    if std::fs::hard_link(niwa, &stood).is_ok() {
+        return Ok(stood);
+    }
+    if !removed {
+        return Ok(niwa.to_path_buf());
+    }
+    std::fs::copy(niwa, &stood)
+        .map_err(|error| format!("the binary was not put on the machine: {error}"))?;
+    Ok(stood)
 }

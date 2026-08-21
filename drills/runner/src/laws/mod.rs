@@ -14,7 +14,6 @@
 pub mod carve;
 pub mod snapshot;
 
-use std::path::Path;
 use std::time::Duration;
 
 use crate::pty;
@@ -53,6 +52,29 @@ const IDEMPOTENT: Law = Law {
     id: "L1",
     title: "applying twice changes almost nothing",
     rows: &["C01-01", "C05-30"],
+};
+
+/// L2 · undo restores what it claims.
+///
+/// C09-03: "`undo` reverses the most recent apply in reverse order,
+/// plan-then-confirm shape".
+///
+/// C09-05: "run/once are irreversible and undo names exactly what it
+/// cannot take back".
+///
+/// The machine after the undo is the machine before the apply the
+/// undo reversed, outside the carve-outs: the journal keeps its
+/// entries (C09-03), the archived bytes stay archived (C09-01), the
+/// history still browses them (C09-06), and the stamp stays (C10-06).
+///
+/// Only the restoring half of C09-05 is judged. What undo cannot take
+/// back is a `run` or a `once`, and the scenario vocabulary declares
+/// neither, so no machine here holds anything irreversible for undo
+/// to name.
+const RESTORED: Law = Law {
+    id: "L2",
+    title: "undo restores what it claims",
+    rows: &["C09-03", "C09-05"],
 };
 
 /// L3 · niwa's reading agrees with what is on disk.
@@ -110,8 +132,32 @@ const HEALTH: Law = Law {
     rows: &["C09-19"],
 };
 
+/// L6 · uninstall leaves nothing beyond the documented survivors.
+///
+/// C11-04: "`uninstall` removes binary, watcher, completions; leaves
+/// the machine; keeps journal unless `--purge`".
+///
+/// C13-02: "`uninstall` removes exactly what was installed".
+///
+/// Completions are not read: none exist at this version, which is the
+/// row's own deviation. What the machine gained while the scenario
+/// ran is held to being there afterwards, which is the second row
+/// read from the other side: what was not installed is not removed.
+const UNINSTALLED: Law = Law {
+    id: "L6",
+    title: "uninstall leaves nothing beyond the documented survivors",
+    rows: &["C11-04", "C13-02"],
+};
+
 /// Every law, in the order the spec names them.
-pub const ALL: [&Law; 4] = [&IDEMPOTENT, &READING, &PREDICTION, &HEALTH];
+pub const ALL: [&Law; 6] = [
+    &IDEMPOTENT,
+    &RESTORED,
+    &READING,
+    &PREDICTION,
+    &HEALTH,
+    &UNINSTALLED,
+];
 
 /// What one law made of one machine.
 pub enum Verdict {
@@ -146,7 +192,6 @@ struct Injected {
 /// zero, where no scenario's own query can see them.
 pub fn judge(
     sandbox: &Sandbox,
-    niwa: &Path,
     steps: &[Step],
     marks: &[Mark],
 ) -> Result<Vec<(&'static Law, Verdict)>, Trouble> {
@@ -159,14 +204,30 @@ pub fn judge(
     sandbox
         .at_step(0)
         .map_err(|happened| Trouble::plain(happened, "the laws meet a healed world".to_string()))?;
-    let plan = inject(sandbox, niwa, &["plan", "--json"])?;
-    let doctor = inject(sandbox, niwa, &["doctor"])?;
+    // A scenario that uninstalled niwa left no binary to ask. The
+    // laws that read an injected verb say so, rather than reporting a
+    // machine that could not answer.
+    let injected = if sandbox.niwa().exists() {
+        Some((
+            inject(sandbox, &["plan", "--json"])?,
+            inject(sandbox, &["doctor"])?,
+        ))
+    } else {
+        None
+    };
+    let gone = || Verdict::NotApplicable("niwa is no longer on the machine".to_string());
     // One verdict per law, in the table's own order.
     let verdicts = [
         idempotent(steps, marks),
-        reading(&plan, last),
-        prediction(steps, marks, last, &plan),
-        health(&plan, &doctor),
+        restored(steps, marks),
+        injected
+            .as_ref()
+            .map_or_else(gone, |(plan, _)| reading(plan, last)),
+        prediction(steps, marks, last, injected.as_ref().map(|(plan, _)| plan)),
+        injected
+            .as_ref()
+            .map_or_else(gone, |(plan, doctor)| health(plan, doctor)),
+        uninstalled(steps, marks),
     ];
     Ok(ALL.into_iter().zip(verdicts).collect())
 }
@@ -193,6 +254,92 @@ fn idempotent(steps: &[Step], marks: &[Mark]) -> Verdict {
         Verdict::Judged
     } else {
         Verdict::Violated(moved.join("; "))
+    }
+}
+
+/// L2. The machine after an undo is the machine before the apply the
+/// undo reversed.
+fn restored(steps: &[Step], marks: &[Mark]) -> Verdict {
+    let pairs = pairs(steps, applied, undone);
+    if pairs.is_empty() {
+        return Verdict::NotApplicable("no undo follows an apply in the steps".to_string());
+    }
+    let mut left = Vec::new();
+    for (apply, undo) in pairs {
+        let (Some(before), Some(after)) = (marks.get(apply - 1), marks.get(undo)) else {
+            continue;
+        };
+        let changes = carve::kept(snapshot::diff(before, after));
+        if !changes.is_empty() {
+            left.push(format!(
+                "the undo at step {undo} left {} of the apply at step {apply}",
+                spoken(&changes)
+            ));
+        }
+    }
+    if left.is_empty() {
+        Verdict::Judged
+    } else {
+        Verdict::Violated(left.join("; "))
+    }
+}
+
+/// The paths niwa's own installation owns. Uninstall takes these and
+/// the binary; everything else in the home is the machine's.
+const INSTALLED: [&str; 2] = ["~/.local/share/niwa", "~/Library/LaunchAgents/"];
+
+/// Where the binary stands on a drill machine.
+const BINARY: &str = "[bin]/niwa";
+
+/// L6. Uninstall took niwa off the machine, kept what the rows say it
+/// keeps, and left everything the scenario put there.
+fn uninstalled(steps: &[Step], marks: &[Mark]) -> Verdict {
+    let Some(step) = steps.iter().position(removed) else {
+        return Verdict::NotApplicable("no uninstall stands in the steps".to_string());
+    };
+    let (Some(first), Some(before), Some(after)) =
+        (marks.first(), marks.get(step), marks.get(step + 1))
+    else {
+        return Verdict::NotApplicable("the uninstall left no mark".to_string());
+    };
+    let mut broke = Vec::new();
+    for gone in std::iter::once(BINARY).chain(INSTALLED) {
+        if after
+            .keys()
+            .any(|path| path == gone || path.starts_with(gone))
+        {
+            broke.push(format!("{gone} is still there"));
+        }
+    }
+    // The journal and its archives are the one thing uninstall keeps
+    // without being asked, and `--purge` is the asking.
+    let journal = "~/.local/state/niwa";
+    let held = after.keys().any(|path| path.starts_with(journal));
+    match (purged(steps, step), held) {
+        (true, true) => broke.push("--purge left the journal behind".to_string()),
+        (false, false) => broke.push("the journal went with it".to_string()),
+        _ => {}
+    }
+    if !after.contains_key("~/.config/niwa/init.luau") {
+        broke.push("the config repo went with it".to_string());
+    }
+    // C13-02 from the other side: what the scenario put on the
+    // machine is not niwa's to take.
+    for change in carve::kept(snapshot::diff(first, before)) {
+        let snapshot::Change::Added(path) = &change else {
+            continue;
+        };
+        if path.starts_with("~/")
+            && !INSTALLED.iter().any(|held| path.starts_with(held))
+            && !after.contains_key(path)
+        {
+            broke.push(format!("{path} went with it"));
+        }
+    }
+    if broke.is_empty() {
+        Verdict::Judged
+    } else {
+        Verdict::Violated(broke.join("; "))
     }
 }
 
@@ -251,11 +398,16 @@ fn reading(plan: &Injected, last: &Mark) -> Verdict {
 
 /// L4. The injected plan laid no effect, and every plan the scenario
 /// ran told the apply that followed it what kind of run to expect.
-fn prediction(steps: &[Step], marks: &[Mark], last: &Mark, plan: &Injected) -> Verdict {
+fn prediction(steps: &[Step], marks: &[Mark], last: &Mark, plan: Option<&Injected>) -> Verdict {
     let mut broke = Vec::new();
-    let suppressed = carve::kept(snapshot::diff(last, &plan.after));
-    if !suppressed.is_empty() {
-        broke.push(format!("the injected plan changed {}", spoken(&suppressed)));
+    // Both halves are read, and a law nothing was read for is not a
+    // law that held.
+    let mut read = plan.is_some();
+    if let Some(plan) = plan {
+        let suppressed = carve::kept(snapshot::diff(last, &plan.after));
+        if !suppressed.is_empty() {
+            broke.push(format!("the injected plan changed {}", spoken(&suppressed)));
+        }
     }
     for (first, second) in pairs(steps, planned, applied) {
         // Exit 2 is work pending and exit 0 is a machine already in
@@ -270,6 +422,7 @@ fn prediction(steps: &[Step], marks: &[Mark], last: &Mark, plan: &Injected) -> V
         let Some(changes) = between(marks, second) else {
             continue;
         };
+        read = true;
         if pending && changes.is_empty() {
             broke.push(format!(
                 "the plan at step {first} found work pending, and the apply at step {second} changed nothing"
@@ -281,10 +434,15 @@ fn prediction(steps: &[Step], marks: &[Mark], last: &Mark, plan: &Injected) -> V
             ));
         }
     }
-    if broke.is_empty() {
+    if !broke.is_empty() {
+        return Verdict::Violated(broke.join("; "));
+    }
+    if read {
         Verdict::Judged
     } else {
-        Verdict::Violated(broke.join("; "))
+        Verdict::NotApplicable(
+            "no plan was injected, and no plan stands before an apply in the steps".to_string(),
+        )
     }
 }
 
@@ -317,6 +475,24 @@ fn applied(step: &Step) -> bool {
 
 fn planned(step: &Step) -> bool {
     matches!(step, Step::Run { command, .. } if command.get(1).is_some_and(|verb| verb == "plan"))
+}
+
+/// An undo that finished. One that did not reversed part of an apply,
+/// and part of an apply is not what the row is about.
+fn undone(step: &Step) -> bool {
+    matches!(step, Step::Run { command, options }
+        if command.get(1).is_some_and(|verb| verb == "undo") && options.exit == 0)
+}
+
+fn removed(step: &Step) -> bool {
+    matches!(step, Step::Run { command, .. }
+        if command.get(1).is_some_and(|verb| verb == "uninstall"))
+}
+
+/// Did the uninstall at this step ask for the journal too?
+fn purged(steps: &[Step], step: usize) -> bool {
+    matches!(steps.get(step), Some(Step::Run { command, .. })
+        if command.iter().any(|word| word == "--purge"))
 }
 
 /// A step that leaves the machine as it found it, so two verbs it
@@ -413,8 +589,8 @@ fn spoken(changes: &[snapshot::Change]) -> String {
 }
 
 /// One verb the law pass runs, on the machine as it stands.
-fn inject(sandbox: &Sandbox, niwa: &Path, argv: &[&str]) -> Result<Injected, Trouble> {
-    let mut command = sandbox.command(niwa);
+fn inject(sandbox: &Sandbox, argv: &[&str]) -> Result<Injected, Trouble> {
+    let mut command = sandbox.command();
     command.args(argv);
     let transcript = pty::converse(command, &[], INJECTED)?;
     let after = snapshot::take(sandbox.root()).map_err(|happened| {
@@ -454,6 +630,8 @@ pub fn verdicts(judged: &[(&'static Law, Verdict)]) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+
+    use std::path::Path;
 
     use super::*;
 
@@ -515,6 +693,35 @@ mod tests {
 
     fn planning(exit: i32) -> Step {
         run(&["niwa", "plan"], exit)
+    }
+
+    /// A machine with niwa on its PATH and the paths under its home.
+    fn installed(paths: &[&str]) -> (tempfile::TempDir, Mark) {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("bin")).unwrap();
+        std::fs::write(root.path().join("bin/niwa"), "the binary").unwrap();
+        for path in paths {
+            lay(root.path(), path);
+        }
+        let mark = snapshot::take(root.path()).unwrap();
+        (root, mark)
+    }
+
+    /// The machine as a scenario's config left it, with niwa on it.
+    fn lived_in() -> (tempfile::TempDir, Mark) {
+        installed(&[
+            ".config/niwa/init.luau",
+            ".local/state/niwa/journal.json",
+            ".kept-by-the-case",
+        ])
+    }
+
+    fn undo() -> Step {
+        run(&["niwa", "undo", "--yes"], 0)
+    }
+
+    fn uninstall() -> Step {
+        run(&["niwa", "uninstall"], 0)
     }
 
     fn assertion() -> Step {
@@ -615,6 +822,131 @@ mod tests {
         ));
     }
 
+    /// The negative control: the undo gave back one of the two files
+    /// the apply wrote and kept the other.
+    #[test]
+    fn an_undo_that_left_the_applys_file_violates_l2() {
+        let (root, first) = machine(&[]);
+        lay(root.path(), ".written-by-the-apply");
+        let second = snapshot::take(root.path()).unwrap();
+        let third = snapshot::take(root.path()).unwrap();
+        assert_eq!(
+            violation(&restored(&[apply(0), undo()], &[first, second, third])),
+            "the undo at step 2 left + ~/.written-by-the-apply of the apply at step 1"
+        );
+    }
+
+    #[test]
+    fn an_undo_that_put_the_machine_back_is_judged() {
+        let (root, first) = machine(&[]);
+        lay(root.path(), ".written-by-the-apply");
+        let second = snapshot::take(root.path()).unwrap();
+        std::fs::remove_file(root.path().join("home/.written-by-the-apply")).unwrap();
+        let third = snapshot::take(root.path()).unwrap();
+        assert!(matches!(
+            restored(&[apply(0), undo()], &[first, second, third]),
+            Verdict::Judged
+        ));
+    }
+
+    #[test]
+    fn an_undo_with_no_apply_before_it_does_not_apply() {
+        let (_root, mark) = machine(&[]);
+        assert!(matches!(
+            restored(&[undo()], std::slice::from_ref(&mark)),
+            Verdict::NotApplicable(_)
+        ));
+    }
+
+    /// The negative control: uninstall is the one verb that takes the
+    /// binary, and a binary still standing is the law's whole point.
+    #[test]
+    fn an_uninstall_that_left_the_binary_violates_l6() {
+        let (root, first) = lived_in();
+        let before = snapshot::take(root.path()).unwrap();
+        let after = snapshot::take(root.path()).unwrap();
+        assert_eq!(
+            violation(&uninstalled(
+                &[apply(0), uninstall()],
+                &[first, before, after]
+            )),
+            "[bin]/niwa is still there"
+        );
+    }
+
+    #[test]
+    fn an_uninstall_that_took_the_journal_violates_l6() {
+        let (root, first) = lived_in();
+        let before = snapshot::take(root.path()).unwrap();
+        std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
+        std::fs::remove_dir_all(root.path().join("home/.local/state/niwa")).unwrap();
+        let after = snapshot::take(root.path()).unwrap();
+        assert_eq!(
+            violation(&uninstalled(
+                &[apply(0), uninstall()],
+                &[first, before, after]
+            )),
+            "the journal went with it"
+        );
+    }
+
+    /// C13-02 from the other side: a file the config laid down is the
+    /// machine's, and uninstall never installed it.
+    #[test]
+    fn an_uninstall_that_took_a_file_the_case_made_violates_l6() {
+        let (root, first) = lived_in();
+        lay(root.path(), ".made-by-the-apply");
+        let before = snapshot::take(root.path()).unwrap();
+        std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
+        std::fs::remove_file(root.path().join("home/.made-by-the-apply")).unwrap();
+        let after = snapshot::take(root.path()).unwrap();
+        assert_eq!(
+            violation(&uninstalled(
+                &[apply(0), uninstall()],
+                &[first, before, after]
+            )),
+            "~/.made-by-the-apply went with it"
+        );
+    }
+
+    #[test]
+    fn an_uninstall_that_took_only_niwa_is_judged() {
+        let (root, first) = lived_in();
+        lay(root.path(), ".local/share/niwa/types.luau");
+        let before = snapshot::take(root.path()).unwrap();
+        std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
+        std::fs::remove_dir_all(root.path().join("home/.local/share/niwa")).unwrap();
+        let after = snapshot::take(root.path()).unwrap();
+        assert!(matches!(
+            uninstalled(&[apply(0), uninstall()], &[first, before, after]),
+            Verdict::Judged
+        ));
+    }
+
+    /// `--purge` is the one way to ask for the journal too, and a
+    /// purge that kept it did not do what it was asked.
+    #[test]
+    fn a_purge_that_kept_the_journal_violates_l6() {
+        let (root, first) = lived_in();
+        let before = snapshot::take(root.path()).unwrap();
+        std::fs::remove_file(root.path().join("bin/niwa")).unwrap();
+        let after = snapshot::take(root.path()).unwrap();
+        let purge = run(&["niwa", "uninstall", "--purge"], 0);
+        assert_eq!(
+            violation(&uninstalled(&[apply(0), purge], &[first, before, after])),
+            "--purge left the journal behind"
+        );
+    }
+
+    #[test]
+    fn a_scenario_with_no_uninstall_does_not_apply() {
+        let (_root, mark) = machine(&[]);
+        assert!(matches!(
+            uninstalled(&[apply(0)], std::slice::from_ref(&mark)),
+            Verdict::NotApplicable(_)
+        ));
+    }
+
     #[test]
     fn a_pending_plan_whose_apply_changed_nothing_violates_l4() {
         let (root, first) = machine(&[".zshrc"]);
@@ -627,7 +959,7 @@ mod tests {
                 &[planning(2), apply(0)],
                 &[first, second, third],
                 &last,
-                &plan
+                Some(&plan)
             )),
             "the plan at step 1 found work pending, and the apply at step 2 changed nothing"
         );
@@ -646,7 +978,7 @@ mod tests {
                 &[planning(0), apply(0)],
                 &[first, second, third],
                 &last,
-                &plan
+                Some(&plan)
             )),
             "the plan at step 1 found nothing pending, and the apply at step 2 changed + ~/.hushlogin"
         );
@@ -665,7 +997,7 @@ mod tests {
                 &[planning(2), apply(0)],
                 &[first, second, third],
                 &last,
-                &plan
+                Some(&plan)
             ),
             Verdict::Judged
         ));
@@ -744,7 +1076,7 @@ mod tests {
         lay(root.path(), ".hushlogin");
         let plan = injected(2, "", snapshot::take(root.path()).unwrap());
         assert_eq!(
-            violation(&prediction(&[], &[], &before, &plan)),
+            violation(&prediction(&[], &[], &before, Some(&plan))),
             "the injected plan changed + ~/.hushlogin"
         );
     }
@@ -757,7 +1089,7 @@ mod tests {
         lay(root.path(), ".local/state/niwa/digest.json");
         let plan = injected(2, "", snapshot::take(root.path()).unwrap());
         assert!(matches!(
-            prediction(&[], &[], &before, &plan),
+            prediction(&[], &[], &before, Some(&plan)),
             Verdict::Judged
         ));
     }
@@ -789,6 +1121,26 @@ mod tests {
     fn a_verdict_line_names_the_rows_the_law_comes_from() {
         let rendered = verdicts(&[(&READING, Verdict::Violated("nothing agrees".to_string()))]);
         assert_eq!(rendered, "L3 · violated · C03-04 · nothing agrees\n");
+    }
+
+    /// The six laws, and the ten rows the spec binds them to. A law
+    /// that gained or lost a row changed what the drills claim, and
+    /// that is a change made here on purpose or not at all.
+    #[test]
+    fn the_laws_are_the_six_and_their_rows_the_ten() {
+        assert_eq!(ALL.map(|law| law.id), ["L1", "L2", "L3", "L4", "L5", "L6"]);
+        let mut rows: Vec<&str> = ALL
+            .iter()
+            .flat_map(|law| law.rows.iter().copied())
+            .collect();
+        rows.sort_unstable();
+        assert_eq!(
+            rows,
+            [
+                "C01-01", "C03-04", "C05-30", "C07-01", "C07-05", "C09-03", "C09-05", "C09-19",
+                "C11-04", "C13-02"
+            ]
+        );
     }
 
     /// A law with no row is a law with no boundary, and a row id that

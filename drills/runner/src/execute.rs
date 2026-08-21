@@ -50,7 +50,14 @@ pub fn scenario(
     }
     let behaviors = contracts.behaviors(&scenario.world).map_err(unbuilt)?;
     let declared = behaviors.clone();
-    let sandbox = Sandbox::new(&scenario.id, contracts, behaviors).map_err(unbuilt)?;
+    let sandbox = Sandbox::new(
+        &scenario.id,
+        contracts,
+        behaviors,
+        niwa,
+        scenario.steps.iter().any(removes_the_binary),
+    )
+    .map_err(unbuilt)?;
     // One mark per step, and one before the first. Every law is a
     // diff between two of them, and `marks[n]` is the machine as step
     // n left it.
@@ -59,7 +66,7 @@ pub fn scenario(
         let outcome = sandbox
             .at_step(index + 1)
             .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
-            .and_then(|()| perform(step, &sandbox, niwa, &scenario.id));
+            .and_then(|()| perform(step, &sandbox, &scenario.id));
         let taken = snapshot::take(sandbox.root());
         // A refusal comes first: a step that failed because a tool
         // answered nothing would otherwise report the exit code and
@@ -102,7 +109,13 @@ pub fn scenario(
         }
         .render());
     }
-    lawful(scenario, source, niwa, sandbox, &marks)
+    lawful(scenario, source, sandbox, &marks)
+}
+
+/// Does this step take the binary off the machine?
+fn removes_the_binary(step: &Step) -> bool {
+    matches!(step, Step::Run { command, .. }
+        if command.get(1).is_some_and(|verb| verb == "uninstall"))
 }
 
 /// The first query whose pattern names no tool the machines answer
@@ -121,7 +134,6 @@ fn unmatchable(steps: &[Step], contracts: &Contracts) -> Option<String> {
 fn lawful(
     scenario: &Scenario,
     source: &Path,
-    niwa: &Path,
     sandbox: Sandbox,
     marks: &[Mark],
 ) -> Result<Vec<&'static str>, String> {
@@ -135,7 +147,7 @@ fn lawful(
         }
         .render()
     };
-    let judged = match crate::laws::judge(&sandbox, niwa, &scenario.steps, marks) {
+    let judged = match crate::laws::judge(&sandbox, &scenario.steps, marks) {
         Ok(judged) => judged,
         Err(trouble) => {
             record(&sandbox, marks, None, None);
@@ -303,10 +315,10 @@ fn spoken(step: &Step) -> String {
     }
 }
 
-fn perform(step: &Step, sandbox: &Sandbox, niwa: &Path, id: &str) -> Result<(), Trouble> {
+fn perform(step: &Step, sandbox: &Sandbox, id: &str) -> Result<(), Trouble> {
     match step {
         Step::Config(source) => write_config(sandbox, source),
-        Step::Run { command, options } => run(sandbox, niwa, command, options, id),
+        Step::Run { command, options } => run(sandbox, command, options, id),
         Step::File { path, present } => assert_file(sandbox, path, *present),
         Step::Calls { pattern, check } => {
             crate::calls::assert(&sandbox.control(), pattern.as_deref(), check)
@@ -325,12 +337,11 @@ fn write_config(sandbox: &Sandbox, source: &str) -> Result<(), Trouble> {
 
 fn run(
     sandbox: &Sandbox,
-    niwa: &Path,
     command: &[String],
     options: &RunOptions,
     id: &str,
 ) -> Result<(), Trouble> {
-    let mut spawned = sandbox.command(niwa);
+    let mut spawned = sandbox.command();
     spawned.args(&command[1..]);
     let transcript = pty::converse(spawned, &options.tty, options.deadline)?;
     if let Some(name) = &options.snapshot {
