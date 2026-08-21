@@ -1,0 +1,531 @@
+//! The tart adapter: what this computer holds, and what a run does to
+//! a guest.
+//!
+//! Nothing here boots anything by itself. Every function either builds
+//! the argv `tart` is given or decides what to do with what tart said,
+//! so what the adapter does is readable and testable on a computer
+//! with no guest on it at all.
+//!
+//! The file is in two halves. This one is what `doctor.rs` reads about
+//! this computer. `drive` is what a run does to a guest, from the
+//! clone to the teardown.
+//!
+//! A guest is reached over ssh and never through an agent: the vanilla
+//! image carries none. `machine.rs` holds that transport; this file
+//! holds the machine it reaches.
+
+use std::process::Command;
+
+use serde::Deserialize;
+
+/// The tart the drills are written against.
+///
+/// A version is pinned rather than floored because the argv below is
+/// the whole interface: `tart ip --wait` and `tart run --dir` are what
+/// a run rests on, and a release that renamed either would boot a
+/// guest and then fail somewhere further in.
+pub const PIN: &str = "2.32.1";
+
+/// What the real-world tier is allowed to take from the disk.
+///
+/// One clone of the pinned image is about 30 GB of unique blocks once
+/// it has been written to, and two run at once. A hundred leaves room
+/// for the images themselves and for a kept failure.
+pub const BUDGET_GB: u64 = 100;
+
+/// Every clone a run makes is named with this in front, so a leftover
+/// is one `tart list` away from being recognized as the drills' own.
+pub const PREFIX: &str = "drill-";
+
+/// One virtual machine, as `tart list` reports it.
+#[derive(Deserialize)]
+pub struct Listed {
+    /// `OCI` for an image pulled from a registry, `local` for one
+    /// built or cloned here.
+    #[serde(rename = "Source")]
+    pub source: String,
+    #[serde(rename = "Name")]
+    pub name: String,
+    /// The disk this one actually occupies, in gigabytes. A clone
+    /// shares its blocks with the image until it writes to them.
+    #[serde(rename = "Size")]
+    pub size: u64,
+    #[serde(rename = "Running")]
+    pub running: bool,
+}
+
+/// `tart --version`.
+pub fn version() -> Vec<String> {
+    vec!["--version".to_string()]
+}
+
+/// `tart list`, as JSON rather than as columns: a column layout is a
+/// tool's screen, and a screen is not an interface.
+pub fn list() -> Vec<String> {
+    ["list", "--format", "json"]
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// One tart invocation, ready to spawn.
+pub fn tart(argv: &[String]) -> Command {
+    let mut spawned = Command::new("tart");
+    spawned.args(argv);
+    spawned
+}
+
+/// The version tart answered with, out of what it printed.
+pub fn spoken(printed: &str) -> String {
+    printed.trim().to_string()
+}
+
+/// Every machine `tart list` reported, or why the list could not be
+/// read.
+pub fn listed(printed: &str) -> Result<Vec<Listed>, String> {
+    serde_json::from_str(printed)
+        .map_err(|error| format!("what tart list printed is not a list of machines: {error}"))
+}
+
+/// The clones the drills made and did not take away.
+///
+/// A leftover is the drills' own by its name and local by its source:
+/// an image pulled from a registry is nobody's leftover, whatever it
+/// is called.
+pub fn leftovers(machines: &[Listed]) -> Vec<&Listed> {
+    machines
+        .iter()
+        .filter(|held| held.name.starts_with(PREFIX) && !held.source.eq_ignore_ascii_case("oci"))
+        .collect()
+}
+
+/// Is this image on the machine, by the exact name a pin spells?
+pub fn holds(machines: &[Listed], name: &str) -> bool {
+    machines.iter().any(|held| held.name == name)
+}
+
+/// What a run does to a guest, from the clone to the teardown.
+///
+/// A drill reaches a guest over its own network, which macOS gates
+/// behind a permission no interface can read and no gate can grant.
+/// Until that grant is in place nothing here can be run on this
+/// computer, only read, so the tests below hold the decisions rather
+/// than the boots.
+#[allow(
+    dead_code,
+    reason = "the run that drives a guest waits on the Local Network grant"
+)]
+pub mod drive {
+    use std::path::Path;
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    /// How many guests may run at once.
+    ///
+    /// macOS refuses to start a third macOS guest, whatever asks. The
+    /// permit is here so a run queues instead of meeting that refusal
+    /// in the middle of a scenario.
+    pub const PERMITS: usize = 2;
+
+    /// How long a clone may take to answer with an address. A cold
+    /// boot of the pinned image reaches the network in about ninety
+    /// seconds on the Mini; two minutes covers a slow one and ends a
+    /// wedged one.
+    pub const BOOT: Duration = Duration::from_mins(2);
+
+    /// How long a booted guest is left alone before a scenario
+    /// touches it.
+    ///
+    /// A Mac that has just logged in is still writing its own
+    /// `~/Library`, and a law that read the machine through that
+    /// would fail on the system's work rather than on niwa's. Thirty
+    /// seconds is where that writing stops on the pinned image.
+    pub const SETTLE: Duration = Duration::from_secs(30);
+
+    /// How much of a scenario's id a clone's name carries. A
+    /// generated case's id runs long, and a name a person cannot read
+    /// off a report is a name they cannot retype into `tart run`.
+    const NAME_CAP: usize = 32;
+
+    /// One thing a scenario's machine gets when its verdict is in.
+    ///
+    /// The order is the meaning: the artifacts come off the guest
+    /// before anything stops it, because a guest that is already gone
+    /// answers nothing.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Teardown {
+        /// Copy the journal, the state, the config and the ledger
+        /// back under `target/drills/real/<scenario>/`.
+        Pull,
+        Stop,
+        Delete,
+    }
+
+    /// Copy an image into a clone of its own. tart clones copy on
+    /// write, so this costs no disk and no time.
+    pub fn clone(image: &str, into: &str) -> Vec<String> {
+        vec!["clone".to_string(), image.to_string(), into.to_string()]
+    }
+
+    /// Boot a clone with no window, with the payload mounted
+    /// read-only.
+    ///
+    /// The guest copies the payload onto its own disk at first
+    /// contact. A run that drove niwa straight off the share would be
+    /// measuring a filesystem the real world does not have, and the
+    /// share is read-only so nothing a scenario does can reach back
+    /// out of the guest.
+    pub fn run(name: &str, payload: &Path) -> Vec<String> {
+        vec![
+            "run".to_string(),
+            "--no-graphics".to_string(),
+            format!("--dir=payload:{}:ro", payload.display()),
+            name.to_string(),
+        ]
+    }
+
+    /// Wait for a clone to hold an address. This is the boot: an
+    /// address is the first thing a guest offers that the runner can
+    /// act on.
+    pub fn ip(name: &str) -> Vec<String> {
+        vec![
+            "ip".to_string(),
+            "--wait".to_string(),
+            BOOT.as_secs().to_string(),
+            name.to_string(),
+        ]
+    }
+
+    pub fn stop(name: &str) -> Vec<String> {
+        vec!["stop".to_string(), name.to_string()]
+    }
+
+    pub fn delete(name: &str) -> Vec<String> {
+        vec!["delete".to_string(), name.to_string()]
+    }
+
+    /// The name this scenario's clone carries.
+    ///
+    /// It is the scenario's own id behind the prefix, so a person
+    /// reading a failure knows which clone the report means without
+    /// looking anything up, and a nonce, because a scenario retried
+    /// on a fresh machine has two clones alive at once.
+    pub fn named(id: &str, nonce: u64) -> String {
+        let held: String = id
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() {
+                    character.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .take(NAME_CAP)
+            .collect();
+        format!("{}{}-{nonce}", super::PREFIX, held.trim_matches('-'))
+    }
+
+    /// Does this scenario keep the machine it failed on?
+    ///
+    /// The first failure of a run keeps its machine, because that is
+    /// the one a person is about to go and read. Keeping every
+    /// failure of a wide run would fill the disk with guests nobody
+    /// opens, so the rest are taken down and answer through their
+    /// artifacts. `--keep` is for the run where every failure
+    /// matters.
+    pub const fn keeps(green: bool, first: bool, all: bool) -> bool {
+        !green && (first || all)
+    }
+
+    /// What happens to one scenario's clone, in order.
+    ///
+    /// A failure's artifacts are pulled whatever else happens: a
+    /// machine that is kept can still be read from `target/`, and a
+    /// machine that is not is only its artifacts. A kept machine is
+    /// stopped and never deleted, so `tart run` opens it again where
+    /// it stood.
+    pub fn teardown(green: bool, kept: bool) -> Vec<Teardown> {
+        if green {
+            return vec![Teardown::Stop, Teardown::Delete];
+        }
+        if kept {
+            return vec![Teardown::Pull, Teardown::Stop];
+        }
+        vec![Teardown::Pull, Teardown::Stop, Teardown::Delete]
+    }
+
+    /// How many guests may run at once, and the queue for them.
+    ///
+    /// A scenario takes a permit before it clones and gives it back
+    /// when its machine is gone, so the count is of guests and not of
+    /// threads.
+    pub struct Permits {
+        free: Mutex<usize>,
+        returned: Condvar,
+    }
+
+    /// One guest's place. Giving it back is dropping it, so a
+    /// scenario that panics does not hold the queue.
+    pub struct Permit<'a>(&'a Permits);
+
+    impl Permits {
+        pub const fn new(count: usize) -> Self {
+            Self {
+                free: Mutex::new(count),
+                returned: Condvar::new(),
+            }
+        }
+
+        /// Wait for a place, and take it.
+        ///
+        /// A poisoned lock is another scenario's panic, and the count
+        /// it left is still the count: a permit is a number, not a
+        /// machine, and refusing to queue behind a panic would strand
+        /// the run.
+        pub fn take(&self) -> Permit<'_> {
+            let mut free = self
+                .free
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while *free == 0 {
+                free = self
+                    .returned
+                    .wait(free)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            *free -= 1;
+            drop(free);
+            Permit(self)
+        }
+
+        /// How many places are free, for a report that says how many
+        /// guests a run is waiting on.
+        pub fn free(&self) -> usize {
+            *self
+                .free
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+    }
+
+    impl Drop for Permit<'_> {
+        fn drop(&mut self) {
+            let mut free = self
+                .0
+                .free
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *free += 1;
+            // The place is free before anybody is told about it: a
+            // waiter woken while this still held the lock would only
+            // block again on the way out.
+            drop(free);
+            self.0.returned.notify_one();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+
+        use super::*;
+
+        /// A clone's name says which scenario it belongs to, so a
+        /// report naming it is a command a person can retype.
+        #[test]
+        fn a_clone_is_named_after_the_scenario_it_runs() {
+            assert_eq!(named("four-answers", 7), "drill-four-answers-7");
+            assert_eq!(
+                named("003-apply-undo-apply", 1),
+                "drill-003-apply-undo-apply-1"
+            );
+        }
+
+        /// A generated case's id runs long, and a name has to stay
+        /// something a person can read off a report and retype.
+        #[test]
+        fn a_long_id_is_cut_and_still_reads_as_itself() {
+            let name = named("a-secret-that-fails-mid-apply-says-what-landed", 2);
+            assert_eq!(name, "drill-a-secret-that-fails-mid-apply-sa-2");
+            assert!(name.starts_with(super::super::PREFIX));
+        }
+
+        /// Every tart invocation a run makes, spelled out. The argv is
+        /// the whole interface to tart, so it is frozen here rather
+        /// than read off a boot no gate can run.
+        #[test]
+        fn the_argv_is_what_tart_takes() {
+            assert_eq!(
+                clone("ghcr.io/cirruslabs/macos-sequoia-vanilla", "drill-x-1"),
+                [
+                    "clone",
+                    "ghcr.io/cirruslabs/macos-sequoia-vanilla",
+                    "drill-x-1"
+                ]
+            );
+            assert_eq!(
+                run("drill-x-1", Path::new("/tmp/payload")),
+                [
+                    "run",
+                    "--no-graphics",
+                    "--dir=payload:/tmp/payload:ro",
+                    "drill-x-1"
+                ]
+            );
+            assert_eq!(ip("drill-x-1"), ["ip", "--wait", "120", "drill-x-1"]);
+            assert_eq!(stop("drill-x-1"), ["stop", "drill-x-1"]);
+            assert_eq!(delete("drill-x-1"), ["delete", "drill-x-1"]);
+        }
+
+        /// The wait tart is given and the wait the runner budgets are
+        /// one number, so a boot cannot end at one clock and be judged
+        /// by the other.
+        #[test]
+        fn the_boot_wait_is_the_boot_deadline() {
+            assert_eq!(ip("drill-x-1")[2], BOOT.as_secs().to_string());
+        }
+
+        /// Green takes the machine away. A failure keeps its artifacts
+        /// whatever else happens, and the machine that is kept is
+        /// stopped where it stood rather than deleted.
+        #[test]
+        fn a_green_machine_goes_away_and_a_kept_one_stands() {
+            assert_eq!(teardown(true, false), [Teardown::Stop, Teardown::Delete]);
+            assert_eq!(teardown(false, true), [Teardown::Pull, Teardown::Stop]);
+            assert_eq!(
+                teardown(false, false),
+                [Teardown::Pull, Teardown::Stop, Teardown::Delete]
+            );
+        }
+
+        /// Artifacts come off the guest before anything stops it: a
+        /// guest that is already gone answers nothing.
+        #[test]
+        fn the_artifacts_are_pulled_before_the_machine_is_touched() {
+            for kept in [true, false] {
+                assert_eq!(teardown(false, kept).first(), Some(&Teardown::Pull));
+            }
+        }
+
+        /// One failure of a run is read, and the rest answer through
+        /// their artifacts. A run that asked to keep every machine
+        /// keeps every machine.
+        #[test]
+        fn the_first_failure_of_a_run_is_the_one_that_is_kept() {
+            assert!(keeps(false, true, false));
+            assert!(!keeps(false, false, false));
+            assert!(keeps(false, false, true));
+            assert!(!keeps(true, true, true));
+        }
+
+        /// The permit is a place among the guests, and it comes back
+        /// when the scenario that took it is done with it.
+        #[test]
+        fn a_permit_is_taken_and_given_back() {
+            let permits = Permits::new(PERMITS);
+            assert_eq!(permits.free(), 2);
+            let first = permits.take();
+            let second = permits.take();
+            assert_eq!(permits.free(), 0);
+            drop(first);
+            assert_eq!(permits.free(), 1);
+            drop(second);
+            assert_eq!(permits.free(), 2);
+        }
+
+        /// The third scenario waits, and starts the moment one of the
+        /// two before it gives its place back. Without the wait it
+        /// would meet the operating system's own refusal in the middle
+        /// of a scenario.
+        #[test]
+        fn a_third_guest_waits_for_a_place() {
+            let permits = Permits::new(PERMITS);
+            let first = permits.take();
+            let _second = permits.take();
+            std::thread::scope(|scope| {
+                let waiting = scope.spawn(|| drop(permits.take()));
+                // The place the third one is waiting for.
+                drop(first);
+                waiting.join().unwrap();
+            });
+            assert_eq!(permits.free(), 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
+
+    use super::*;
+
+    /// What `tart list --format json` prints on a computer holding the
+    /// pinned image, one clone of it, and one clone left running.
+    const LISTED: &str = r#"[
+      { "State": "stopped", "Source": "OCI", "Disk": 50,
+        "Name": "ghcr.io/cirruslabs/macos-sequoia-vanilla@sha256:57a83b1b",
+        "Size": 30, "Running": false },
+      { "State": "stopped", "Source": "local", "Disk": 50,
+        "Name": "drill-four-answers-7", "Size": 2, "Running": false },
+      { "State": "running", "Source": "local", "Disk": 50,
+        "Name": "drill-undo-restores-the-file-9", "Size": 4, "Running": true },
+      { "State": "stopped", "Source": "local", "Disk": 50,
+        "Name": "niwa-lived-in-sequoia", "Size": 41, "Running": false }
+    ]"#;
+
+    fn machines() -> Vec<Listed> {
+        listed(LISTED).unwrap()
+    }
+
+    #[test]
+    fn the_argv_this_computer_is_read_with_is_what_tart_takes() {
+        assert_eq!(version(), ["--version"]);
+        assert_eq!(list(), ["list", "--format", "json"]);
+        assert_eq!(tart(&list()).get_program(), "tart");
+    }
+
+    #[test]
+    fn a_leftover_is_a_local_clone_the_drills_named() {
+        let machines = machines();
+        let left: Vec<&str> = leftovers(&machines)
+            .iter()
+            .map(|held| held.name.as_str())
+            .collect();
+        assert_eq!(
+            left,
+            ["drill-four-answers-7", "drill-undo-restores-the-file-9"]
+        );
+        assert_eq!(leftovers(&machines)[1].size, 4);
+        assert!(leftovers(&machines)[1].running);
+    }
+
+    /// An image the drills pin is found by the whole name a pin
+    /// spells, digest and all.
+    #[test]
+    fn an_image_is_held_by_the_name_the_pin_spells() {
+        let machines = machines();
+        assert!(holds(
+            &machines,
+            "ghcr.io/cirruslabs/macos-sequoia-vanilla@sha256:57a83b1b"
+        ));
+        assert!(holds(&machines, "niwa-lived-in-sequoia"));
+        assert!(!holds(
+            &machines,
+            "ghcr.io/cirruslabs/macos-sequoia-vanilla"
+        ));
+    }
+
+    /// A list that will not read back is a refusal, not an empty
+    /// computer: doctor would otherwise report a clean machine for a
+    /// tart it could not understand.
+    #[test]
+    fn a_list_that_will_not_read_back_is_a_refusal() {
+        let refused = listed("tart: command not found").err().unwrap();
+        assert!(refused.contains("not a list of machines"), "{refused}");
+    }
+
+    #[test]
+    fn the_version_is_the_word_tart_printed() {
+        assert_eq!(spoken("2.32.1\n"), "2.32.1");
+    }
+}

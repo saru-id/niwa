@@ -17,10 +17,12 @@ use machine::World;
 
 mod calls;
 mod contract;
+mod doctor;
 mod execute;
 mod exempt;
 mod generate;
 mod harvest;
+mod images;
 mod inventory;
 mod laws;
 mod luau;
@@ -30,6 +32,7 @@ mod report;
 mod retire;
 mod scenario;
 mod spawn;
+mod vm;
 
 /// The repository root, fixed at compile time so the runner finds the
 /// scenarios from any working directory.
@@ -92,6 +95,14 @@ enum Verb {
         #[arg(long)]
         check: bool,
     },
+    /// Read this computer, and say whether a real-world run could
+    /// mean anything on it
+    Doctor {
+        /// Print the stamp one derived image's recipe has to leave
+        /// inside the guest, and make no other check
+        #[arg(long, value_name = "STATE")]
+        stamp: Option<String>,
+    },
     /// Report which of a shell drill's checks the scenarios have
     /// taken over
     Retire {
@@ -149,6 +160,10 @@ fn main() -> ExitCode {
         Verb::Replay { file } => run(&[file], false, None, World::Stub),
         Verb::Generate { seed, count, into } => generate(&seed, count, into.as_deref()),
         Verb::Harvest { into, check } => harvest(into.as_deref(), check),
+        Verb::Doctor { stamp } => stamp.map_or_else(
+            || doctor::run(Path::new(REPO)),
+            |state| doctor::stamp(Path::new(REPO), &state),
+        ),
         Verb::Retire { drill, all } => retire(drill.as_deref(), all),
     }
 }

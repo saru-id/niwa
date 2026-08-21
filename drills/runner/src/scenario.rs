@@ -494,14 +494,12 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
         ));
     }
 
-    // The other base states have no meaning at this version, and a
-    // scenario that asked for one must hear so.
+    // A base state is a machine, and the machines are pinned in one
+    // file. A scenario naming one nothing pins must hear so here,
+    // rather than when a run goes looking for an image to clone.
     let base = text(header, "base", "the scenario", id)?;
-    if base != "lived-in" {
-        return Err(broke(
-            id,
-            &format!("base \"{base}\" is not built; the one base state is \"lived-in\""),
-        ));
+    if let Some(refusal) = unpinned(&base) {
+        return Err(broke(id, &refusal));
     }
 
     let cites = cites(header, id)?;
@@ -525,6 +523,31 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
         residue,
         steps,
     })
+}
+
+/// Why this base state is no machine, if it is none.
+///
+/// `drills/images.luau` is the whole list. A file that will not read
+/// is the refusal itself: a scenario cannot be held to a list nobody
+/// could load.
+fn unpinned(base: &str) -> Option<String> {
+    let images = match crate::images::Images::load(Path::new(crate::REPO)) {
+        Ok(images) => images,
+        Err(refusal) => return Some(refusal),
+    };
+    if images.state(base).is_some() {
+        return None;
+    }
+    let pinned: Vec<&str> = images
+        .all()
+        .iter()
+        .map(|image| image.state.as_str())
+        .collect();
+    Some(format!(
+        "base \"{base}\" is pinned by no image; {} pins {}",
+        crate::images::FILE,
+        pinned.join(", ")
+    ))
 }
 
 /// `knobs = { NIWA_SCRIPT_CAP = "800ms" }`. Which names are legal is
@@ -1405,7 +1428,7 @@ mod tests {
              \tsteps = {},\n\
              }\n";
         assert!(
-            refusal(source).contains("base \"pristine\" is not built"),
+            refusal(source).contains("base \"pristine\" is pinned by no image"),
             "{}",
             refusal(source)
         );
