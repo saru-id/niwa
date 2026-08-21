@@ -245,6 +245,18 @@ the scenario before its machine is built when one names an inventoried
 tool. The day a config wants the real tool in a user command, that
 tool earns a `PATH` segment of its own on the machine.
 
+The guard reads a command the way a shell does. It steps over the
+variables a command sets for itself and over a wrapper such as `env`
+or `sudo`, and it compares the last component of the path it lands on,
+so `brew` and `/opt/homebrew/bin/brew` are one name. It refuses a
+command holding `$(` or a backquote outright. That is a second command
+inside the first, and refusing costs less than a reader that could be
+wrong.
+
+A `sh` step can write the config too, so the guard runs again over
+`~/.config/niwa/init.luau` after every one of them. What has to hold
+is the config niwa will read, not the one the scenario file shows.
+
 The same guard refuses a config that declares `niwa.run` or
 `niwa.once`. L1 carves out neither, so a scenario declaring one would
 be judged against rows the law does not read. The absence is a gate
@@ -286,7 +298,8 @@ against it while it stood, which is the only time they could be.
 `drills run --citations json` prints what every scenario cites, what
 the laws read on its machine, what it retires and what it leaves
 behind, and the checks each drill still makes. The claims matrix's own
-checker reads that document.
+checker reads that document. The document claims something about the
+whole suite, so the runner refuses it alongside a filter.
 
 ## Harvesting the contracts
 

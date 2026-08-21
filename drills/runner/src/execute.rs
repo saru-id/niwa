@@ -59,11 +59,12 @@ pub fn scenario(
     // screen. `screens[n]` belongs to step n + 1, and a step that
     // printed nothing holds nothing.
     let mut screens: Vec<Option<String>> = Vec::new();
+    let inventoried: Vec<&str> = contracts.inventoried().collect();
     for (index, step) in scenario.steps.iter().enumerate() {
         let outcome = sandbox
             .at_step(index + 1)
             .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
-            .and_then(|()| perform(step, &sandbox, &scenario.id));
+            .and_then(|()| perform(step, &sandbox, &scenario.id, &inventoried));
         let taken = snapshot::take(sandbox.root());
         let (printed, refused) = match outcome {
             Ok(printed) => (printed, None),
@@ -379,10 +380,15 @@ fn spoken(step: &Step) -> String {
 }
 
 /// One step, and what it printed. Only a run prints.
-fn perform(step: &Step, sandbox: &Sandbox, id: &str) -> Result<Option<String>, Trouble> {
+fn perform(
+    step: &Step,
+    sandbox: &Sandbox,
+    id: &str,
+    inventoried: &[&str],
+) -> Result<Option<String>, Trouble> {
     match step {
         Step::Config(source) => write_config(sandbox, source).map(|()| None),
-        Step::Sh(command) => hand(sandbox, command).map(|()| None),
+        Step::Sh(command) => hand(sandbox, command, inventoried).map(|()| None),
         Step::Run { command, options } => run(sandbox, command, options, id).map(Some),
         Step::File { path, present } => assert_file(sandbox, path, *present).map(|()| None),
         Step::Text { path, needle, held } => {
@@ -403,17 +409,29 @@ const HAND: Duration = Duration::from_secs(10);
 /// It runs on pipes and reads nothing: a command that waited for input
 /// would hold the whole scenario until its deadline, and no step of a
 /// scenario is there to be answered.
-fn hand(sandbox: &Sandbox, command: &str) -> Result<(), Trouble> {
+fn hand(sandbox: &Sandbox, command: &str, inventoried: &[&str]) -> Result<(), Trouble> {
     let transcript = spawn::piped(sandbox.shell(command), HAND)?;
-    if transcript.code == 0 {
-        return Ok(());
+    if transcript.code != 0 {
+        return Err(Trouble {
+            happened: format!("it exited {}", transcript.code),
+            expected: "a command the scenario runs by hand succeeds".to_string(),
+            seen: Some(transcript.text),
+            next: None,
+        });
     }
-    Err(Trouble {
-        happened: format!("it exited {}", transcript.code),
-        expected: "a command the scenario runs by hand succeeds".to_string(),
-        seen: Some(transcript.text),
-        next: None,
-    })
+    rescan(sandbox.home(), inventoried).map_or(Ok(()), Err)
+}
+
+/// The guard again, over the config as the machine now holds it.
+///
+/// The load-time scan reads the `given.config` sources the file spells
+/// out. A hand command can write that file too, so the guard runs once
+/// more after every one of them. What has to hold is the config niwa
+/// will read, not the one the scenario file shows. A machine with no
+/// config yet has nothing to read.
+fn rescan(home: &Path, inventoried: &[&str]) -> Option<Trouble> {
+    let source = std::fs::read_to_string(home.join(".config/niwa/init.luau")).ok()?;
+    crate::exempt::refused(&source, inventoried)
 }
 
 fn write_config(sandbox: &Sandbox, source: &str) -> Result<(), Trouble> {
@@ -623,6 +641,44 @@ mod tests {
     fn a_machine_with_no_refusals_has_no_trouble() {
         let machine = tempfile::tempdir().unwrap();
         assert!(violated(machine.path()).is_none());
+    }
+
+    /// The load-time guard reads the sources the scenario file spells
+    /// out, and a hand command can write a config none of them holds.
+    /// A heredoc is how a scenario writes one, so it is how this is
+    /// asked.
+    #[test]
+    fn a_config_a_hand_command_wrote_is_read_again() {
+        let home = tempfile::tempdir().unwrap();
+        let heredoc = "mkdir -p \"$HOME/.config/niwa\"\n\
+             cat >\"$HOME/.config/niwa/init.luau\" <<'LUAU'\n\
+             local niwa = require(\"@niwa\")\n\
+             niwa.resource(\"drill.hand\", {\n\
+             \tcheck = function(read) return read.exec(\"brew --prefix\").code == 0 end,\n\
+             })\n\
+             LUAU\n";
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(heredoc)
+            .env("HOME", home.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(rescan(home.path(), &["git"]).is_none());
+        let trouble = rescan(home.path(), &["brew"]).unwrap();
+        assert_eq!(
+            trouble.happened, "the command `brew --prefix` names brew",
+            "{}",
+            trouble.happened
+        );
+    }
+
+    /// A machine whose config the scenario never wrote has nothing to
+    /// read, and nothing to refuse.
+    #[test]
+    fn a_machine_with_no_config_yet_is_no_trouble() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(rescan(home.path(), &["brew"]).is_none());
     }
 
     #[test]

@@ -96,6 +96,20 @@ const UNCARVED: [&str; 2] = ["niwa.run", "niwa.once"];
 /// What opens a command a config hands to the shell.
 const EXEC: &str = "exec(";
 
+/// The two ways a shell builds a command out of another command's
+/// output. Reading one means reading a second command inside the
+/// first, and the guard refuses instead. No config the drills carry
+/// needs one, and a refusal costs less than a reader that could be
+/// wrong.
+const SUBSTITUTIONS: [&str; 2] = ["$(", "`"];
+
+/// The words that run another program and stand where that program's
+/// name would be. A guard that stopped at one of these would read
+/// `env` where the shell reads what follows it.
+const WRAPPERS: [&str; 8] = [
+    "env", "command", "nohup", "sudo", "xargs", "time", "nice", "exec",
+];
+
 /// The first refusal this scenario's configs earn, if any.
 ///
 /// `tools` names every tool the machine plants a shim for. A contract
@@ -113,7 +127,7 @@ pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Opti
     })
 }
 
-fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
+pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
     if let Some(declared) = UNCARVED.iter().find(|held| source.contains(**held)) {
         return Some(Trouble {
             happened: format!("the config declares {declared}"),
@@ -133,6 +147,20 @@ fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
                     .to_string(),
             ));
         };
+        if let Some(construct) = SUBSTITUTIONS
+            .into_iter()
+            .find(|held| command.contains(held))
+        {
+            return Some(Trouble {
+                happened: format!("the command `{command}` holds {construct}"),
+                expected: "a command substitution runs a command of its own, and this guard reads the words a shell runs, not the ones it builds".to_string(),
+                seen: None,
+                next: Some(
+                    "write the command without a substitution, or teach the guard to read one"
+                        .to_string(),
+                ),
+            });
+        }
         if let Some(named) = leading(command).find(|word| tools.contains(word)) {
             return Some(Trouble {
                 happened: format!("the command `{command}` names {named}"),
@@ -192,16 +220,59 @@ fn closing(inside: &str, quote: char) -> Option<usize> {
     None
 }
 
-/// The word in command position of each command this text holds.
+/// The name in command position of each command this text holds.
 ///
 /// A shell starts another command at every `;`, `&&`, `||`, `|` and
-/// newline, and the guard reads each one. A command substitution is
-/// not read: `$(…)` and a backquote hold a command the shell runs in a
-/// child of its own, and no config the drills carry uses one.
+/// newline, and the guard reads each one. The caller has already
+/// refused a substitution, so every command here is one the shell runs
+/// as written.
 fn leading(command: &str) -> impl Iterator<Item = &str> {
     command
         .split([';', '&', '|', '\n'])
-        .filter_map(|piece| piece.split_ascii_whitespace().next())
+        .filter_map(|piece| named(piece.split_ascii_whitespace()))
+}
+
+/// The program one command runs, past everything a shell reads before
+/// it.
+///
+/// A command may set variables for itself, and it may hand itself to a
+/// wrapper that runs the real program. What comes back is the last
+/// path component of the first word that is neither. That component is
+/// the name PATH resolves and the name a shim answers for, so a
+/// machine reaches `/opt/homebrew/bin/brew` and plain `brew` the same
+/// way.
+fn named<'a>(words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut wrapped = false;
+    for word in words {
+        if assigns(word) {
+            continue;
+        }
+        // A wrapper's own options stand between it and the program it
+        // runs, so a word that looks like one is stepped over too.
+        if wrapped && word.starts_with('-') {
+            continue;
+        }
+        let name = word.rsplit_once('/').map_or(word, |(_, last)| last);
+        if WRAPPERS.contains(&name) {
+            wrapped = true;
+            continue;
+        }
+        return Some(name);
+    }
+    None
+}
+
+/// Is this `NAME=value`? A word of that shape before a command sets a
+/// variable for that command alone, and the program is the word after
+/// it.
+fn assigns(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    name.starts_with(|held: char| held.is_ascii_alphabetic() || held == '_')
+        && name
+            .chars()
+            .all(|held| held.is_ascii_alphanumeric() || held == '_')
 }
 
 #[cfg(test)]
@@ -296,6 +367,50 @@ mod tests {
     fn a_word_that_is_not_the_tool_is_left_alone() {
         assert!(sound(r#"act.exec("touch $HOME/brewery")"#));
         assert!(sound(r#"read.exec("cat $HOME/git 2>/dev/null")"#));
+    }
+
+    /// Every way of writing brew that a shell still resolves to brew:
+    /// behind a wrapper, behind a variable the command sets for
+    /// itself, and spelled as a path. All three reach the same shim.
+    #[test]
+    fn a_tool_reached_past_a_wrapper_or_a_path_is_refused() {
+        for command in [
+            "env brew install jq",
+            "env -i brew install jq",
+            "HOMEBREW_NO_AUTO_UPDATE=1 brew install jq",
+            "sudo brew install jq",
+            "$HOME/../bin/brew install jq",
+            "/opt/homebrew/bin/brew install jq",
+        ] {
+            let source = format!("act.exec(\"{command}\")");
+            assert_eq!(
+                refusal(&source).happened,
+                format!("the command `{command}` names brew"),
+            );
+        }
+    }
+
+    /// A substitution holds a second command, and this guard reads the
+    /// words a shell runs rather than the ones it builds.
+    #[test]
+    fn a_command_substitution_is_refused_by_name() {
+        let trouble = refusal(r#"read.exec("echo $(brew --prefix)")"#);
+        assert_eq!(
+            trouble.happened,
+            "the command `echo $(brew --prefix)` holds $("
+        );
+        assert_eq!(
+            refusal(r#"read.exec("echo `brew --prefix`")"#).happened,
+            "the command `echo `brew --prefix`` holds `"
+        );
+    }
+
+    /// A wrapper nothing follows names no program, and a word that
+    /// only looks like an assignment is still the program.
+    #[test]
+    fn a_command_with_nothing_past_the_wrappers_names_nothing() {
+        assert!(sound(r#"act.exec("env")"#));
+        assert!(sound(r#"act.exec("./9lives=x")"#));
     }
 
     /// L1 reads neither row, so the absence of a run and a once is a

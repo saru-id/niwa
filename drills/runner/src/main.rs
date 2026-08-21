@@ -101,6 +101,10 @@ fn main() -> ExitCode {
                 refuse_real_world();
                 return ExitCode::FAILURE;
             }
+            if filter.is_some() && citations.is_some() {
+                refuse_filtered_citations();
+                return ExitCode::FAILURE;
+            }
             match discover(&Path::new(REPO).join("drills/scenarios"), filter.as_deref()) {
                 // A filtered run judges some of the scenarios, and a
                 // citation block from it would be a claim about all
@@ -522,6 +526,17 @@ fn refuse_real_world() {
     eprintln!("✗ running the scenarios against a real machine");
     eprintln!("  the real-world adapter is not built at this version");
     eprintln!("  run the same command without --world real");
+    eprintln!("  nothing was touched");
+}
+
+/// The document claims something about the whole suite, so a filter
+/// and the document are never asked for together.
+fn refuse_filtered_citations() {
+    eprintln!("✗ rendering the citations");
+    eprintln!(
+        "  a filtered run judges some of the scenarios, and a citation block from it would be a claim about all of them"
+    );
+    eprintln!("  run drills run --citations json with no filter");
     eprintln!("  nothing was touched");
 }
 
