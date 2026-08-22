@@ -70,6 +70,8 @@ impl Contracts {
     /// Every tool a machine plants a shim for. A file that names only
     /// knobs answers nothing and nothing links to it, so no command
     /// naming that word could ever be mistaken for a call niwa made.
+    /// Both worlds read this one list, which is what makes a machine at
+    /// the far end offer the tools a machine here offers.
     pub fn inventoried(&self) -> impl Iterator<Item = &str> {
         self.tools
             .iter()
@@ -131,19 +133,6 @@ impl Contracts {
         Ok(behaviors)
     }
 
-    /// Every tool a machine stands a shim in for.
-    ///
-    /// A contract file that names knobs rather than invocations
-    /// answers nothing, so nothing on the machine links to it. Both
-    /// worlds read this one list, which is what makes a machine at
-    /// the far end offer the tools a machine here offers.
-    pub fn linked(&self) -> impl Iterator<Item = &str> {
-        self.tools
-            .iter()
-            .filter(|tool| !tool.entries.is_empty())
-            .map(|tool| tool.name.as_str())
-    }
-
     /// The compiled contracts, as the shim reads them off the machine.
     pub fn inventory(&self, behaviors: Vec<Behaving>) -> Result<String, String> {
         serde_json::to_string(&Inventory {
@@ -160,7 +149,7 @@ impl Contracts {
     pub fn plant(&self, root: &Path) -> Result<(), String> {
         std::fs::create_dir_all(root.join("drill"))
             .map_err(|error| format!("the control directory was not built: {error}"))?;
-        for tool in self.linked() {
+        for tool in self.inventoried() {
             let link = root.join("bin").join(tool);
             std::os::unix::fs::symlink(&self.shim, &link)
                 .map_err(|error| format!("{} was not linked: {error}", link.display()))?;

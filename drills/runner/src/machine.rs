@@ -242,56 +242,6 @@ pub enum Standing {
     Slot(Slot),
 }
 
-impl Standing {
-    /// What this machine's operating system moves on its own. A
-    /// machine on this computer has an operating system above it and
-    /// none of its own.
-    fn churn(&self) -> Option<Churn> {
-        match self {
-            Self::Own => None,
-            Self::Guest(guest) => Some(guest.churn.clone()),
-            Self::Slot(slot) => Some(slot.churn.clone()),
-        }
-    }
-
-    /// Where this machine fetches the release the run serves.
-    fn release(&self) -> Option<crate::release::Release> {
-        match self {
-            Self::Own => None,
-            Self::Guest(guest) => guest.release.clone(),
-            Self::Slot(slot) => slot.release.clone(),
-        }
-    }
-
-    /// The read-only share the payload arrived through. Only a machine
-    /// at the far end has one: the other two are on the computer the
-    /// payload was built on.
-    fn share(&self) -> Option<PathBuf> {
-        match self {
-            Self::Guest(guest) => Some(guest.payload.clone()),
-            Self::Own | Self::Slot(_) => None,
-        }
-    }
-
-    /// What attests this machine can be thrown away.
-    fn disposal(&self) -> Disposal {
-        match self {
-            Self::Own => Disposal::None,
-            Self::Guest(guest) => Disposal::Cloned {
-                reached: format!(
-                    "tart run {}, then ssh -i {} {}",
-                    guest.vm,
-                    guest.key.display(),
-                    guest.host
-                ),
-            },
-            Self::Slot(slot) => Disposal::Marked {
-                by: slot.by.clone(),
-            },
-        }
-    }
-}
-
 /// What one image's operating system moves while nothing else is
 /// running, and where that reading is frozen.
 ///
@@ -331,6 +281,136 @@ pub struct Machine {
     release: Option<crate::release::Release>,
 }
 
+/// Everything one standing decides, read in a single pass over it: the
+/// machine's places, the transport that reaches it, what attests it can
+/// be thrown away, what its operating system moves on its own, the
+/// release it fetches, and the read-only share a payload arrives
+/// through.
+struct Layout {
+    places: Places,
+    transport: Transport,
+    disposal: Disposal,
+    churn: Option<Churn>,
+    release: Option<crate::release::Release>,
+    share: Option<PathBuf>,
+}
+
+/// Read the standing once into everything the machine is built from.
+///
+/// A stub machine is a temporary directory this makes; a slot and a
+/// guest are corners of machines somebody else booted, so this only
+/// names their places. The real world is refused here, before the
+/// tempdir is made, and `Own` is the only standing it can be refused
+/// on: the other two carry an attestation by construction.
+fn lay_out(id: &str, world: World, standing: Standing) -> Result<Layout, String> {
+    let unbuilt = |error: std::io::Error| format!("the machine was not built: {error}");
+    Ok(match standing {
+        Standing::Own => {
+            let disposal = Disposal::None;
+            if let Some(refusal) = undisposable(world, &disposal) {
+                return Err(refusal);
+            }
+            let own = tempfile::Builder::new()
+                .prefix(&format!("drill-{id}-"))
+                .tempdir()
+                .map_err(unbuilt)?;
+            let root = own.path().to_path_buf();
+            let places = Places {
+                home: root.join("home"),
+                bin: root.join("bin"),
+                brew: root.join("brew"),
+                managed: root.join("managed"),
+                tools: root.join("bin"),
+                niwa: root.join("bin/niwa"),
+                own: Some(own),
+                root,
+            };
+            Layout {
+                places,
+                transport: Transport::Local,
+                disposal,
+                churn: None,
+                release: None,
+                share: None,
+            }
+        }
+        // A case's corner goes under the directory the job's own
+        // cleanup takes away, and its home goes under the account the
+        // job runs as: a home inside the corner would be a home no verb
+        // could reach the way a person's is.
+        Standing::Slot(slot) => {
+            let disposal = Disposal::Marked {
+                by: slot.by.clone(),
+            };
+            let churn = Some(slot.churn.clone());
+            let release = slot.release.clone();
+            let root = slot.root();
+            let home = slot.home();
+            let places = Places {
+                own: None,
+                bin: home.join(".local/bin"),
+                brew: PathBuf::from(BREW),
+                managed: PathBuf::from(MANAGED),
+                tools: root.join("bin"),
+                niwa: home.join(".local/bin/niwa"),
+                home,
+                root,
+            };
+            Layout {
+                places,
+                transport: Transport::Local,
+                disposal,
+                churn,
+                release,
+                share: None,
+            }
+        }
+        Standing::Guest(guest) => {
+            let disposal = Disposal::Cloned {
+                reached: format!(
+                    "tart run {}, then ssh -i {} {}",
+                    guest.vm,
+                    guest.key.display(),
+                    guest.host
+                ),
+            };
+            let churn = Some(guest.churn.clone());
+            let release = guest.release.clone();
+            let share = Some(guest.payload.clone());
+            // The runner's corner is outside the home on purpose: a law
+            // walks the home, and the ledger and the payload are the
+            // observer's rather than the machine's.
+            let root = PathBuf::from(WORK).join(&guest.vm);
+            let places = Places {
+                own: None,
+                home: guest.home.clone(),
+                bin: guest.home.join(".local/bin"),
+                brew: PathBuf::from(BREW),
+                managed: PathBuf::from(MANAGED),
+                tools: root.join("bin"),
+                // A real machine runs the binary where a real install
+                // puts it, so `niwa uninstall` removes the file a
+                // person's own would.
+                niwa: guest.home.join(".local/bin/niwa"),
+                root,
+            };
+            let transport = Transport::Ssh {
+                host: guest.host,
+                key: guest.key,
+                work: places.root.clone(),
+            };
+            Layout {
+                places,
+                transport,
+                disposal,
+                churn,
+                release,
+                share,
+            }
+        }
+    })
+}
+
 impl Machine {
     /// A home, a bin holding the tools the contracts cover, and the
     /// directories niwa's environment variables point at.
@@ -349,80 +429,15 @@ impl Machine {
         world: World,
         standing: Standing,
     ) -> Result<Self, String> {
-        let churn = standing.churn();
-        let release = standing.release();
-        let share = standing.share();
-        let disposal = standing.disposal();
-        // Nothing attests a directory on this computer can be thrown
-        // away. The refusal comes before anything is built.
-        if let Some(refusal) = undisposable(world, &disposal) {
-            return Err(refusal);
-        }
         let unbuilt = |error: std::io::Error| format!("the machine was not built: {error}");
-        let (places, transport) = match standing {
-            Standing::Own => {
-                let own = tempfile::Builder::new()
-                    .prefix(&format!("drill-{id}-"))
-                    .tempdir()
-                    .map_err(unbuilt)?;
-                let root = own.path().to_path_buf();
-                let places = Places {
-                    home: root.join("home"),
-                    bin: root.join("bin"),
-                    brew: root.join("brew"),
-                    managed: root.join("managed"),
-                    tools: root.join("bin"),
-                    niwa: root.join("bin/niwa"),
-                    own: Some(own),
-                    root,
-                };
-                (places, Transport::Local)
-            }
-            // A case's corner goes under the directory the job's own
-            // cleanup takes away, and its home goes under the account
-            // the job runs as: a home inside the corner would be a
-            // home no verb could reach the way a person's is.
-            Standing::Slot(slot) => {
-                let root = slot.root();
-                let home = slot.home();
-                let places = Places {
-                    own: None,
-                    bin: home.join(".local/bin"),
-                    brew: PathBuf::from(BREW),
-                    managed: PathBuf::from(MANAGED),
-                    tools: root.join("bin"),
-                    niwa: home.join(".local/bin/niwa"),
-                    home,
-                    root,
-                };
-                (places, Transport::Local)
-            }
-            Standing::Guest(guest) => {
-                // The runner's corner is outside the home on purpose:
-                // a law walks the home, and the ledger and the payload
-                // are the observer's rather than the machine's.
-                let root = PathBuf::from(WORK).join(&guest.vm);
-                let places = Places {
-                    own: None,
-                    home: guest.home.clone(),
-                    bin: guest.home.join(".local/bin"),
-                    brew: PathBuf::from(BREW),
-                    managed: PathBuf::from(MANAGED),
-                    tools: root.join("bin"),
-                    // A real machine runs the binary where a real
-                    // install puts it, so `niwa uninstall` removes
-                    // the file a person's own would.
-                    niwa: guest.home.join(".local/bin/niwa"),
-                    root,
-                };
-                let transport = Transport::Ssh {
-                    host: guest.host,
-                    key: guest.key,
-                    work: places.root.clone(),
-                };
-                (places, transport)
-            }
-        };
+        let Layout {
+            places,
+            transport,
+            disposal,
+            churn,
+            release,
+            share,
+        } = lay_out(id, world, standing)?;
         let machine = Self {
             places,
             transport,
@@ -462,7 +477,12 @@ impl Machine {
                 stand_in(&machine.places.bin, niwa)?;
             }
             (Transport::Ssh { work, .. }, Some(share)) => {
-                let script = planting(&machine.places, &shim(work), &share, contracts.linked());
+                let script = planting(
+                    &machine.places,
+                    &shim(work),
+                    &share,
+                    contracts.inventoried(),
+                );
                 machine.transport.arrange(&script)?;
             }
             (Transport::Ssh { .. }, None) => {
@@ -1028,7 +1048,12 @@ mod tests {
         let places = far_places(here.path(), &here.path().join("home"));
         let shim = places.root.join("niwa-drill-shim");
         Transport::Local
-            .arrange(&planting(&places, &shim, share.path(), contracts.linked()))
+            .arrange(&planting(
+                &places,
+                &shim,
+                share.path(),
+                contracts.inventoried(),
+            ))
             .unwrap();
 
         let mut linked: Vec<String> = std::fs::read_dir(&places.tools)
@@ -1036,7 +1061,7 @@ mod tests {
             .map(|found| found.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         linked.sort();
-        let mut wanted: Vec<String> = contracts.linked().map(ToString::to_string).collect();
+        let mut wanted: Vec<String> = contracts.inventoried().map(ToString::to_string).collect();
         wanted.sort();
         assert_eq!(linked, wanted);
         for tool in &wanted {

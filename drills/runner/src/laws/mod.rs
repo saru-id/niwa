@@ -830,23 +830,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-
-    /// The mark of a tree, as the machine's own probe answers it.
-    fn take(root: &Path) -> Mark {
-        let roots = [("home", "~"), ("bin", "[bin]")]
-            .into_iter()
-            .map(|(directory, shown)| crate::probe::Root {
-                place: root.join(directory).display().to_string(),
-                shown: shown.to_string(),
-                depth: None,
-                apart: Vec::new(),
-            })
-            .collect();
-        match crate::probe::answer(&crate::probe::Request::Mark { roots }) {
-            crate::probe::Response::Mark(mark) => mark.unwrap(),
-            _ => panic!("the probe answered a different question"),
-        }
-    }
+    use snapshot::take;
 
     /// A machine holding the named paths under its home, and the mark
     /// of it.

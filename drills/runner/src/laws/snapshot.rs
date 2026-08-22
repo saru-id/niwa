@@ -97,30 +97,33 @@ pub fn render(changes: &[Change]) -> String {
     rendered
 }
 
+/// The mark of a tree, as the machine's own probe answers it. Both
+/// this module's tests and the law tests above build a tree and mark
+/// it this way.
+#[cfg(test)]
+pub fn take(root: &std::path::Path) -> Mark {
+    let roots = [("home", "~"), ("bin", "[bin]")]
+        .into_iter()
+        .map(|(directory, shown)| crate::probe::Root {
+            place: root.join(directory).display().to_string(),
+            shown: shown.to_string(),
+            depth: None,
+            apart: Vec::new(),
+        })
+        .collect();
+    match crate::probe::answer(&crate::probe::Request::Mark { roots }) {
+        crate::probe::Response::Mark(mark) => mark.unwrap(),
+        _ => panic!("the probe answered a different question"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
 
     use super::*;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::path::{Path, PathBuf};
-
-    /// The mark of a tree, as the machine's own probe answers it.
-    fn take(root: &Path) -> Mark {
-        let roots = [("home", "~"), ("bin", "[bin]")]
-            .into_iter()
-            .map(|(directory, shown)| crate::probe::Root {
-                place: root.join(directory).display().to_string(),
-                shown: shown.to_string(),
-                depth: None,
-                apart: Vec::new(),
-            })
-            .collect();
-        match crate::probe::answer(&crate::probe::Request::Mark { roots }) {
-            crate::probe::Response::Mark(mark) => mark.unwrap(),
-            _ => panic!("the probe answered a different question"),
-        }
-    }
+    use std::path::PathBuf;
 
     /// A machine with a home holding one file, one directory and one
     /// symlink.
