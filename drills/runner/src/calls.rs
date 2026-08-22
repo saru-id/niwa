@@ -273,8 +273,9 @@ fn asked(call: &Call) -> String {
     elements(call).join(" ")
 }
 
-/// How many matched calls a report names. Four whole invocations fit
-/// the one line it gives them.
+/// How many matched calls a report spells out. A whole invocation is
+/// long, so four is as many as fit one readable line; past that the
+/// report gives the count alone.
 const LISTED: usize = 4;
 
 #[cfg(test)]

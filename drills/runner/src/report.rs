@@ -85,8 +85,9 @@ pub struct Failure {
     pub machine: Option<String>,
 }
 
-/// Enough of the transcript to place the failure, and short enough to
-/// read without scrolling.
+/// How many transcript lines a failure shows. Six is enough to place
+/// the failure and short enough to read without scrolling past the
+/// report's other lines.
 const TAIL_LINES: usize = 6;
 
 impl Failure {

@@ -727,7 +727,8 @@ const SHIM: &str = "niwa-drill-shim";
 /// rather than as a document to parse whole.
 pub const RAN: &str = "ran.json";
 
-/// How long `tart --version` may take. It prints a word and exits.
+/// How long `tart --version` may take. It prints a word and exits, so
+/// thirty seconds is far past that and ends a tart that has wedged.
 const ASKING: Duration = Duration::from_secs(30);
 
 /// The version tart answered with.

@@ -16,8 +16,9 @@ use crate::contract::Contracts;
 use crate::inventory::Record;
 
 /// How long one drill may take under a harvest. The slowest of them
-/// waits eleven seconds on a slow install; five minutes is far past
-/// any of them and short of a run that has wedged.
+/// holds a lock for thirty seconds to prove niwa refuses a held one;
+/// five minutes is far past any of them and short of a run that has
+/// wedged.
 const DEADLINE: Duration = Duration::from_mins(5);
 
 /// How often a running drill is asked whether it is done. A drill

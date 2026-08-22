@@ -142,9 +142,11 @@ pub mod drive {
     /// seconds is where that writing stops on the pinned image.
     pub const SETTLE: Duration = Duration::from_secs(30);
 
-    /// How much of a scenario's id a clone's name carries. A
-    /// generated case's id runs long, and a name a person cannot read
-    /// off a report is a name they cannot retype into `tart run`.
+    /// How much of a scenario's id a clone's name carries. A generated
+    /// case's id runs long, and a name a person cannot read off a
+    /// report is a name they cannot retype into `tart run`. Thirty-two
+    /// characters is long enough to tell one case's clone from another
+    /// and short enough to retype.
     const NAME_CAP: usize = 32;
 
     /// One thing a scenario's machine gets when its verdict is in.
@@ -291,7 +293,9 @@ pub mod drive {
     /// times out; a guest behind the Local Network gate refuses the
     /// route at once. Telling those two apart is what `doctor` reads,
     /// so the wait has to be long enough that a slow answer is not
-    /// mistaken for a refusal.
+    /// mistaken for a refusal. A round trip on the local network is
+    /// milliseconds, so two seconds is far past a real answer and short
+    /// enough that a boot's worth of knocks does not add up.
     const ANSWER: Duration = Duration::from_secs(2);
 
     /// How long the runner waits for the guest to take its key. One

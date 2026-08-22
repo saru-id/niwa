@@ -54,7 +54,8 @@ const INVENTORY: &str = r#"{
 }"#;
 
 /// How many shims write at once. niwa's prefetch runs one child per
-/// resource it can read ahead, so a dozen is an ordinary morning.
+/// resource it can read ahead, and a busy morning is a dozen or so;
+/// sixteen is past that, enough to force the appends to overlap.
 const AT_ONCE: usize = 16;
 
 /// Every shim waits on this file before it runs, so the appends

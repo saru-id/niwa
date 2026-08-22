@@ -212,8 +212,9 @@ fn wound(control: &Path) -> Result<Option<u32>, String> {
         .map_err(|_| format!("the wound at {KILL} names no number of calls"))
 }
 
-/// Far past the calls any wounded run makes, and short of a run
-/// looping through the machine forever.
+/// Far past the calls any run makes — a scenario's niwa asks the
+/// machine tens of times, not thousands — and short of a run looping
+/// through the machine forever.
 const CALL_CAP: u32 = 1024;
 
 /// The number this call takes in its run's own sequence.

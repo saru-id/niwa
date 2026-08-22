@@ -54,7 +54,8 @@ pub struct Release {
 }
 
 /// How long the archive and the checksum may take to build. Both are
-/// one pass over a binary of tens of megabytes.
+/// one pass over a binary of tens of megabytes, which take seconds, so
+/// two minutes is far past either and ends one that has wedged.
 const BUILDING: Duration = Duration::from_mins(2);
 
 impl Serving {

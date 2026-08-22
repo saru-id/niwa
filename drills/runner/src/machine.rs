@@ -144,8 +144,12 @@ pub struct Deadlines {
     pub injected: Duration,
 }
 
-/// The stub world's numbers. A step that has not answered in thirty
-/// seconds is hung, and one scenario is budgeted in seconds.
+/// The stub world's numbers. Every tool it reaches is a shim that
+/// answers in milliseconds, so these are not budgets but hang
+/// ceilings: a run that has not answered in thirty seconds, a hand
+/// command in ten, an injected verb in twenty, or an installer in a
+/// minute has wedged rather than worked. They are far under the real
+/// world's so a stub gate fails fast.
 const STUB: Deadlines = Deadlines {
     run: Duration::from_secs(30),
     hand: Duration::from_secs(10),
@@ -161,12 +165,15 @@ const STUB: Deadlines = Deadlines {
 /// hand command lays a few files, which a real filesystem does in
 /// seconds rather than in milliseconds.
 ///
-/// The installer is three waits in one, so its number is the sum of
-/// them: 300 seconds for the Command Line Tools, which is Apple's
-/// servers and not this computer, 60 for the archive and the checksum
-/// beside it, and the run deadline again for the `niwa apply` the
-/// installer ends with on a machine that has a config. Twelve minutes
-/// is that sum with room over it.
+/// The installer's own longest wait is the Command Line Tools: on a
+/// machine without them install.sh sleeps in ten-second steps until an
+/// hour has passed (`-ge 3600`). The drill image ships the tools, so
+/// `xcode-select -p` answers and that hour never runs. What is left is
+/// two curl fetches, each capped by its own `--max-time` — the archive
+/// at 300 seconds and the checksum at 60 — and the `niwa apply` the
+/// installer ends with on a machine that has a config, held to the run
+/// deadline of five minutes. Those sum to eleven minutes; twelve is
+/// that with room over it.
 const REAL: Deadlines = Deadlines {
     run: Duration::from_mins(5),
     hand: Duration::from_mins(2),
