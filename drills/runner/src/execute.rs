@@ -721,7 +721,10 @@ fn violated(machine: &Machine) -> Option<Trouble> {
             first.tool
         ),
         seen: None,
-        next: Some("run drills harvest to propose the entry, then name and cite it".to_string()),
+        next: Some(format!(
+            "run {} harvest to propose the entry, then name and cite it",
+            crate::report::DRILLS
+        )),
     })
 }
 
@@ -1668,7 +1671,13 @@ mod tests {
         );
         assert_eq!(
             trouble.next.as_deref(),
-            Some("run drills harvest to propose the entry, then name and cite it")
+            Some(
+                format!(
+                    "run {} harvest to propose the entry, then name and cite it",
+                    crate::report::DRILLS
+                )
+                .as_str()
+            )
         );
     }
 }

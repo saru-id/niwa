@@ -7,6 +7,12 @@
 
 use std::path::{Path, PathBuf};
 
+/// How a next step names the runner. The binary is not on the PATH:
+/// `make drills` builds and runs the whole suite, and this is the raw
+/// form that runs one verb by hand, which is what a person fixing a
+/// single refusal wants.
+pub const DRILLS: &str = "cargo run -q -p drills-runner --bin drills --";
+
 /// Where a trouble came from.
 ///
 /// It is what decides whether a fresh machine may say something else.
@@ -98,7 +104,7 @@ impl Failure {
         }
         let _ = writeln!(
             report,
-            "  reproduce: cargo run -q -p drills-runner --bin drills -- replay {}",
+            "  reproduce: {DRILLS} replay {}",
             self.source.display()
         );
         let _ = match &self.machine {
@@ -109,6 +115,23 @@ impl Failure {
     }
 }
 
+/// A refusal, answering the four questions in order: what was being
+/// done, what happened, what to do next, and what state the machine is
+/// left in. The mark leads the first line, so callers pass `doing`
+/// without one, and every refusal in the runner is spelled the same
+/// way through here.
+pub fn refused(doing: &str, happened: &str, next: &str, state: &str) -> String {
+    format!("✗ {doing}\n  {happened}\n  {next}\n  {state}")
+}
+
+/// A refusal from a gate that runs before anything is built, so the
+/// machine is untouched. Most refusals are these: a command line read
+/// wrong, a file that will not compile, a fact that does not hold, all
+/// caught before the first machine.
+pub fn refusal(doing: &str, happened: &str, next: &str) -> String {
+    refused(doing, happened, next, "nothing was touched")
+}
+
 /// A contract that will not compile stops the run before a machine
 /// is built, so no scenario reads it as a tool that failed.
 ///
@@ -116,21 +139,55 @@ impl Failure {
 /// its own: the four questions are answered in order, and nothing
 /// stands between two of them.
 pub fn uncompiled(detail: &str) -> String {
-    format!(
-        "✗ compiling the contracts\n  \
-         {detail}\n  \
-         check the file against drills/contract.d.luau, then run the drills again\n  \
-         nothing was touched"
+    refusal(
+        "compiling the contracts",
+        detail,
+        "check the file against drills/contract.d.luau, then run the drills again",
     )
 }
 
 /// A file the runner could not read is a red gate, not a skip.
 pub fn unreadable(path: &Path, detail: &str) -> String {
-    format!(
-        "✗ reading {}\n  \
-         {detail}\n  \
-         check the file against drills/scenario.d.luau, then run the drills again\n  \
-         nothing was touched",
-        path.display()
+    refusal(
+        &format!("reading {}", path.display()),
+        detail,
+        "check the file against drills/scenario.d.luau, then run the drills again",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every glyph is the literal character, so one refusal never
+    /// reads ✗ two ways. This walks the crate's own sources and fails
+    /// on the escaped spellings. The needles are built rather than
+    /// written, so this file does not flag itself.
+    #[test]
+    fn no_source_spells_a_glyph_as_an_escape() {
+        let escapes: [String; 3] = [
+            format!("\\u{{{:x}}}", 0x2717u32),
+            format!("\\u{{{:x}}}", 0x2713u32),
+            format!("\\u{{{:x}}}", 0xb7u32),
+        ];
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offenders = Vec::new();
+        walk(&src, &escapes, &mut offenders);
+        assert!(offenders.is_empty(), "escaped glyphs in {offenders:?}");
+    }
+
+    fn walk(dir: &std::path::Path, escapes: &[String], offenders: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, escapes, offenders);
+            } else if path.extension().is_some_and(|held| held == "rs")
+                && let Ok(text) = std::fs::read_to_string(&path)
+                && escapes.iter().any(|escape| text.contains(escape.as_str()))
+            {
+                offenders.push(path.display().to_string());
+            }
+        }
+    }
 }

@@ -42,10 +42,11 @@ pub fn load(repo: &Path, images: &Images, image: &Image) -> Result<Vec<String>, 
             return Err(luau::broke(
                 ID,
                 &format!(
-                    "no list is frozen for the {} image at {}; harvest one with drills doctor \
-                     --churn {}",
+                    "no list is frozen for the {} image at {}; harvest one with \
+                     {} doctor --churn {}",
                     image.state,
                     path.display(),
+                    crate::report::DRILLS,
                     image.state
                 ),
             ));
@@ -132,12 +133,14 @@ pub fn hosted(repo: &Path, marked: &crate::hosted::Marked) -> Result<Vec<String>
 /// read. Nothing has been built when this is read: the list is taken
 /// before the first case gets a home.
 fn unharvested(happened: &str) -> String {
-    format!(
-        "\u{2717} reading what this runner moves on its own\n  \
-         {happened}\n  \
-         harvest one with drills doctor --churn runner --busy on a runner of this image, freeze \
-         what the operating system moved, and run the batch again\n  \
-         nothing was touched"
+    crate::report::refusal(
+        "reading what this runner moves on its own",
+        happened,
+        &format!(
+            "harvest one with {} doctor --churn runner --busy on a runner of this image, freeze \
+             what the operating system moved, and run the batch again",
+            crate::report::DRILLS
+        ),
     )
 }
 
@@ -211,12 +214,13 @@ fn unpinned(images: &Images, image: &Image, harvested: &Harvested) -> Option<Str
     Some(luau::broke(
         ID,
         &format!(
-            "the list was harvested on {} {} and {} pins {} {pinned}; harvest it again with drills \
-             doctor --churn {}",
+            "the list was harvested on {} {} and {} pins {} {pinned}; harvest it again with \
+             {} doctor --churn {}",
             harvested.image,
             harvested.at,
             crate::images::FILE,
             image.reference,
+            crate::report::DRILLS,
             image.state
         ),
     ))
@@ -457,7 +461,7 @@ mod tests {
             image_version: "20260801.1".to_string(),
         };
         let refused = hosted(repo.path(), &marked).err().unwrap();
-        assert!(refused.contains("drills doctor --churn"), "{refused}");
+        assert!(refused.contains("drills -- doctor --churn"), "{refused}");
         assert_eq!(runner("macos15"), "runner-macos15");
     }
 
@@ -495,7 +499,7 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         assert!(!frozen(empty.path(), &image.churn));
         let refused = load(empty.path(), &images, image).err().unwrap();
-        assert!(refused.contains("drills doctor --churn"), "{refused}");
+        assert!(refused.contains("drills -- doctor --churn"), "{refused}");
         assert!(
             seed(empty.path(), &images, image, false)
                 .unwrap()

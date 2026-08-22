@@ -101,11 +101,11 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Resu
     if check {
         let exempt = crate::exempt::load(&Path::new(crate::REPO).join(crate::exempt::LIST))?;
         if let Some(stray) = unaccounted(&shapes, &exempt) {
-            return Err(format!(
-                "✗ harvesting the drills\n  {}\n  {}\n  \
-                 nothing outside the harvest machine was touched",
-                stray.happened(),
-                Unaccounted::next()
+            return Err(crate::report::refused(
+                "harvesting the drills",
+                &stray.happened(),
+                &Unaccounted::next(),
+                "nothing outside the harvest machine was touched",
             ));
         }
         if let Some(dead) = unreached(&shapes, &exempt) {
@@ -205,14 +205,16 @@ fn unreached(shapes: &[Shape], exempt: &[crate::exempt::Exempt]) -> Option<Strin
         })
         .collect();
     (!dead.is_empty()).then(|| {
-        format!(
-            "✗ harvesting the drills\n  \
-             {} names {}, and no drill asks for {} any more\n  \
-             take the line out: the list shrinks as drills retire\n  \
-             nothing outside the harvest machine was touched",
-            crate::exempt::LIST,
-            dead.join(", "),
-            if dead.len() == 1 { "it" } else { "them" }
+        crate::report::refused(
+            "harvesting the drills",
+            &format!(
+                "{} names {}, and no drill asks for {} any more",
+                crate::exempt::LIST,
+                dead.join(", "),
+                if dead.len() == 1 { "it" } else { "them" }
+            ),
+            "take the line out: the list shrinks as drills retire",
+            "nothing outside the harvest machine was touched",
         )
     })
 }
@@ -262,14 +264,18 @@ fn installer(contracts: &Contracts) -> Result<Option<String>, String> {
     let inventoried: Vec<&str> = contracts.inventoried().collect();
     let unnamed = unnamed(&source, &inventoried);
     Ok((!unnamed.is_empty()).then(|| {
-        format!(
-            "✗ harvesting the drills\n  \
-             {INSTALLER} runs {}, and drills/contracts holds no entry for {}\n  \
-             give each one a contract file and an entry cited {INSTALLER}:<line>, or write it into {} as one of the shell's own\n  \
-             nothing outside the harvest machine was touched",
-            unnamed.join(", "),
-            if unnamed.len() == 1 { "it" } else { "them" },
-            "drills/runner/src/harvest.rs's INTERIOR"
+        crate::report::refused(
+            "harvesting the drills",
+            &format!(
+                "{INSTALLER} runs {}, and drills/contracts holds no entry for {}",
+                unnamed.join(", "),
+                if unnamed.len() == 1 { "it" } else { "them" },
+            ),
+            &format!(
+                "give each one a contract file and an entry cited {INSTALLER}:<line>, or write it into {} as one of the shell's own",
+                "drills/runner/src/harvest.rs's INTERIOR"
+            ),
+            "nothing outside the harvest machine was touched",
         )
     }))
 }
@@ -464,21 +470,19 @@ fn leading(piece: &str) -> Option<&str> {
 fn short(failed: &[String], silent: &[String]) -> Option<String> {
     let mut refusals = Vec::new();
     if !failed.is_empty() {
-        refusals.push(format!(
-            "✗ harvesting the drills\n  \
-             {} did not pass\n  \
-             run that drill on its own and fix it, then harvest again\n  \
-             the proposals were written; they stop where that drill stopped",
-            failed.join(", ")
+        refusals.push(crate::report::refused(
+            "harvesting the drills",
+            &format!("{} did not pass", failed.join(", ")),
+            "run that drill on its own and fix it, then harvest again",
+            "the proposals were written; they stop where that drill stopped",
         ));
     }
     if !silent.is_empty() {
-        refusals.push(format!(
-            "✗ harvesting the drills\n  \
-             {} recorded no call at all\n  \
-             read the drill: interposition rests on NIWA_BIN surviving its own scrub\n  \
-             the proposals were written; they are short by whatever that drill reaches",
-            silent.join(", ")
+        refusals.push(crate::report::refused(
+            "harvesting the drills",
+            &format!("{} recorded no call at all", silent.join(", ")),
+            "read the drill: interposition rests on NIWA_BIN surviving its own scrub",
+            "the proposals were written; they are short by whatever that drill reaches",
         ));
     }
     (!refusals.is_empty()).then(|| refusals.join("\n"))
@@ -834,11 +838,11 @@ fn proposed(tool: &str, shapes: &[&Shape]) -> String {
 
 /// The four questions, in order, for anything that stops a harvest.
 fn refusal(happened: &str) -> String {
-    format!(
-        "✗ harvesting the drills\n  \
-         {happened}\n  \
-         fix that, then run drills harvest again\n  \
-         nothing outside the harvest machine was touched"
+    crate::report::refused(
+        "harvesting the drills",
+        happened,
+        &format!("fix that, then run {} harvest again", crate::report::DRILLS),
+        "nothing outside the harvest machine was touched",
     )
 }
 

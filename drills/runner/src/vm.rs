@@ -649,7 +649,7 @@ pub mod drive {
             return Ok(transcript.text);
         }
         Err(format!(
-            "the guest exited {} \u{b7} {}",
+            "the guest exited {} · {}",
             transcript.code,
             transcript.text.trim()
         ))

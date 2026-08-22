@@ -38,7 +38,8 @@ pub fn render(case: &Case, seed: &str, version: u32, count: usize, named: Option
     let into = named.map_or_else(String::new, |named| format!(" --into {}", named.display()));
     let _ = writeln!(
         file,
-        "-- regenerate: drills generate --seed {seed} --count {count}{into}"
+        "-- regenerate: {} generate --seed {seed} --count {count}{into}",
+        crate::report::DRILLS
     );
     // A generated case cites nothing. A citation is evidence somebody
     // can re-run, and a file under target/ with a rotating seed is not
@@ -110,7 +111,7 @@ mod tests {
             "{file}"
         );
         assert!(
-            file.contains("-- regenerate: drills generate --seed niwa --count 8"),
+            file.contains("-- regenerate: cargo run -q -p drills-runner --bin drills -- generate --seed niwa --count 8"),
             "{file}"
         );
         assert!(
@@ -127,7 +128,7 @@ mod tests {
         let case = draw("niwa", 1, 7);
         let file = render(&case, "niwa", 1, 8, Some(Path::new("/tmp/batch")));
         assert!(
-            file.contains("-- regenerate: drills generate --seed niwa --count 8 --into /tmp/batch"),
+            file.contains("-- regenerate: cargo run -q -p drills-runner --bin drills -- generate --seed niwa --count 8 --into /tmp/batch"),
             "{file}"
         );
     }

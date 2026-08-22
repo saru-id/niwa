@@ -142,11 +142,12 @@ pub fn jobs(scenarios: &[(String, Vec<Need>)]) -> Result<Vec<Job>, String> {
         .iter()
         .find(|(_, needs)| labels(needs).contains(&INTEL))
     {
-        return Err(format!(
-            "\u{2717} reading the jobs this batch becomes\n  \
-             \"{id}\" needs an Intel machine, and the only thing that runs on one is the smoke\n  \
-             take \"intel\" out of what that scenario needs, then ask for the jobs again\n  \
-             nothing was touched"
+        return Err(crate::report::refusal(
+            "reading the jobs this batch becomes",
+            &format!(
+                "\"{id}\" needs an Intel machine, and the only thing that runs on one is the smoke"
+            ),
+            "take \"intel\" out of what that scenario needs, then ask for the jobs again",
         ));
     }
     Ok(RUNNERS

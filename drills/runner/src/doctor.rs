@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use crate::images::{FILE, Images, STAMP};
+use crate::report::refusal;
 use crate::vm;
 use crate::vm::drive::Unbooted;
 
@@ -208,8 +209,9 @@ fn present(images: &Images, repo: &Path, machines: &[vm::Listed]) -> Vec<Found> 
                 &doing,
                 &refused,
                 &format!(
-                    "harvest the list with drills doctor --churn {}, then freeze what is the \
+                    "harvest the list with {} doctor --churn {}, then freeze what is the \
                      operating system's",
+                    crate::report::DRILLS,
                     image.state
                 ),
             )));
@@ -326,7 +328,10 @@ fn booted(repo: &Path, images: &Images, fresh: bool) -> (Found, Vec<Found>) {
             witnesses.push(Found::Ill(refusal(
                 &doing,
                 "an earlier guest could not be reached, so this one was never booted",
-                "fix what the check above says, then run drills doctor again",
+                &format!(
+                    "fix what the check above says, then run {} doctor again",
+                    crate::report::DRILLS
+                ),
             )));
             continue;
         }
@@ -344,7 +349,10 @@ fn booted(repo: &Path, images: &Images, fresh: bool) -> (Found, Vec<Found>) {
                 witnesses.push(Found::Ill(refusal(
                     &doing,
                     "the guest could not be reached, so nothing on it was read",
-                    "grant the Local Network permission, then run drills doctor again",
+                    &format!(
+                        "grant the Local Network permission, then run {} doctor again",
+                        crate::report::DRILLS
+                    ),
                 )));
             }
             Err(Unbooted::Cold(happened)) => {
@@ -355,13 +363,16 @@ fn booted(repo: &Path, images: &Images, fresh: bool) -> (Found, Vec<Found>) {
                             "the witness guest never came up, so the grant was never tested: \
                              {happened}"
                         ),
-                        "run drills doctor --fresh again once the guest boots",
+                        &format!(
+                            "run {} doctor --fresh again once the guest boots",
+                            crate::report::DRILLS
+                        ),
                     ))
                 });
                 witnesses.push(Found::Ill(refusal(
                     &doing,
                     &happened,
-                    "run drills doctor --fresh again",
+                    &format!("run {} doctor --fresh again", crate::report::DRILLS),
                 )));
             }
         }
@@ -494,7 +505,7 @@ impl Witness {
             .collect();
         let [product, build, sudo, session, payload, keys, stamp] = lines.as_slice() else {
             return Err(Unbooted::Cold(format!(
-                "the guest answered {} lines and the witness asks seven \u{b7} {}",
+                "the guest answered {} lines and the witness asks seven · {}",
                 lines.len(),
                 answered.trim()
             )));
@@ -516,7 +527,7 @@ impl Witness {
     /// is a guest the permission let this process reach.
     fn gate() -> Found {
         Found::Well(
-            "\u{2713} local network \u{b7} a clone answered on port 22 \u{b7} the permission is \
+            "✓ local network · a clone answered on port 22 · the permission is \
              granted to whatever is running the drills"
                 .to_string(),
         )
@@ -549,11 +560,14 @@ impl Witness {
             return Found::Ill(refusal(
                 &doing,
                 &missing.join(", "),
-                "read the image against drills/images.luau, then run drills doctor --fresh",
+                &format!(
+                    "read the image against drills/images.luau, then run {} doctor --fresh",
+                    crate::report::DRILLS
+                ),
             ));
         }
         let pinned = if image.recipe.is_some() {
-            " \u{b7} the stamp is the recipe this tree holds, over the base it pins"
+            " · the stamp is the recipe this tree holds, over the base it pins"
         } else {
             ""
         };
@@ -564,15 +578,15 @@ impl Witness {
                 "move the pin, or take the image that no longer matches it off this computer",
             )),
             Some(_) => Found::Well(format!(
-                "\u{2713} witness \u{b7} {} \u{b7} macOS {} ({}) \u{b7} key-only ssh, sudo -n, a \
+                "✓ witness · {} · macOS {} ({}) · key-only ssh, sudo -n, a \
                  live login session, the payload share and no key but this run's all answered{pinned}",
                 image.state, self.product, self.build
             )),
             // A number nobody read is not a pin, so the boot that
             // read one says which line to write it on.
             None => Found::Well(format!(
-                "\u{2713} witness \u{b7} {} \u{b7} macOS {} ({}) \u{b7} key-only ssh, sudo -n, a \
-                 live login session, the payload share and no key but this run's all answered{pinned} \u{b7} {FILE} pins \
+                "✓ witness · {} · macOS {} ({}) · key-only ssh, sudo -n, a \
+                 live login session, the payload share and no key but this run's all answered{pinned} · {FILE} pins \
                  no build yet; write build = \"{}\" on the {} image",
                 image.state, self.product, self.build, self.build, image.state
             )),
@@ -645,11 +659,11 @@ fn granting() -> String {
     responsible().map_or_else(
         || {
             format!(
-                "nothing above this process is an application, so no dialog can grant it \u{b7} run \
-                 the drills from a terminal application and grant it there \u{b7} {pane}"
+                "nothing above this process is an application, so no dialog can grant it · run \
+                 the drills from a terminal application and grant it there · {pane}"
             )
         },
-        |app| format!("turn Local Network on for {app} \u{b7} {pane}"),
+        |app| format!("turn Local Network on for {app} · {pane}"),
     )
 }
 
@@ -703,7 +717,7 @@ fn reap(repo: &Path) -> ExitCode {
     };
     let left = vm::leftovers(&machines);
     if left.is_empty() {
-        println!("\u{2713} machines \u{b7} no drill clone is left standing");
+        println!("✓ machines · no drill clone is left standing");
         return ExitCode::SUCCESS;
     }
     let mut failed = 0usize;
@@ -727,10 +741,7 @@ fn reap(repo: &Path) -> ExitCode {
                 let _ = std::fs::remove_file(keys.join(&held.name));
                 let _ = std::fs::remove_file(keys.join(format!("{}.pub", held.name)));
                 swept += 1;
-                println!(
-                    "\u{2713} {} \u{b7} taken away ({} GB freed)",
-                    held.name, held.size
-                );
+                println!("✓ {} · taken away ({} GB freed)", held.name, held.size);
             }
             Some(happened) => {
                 failed += 1;
@@ -751,10 +762,13 @@ fn reap(repo: &Path) -> ExitCode {
                     )
                 };
                 println!(
-                    "\u{2717} taking away {}\n  {happened}\n  \
-                     run tart delete <name> by hand and fix what it says\n  \
-                     {left_behind}{swept_so_far}",
-                    held.name
+                    "{}",
+                    crate::report::refused(
+                        &format!("taking away {}", held.name),
+                        &happened,
+                        "run tart delete <name> by hand and fix what it says",
+                        &format!("{left_behind}{swept_so_far}"),
+                    )
                 );
             }
         }
@@ -775,7 +789,7 @@ fn ran(argv: &[String]) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "tart {} exited {} \u{b7} {}",
+        "tart {} exited {} · {}",
         argv.join(" "),
         transcript.code,
         transcript.text.trim()
@@ -840,7 +854,7 @@ fn harvested(repo: &Path, state: &str, unseeded: bool, busy: bool) -> Result<Str
         refusal(
             "harvesting what the image moves on its own",
             detail,
-            "run drills doctor --churn <state> again",
+            &format!("run {} doctor --churn <state> again", crate::report::DRILLS),
         )
     };
     let images = Images::load(repo).map_err(|refused| unread(&refused))?;
@@ -1207,19 +1221,14 @@ fn spare(printed: &str) -> Result<u64, String> {
         .map_err(|_| format!("df named {available} blocks free, which is no number"))
 }
 
-/// The four questions, in order. Nothing doctor reads is changed by
-/// reading it, so the fourth answer is the same every time.
-fn refusal(doing: &str, happened: &str, next: &str) -> String {
-    format!("✗ {doing}\n  {happened}\n  {next}\n  nothing was touched")
-}
-
 /// The pins are the whole list of machines a scenario may ask for, so
 /// a doctor that could not read them has nothing to report.
 fn unread(detail: &str) -> String {
     refusal(
         "reading the images a real-world drill runs on",
         detail,
-        "check the file against drills/images.luau, then run drills doctor again",
+        "check the file against drills/images.luau, then run \
+         cargo run -q -p drills-runner --bin drills -- doctor again",
     )
 }
 

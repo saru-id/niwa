@@ -357,7 +357,7 @@ fn wrap(bin: &Path, record: &Record, args: &[String]) -> ExitCode {
         Err(error) => {
             eprintln!("✗ putting the real binary in the shim's place");
             eprintln!("  {} could not be replaced: {error}", record.niwa);
-            eprintln!("  run drills harvest again");
+            eprintln!("  run cargo run -q -p drills-runner --bin drills -- harvest again");
             eprintln!("  nothing was done: the drill saw no niwa at all");
             return ExitCode::from(REFUSED);
         }
@@ -365,7 +365,9 @@ fn wrap(bin: &Path, record: &Record, args: &[String]) -> ExitCode {
     if let Err(error) = populate(bin, Path::new(&record.shim), &path) {
         eprintln!("✗ standing the drill's tools up as shims");
         eprintln!("  {} could not be filled: {error}", bin.display());
-        eprintln!("  run drills harvest again from a checkout you can write to");
+        eprintln!(
+            "  run cargo run -q -p drills-runner --bin drills -- harvest again from a checkout you can write to"
+        );
         eprintln!("  nothing was done: niwa never started");
         return ExitCode::from(REFUSED);
     }
@@ -375,7 +377,9 @@ fn wrap(bin: &Path, record: &Record, args: &[String]) -> ExitCode {
     let error = Command::new(&niwa).args(args).env("PATH", ahead).exec();
     eprintln!("✗ handing the run to niwa");
     eprintln!("  {} did not start: {error}", niwa.display());
-    eprintln!("  build the workspace, then run drills harvest again");
+    eprintln!(
+        "  build the workspace, then run cargo run -q -p drills-runner --bin drills -- harvest again"
+    );
     eprintln!("  nothing was done: the drill saw no niwa at all");
     ExitCode::from(REFUSED)
 }
@@ -751,7 +755,9 @@ fn refuse(tool: &str, args: &[String], happened: &str, control: Option<&Path>) -
     let asked = asked(tool, args);
     eprintln!("✗ niwa asked for: {asked}");
     eprintln!("  {happened}");
-    eprintln!("  run drills harvest to propose the entry, then name and cite it");
+    eprintln!(
+        "  run cargo run -q -p drills-runner --bin drills -- harvest to propose the entry, then name and cite it"
+    );
     eprintln!("  nothing was done: {tool} answered nothing and exited {REFUSED}");
     if let Some(control) = control {
         append(

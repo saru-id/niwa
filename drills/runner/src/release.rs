@@ -332,7 +332,7 @@ fn ran(program: &OsStr, args: &[OsString], from: Option<&Path>) -> Result<String
         return Ok(transcript.text);
     }
     Err(unserved(&format!(
-        "{named} exited {} \u{b7} {}",
+        "{named} exited {} · {}",
         transcript.code,
         transcript.text.trim()
     )))
@@ -381,11 +381,10 @@ fn checksum(held: &Path, name: &str) -> Result<(), String> {
 }
 
 fn unserved(detail: &str) -> String {
-    format!(
-        "\u{2717} building the release this run serves\n  \
-         {detail}\n  \
-         build the workspace with cargo build, then run the drills again\n  \
-         nothing was touched"
+    crate::report::refusal(
+        "building the release this run serves",
+        detail,
+        "build the workspace with cargo build, then run the drills again",
     )
 }
 

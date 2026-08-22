@@ -191,7 +191,7 @@ impl Run {
             // one machine.
             held.drift = crate::churn::drift(Path::new(crate::REPO), &marked);
             if let Some(drift) = &held.drift {
-                crate::hosted::summarised(&format!("\u{26a0} churn drift \u{b7} {drift}"));
+                crate::hosted::summarised(&format!("\u{26a0} churn drift · {drift}"));
             }
             held.marked = Some(marked);
             return Ok(held);
@@ -736,11 +736,13 @@ const ASKING: Duration = Duration::from_secs(30);
 /// naming this tree rather than this computer.
 fn tart() -> Result<String, String> {
     let unread = |detail: &str| {
-        format!(
-            "✗ reading the version of tart\n  \
-             {detail}\n  \
-             run drills doctor, which checks tart before anything boots\n  \
-             nothing was touched"
+        crate::report::refusal(
+            "reading the version of tart",
+            detail,
+            &format!(
+                "run {} doctor, which checks tart before anything boots",
+                crate::report::DRILLS
+            ),
         )
     };
     let transcript = crate::spawn::piped(crate::vm::tart(&crate::vm::version()), None, ASKING)
@@ -752,11 +754,10 @@ fn tart() -> Result<String, String> {
 }
 
 fn unlaid(detail: &str) -> String {
-    format!(
-        "✗ laying the payload every guest mounts\n  \
-         {detail}\n  \
-         build the workspace with cargo build, then run the drills again\n  \
-         nothing was touched"
+    crate::report::refusal(
+        "laying the payload every guest mounts",
+        detail,
+        "build the workspace with cargo build, then run the drills again",
     )
 }
 

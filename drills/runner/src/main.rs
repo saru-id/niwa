@@ -365,11 +365,13 @@ fn batch(seed: Option<&str>) -> Result<PathBuf, String> {
 }
 
 fn unbatched(detail: &str) -> String {
-    format!(
-        "✗ finding the generated batch to run\n  \
-         {detail}\n  \
-         run drills generate --seed <word>, then run the batch\n  \
-         nothing was touched"
+    report::refusal(
+        "finding the generated batch to run",
+        detail,
+        &format!(
+            "run {} generate --seed <word>, then run the batch",
+            report::DRILLS
+        ),
     )
 }
 
@@ -412,11 +414,10 @@ fn needing(scenarios: &[PathBuf]) -> Result<Vec<(String, Vec<matrix::Need>)>, St
             scenario::load(path)
                 .map(|scenario| (scenario.id, scenario.needs))
                 .map_err(|detail| {
-                    format!(
-                        "\u{2717} reading what the scenarios need\n  \
-                         {detail}\n  \
-                         fix that scenario, then ask for the jobs again\n  \
-                         nothing was touched"
+                    report::refusal(
+                        "reading what the scenarios need",
+                        &detail,
+                        "fix that scenario, then ask for the jobs again",
                     )
                 })
         })
@@ -469,10 +470,15 @@ fn generate(seed: &str, count: usize, into: Option<&Path>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(refusal) => {
-            eprintln!("✗ generating a batch of cases");
-            eprintln!("  {refusal}");
-            eprintln!("  run drills generate --seed <word> again");
-            eprintln!("  nothing was written");
+            eprintln!(
+                "{}",
+                report::refused(
+                    "generating a batch of cases",
+                    &refusal,
+                    &format!("run {} generate --seed <word> again", report::DRILLS),
+                    "nothing was written",
+                )
+            );
             ExitCode::FAILURE
         }
     }
@@ -484,10 +490,17 @@ fn generate(seed: &str, count: usize, into: Option<&Path>) -> ExitCode {
 /// reader thought is worse than no gate.
 fn retire(drill: Option<&str>, all: bool) -> ExitCode {
     if drill.is_some() == all {
-        eprintln!("✗ surveying the shell drills");
-        eprintln!("  a retirement survey covers one drill or all of them, and this named neither");
-        eprintln!("  run drills retire <NN>, or drills retire --all");
-        eprintln!("  nothing was touched");
+        eprintln!(
+            "{}",
+            report::refusal(
+                "surveying the shell drills",
+                "a retirement survey covers one drill or all of them, and this named neither",
+                &format!(
+                    "run {DRILLS} retire <NN>, or {DRILLS} retire --all",
+                    DRILLS = report::DRILLS
+                ),
+            )
+        );
         return ExitCode::FAILURE;
     }
     let root = Path::new(REPO);
@@ -507,10 +520,14 @@ fn retire(drill: Option<&str>, all: bool) -> ExitCode {
             }
         }
         Err(refusal) => {
-            eprintln!("✗ surveying the shell drills");
-            eprintln!("  {refusal}");
-            eprintln!("  fix that, then run drills retire again");
-            eprintln!("  nothing was touched");
+            eprintln!(
+                "{}",
+                report::refusal(
+                    "surveying the shell drills",
+                    &refusal,
+                    &format!("fix that, then run {} retire again", report::DRILLS),
+                )
+            );
             ExitCode::FAILURE
         }
     }
@@ -540,12 +557,17 @@ fn harvest(into: Option<&Path>, check: bool) -> ExitCode {
         // A check writes nothing, so it needs nowhere to write it.
         (None, true) => Path::new(""),
         _ => {
-            eprintln!("✗ harvesting the drills");
             eprintln!(
-                "  a harvest writes its proposals into a directory, and a --check writes nothing"
+                "{}",
+                report::refusal(
+                    "harvesting the drills",
+                    "a harvest writes its proposals into a directory, and a --check writes nothing",
+                    &format!(
+                        "run {DRILLS} harvest <dir>, or {DRILLS} harvest --check",
+                        DRILLS = report::DRILLS
+                    ),
+                )
             );
-            eprintln!("  run drills harvest <dir>, or drills harvest --check");
-            eprintln!("  nothing was touched");
             return ExitCode::FAILURE;
         }
     };
@@ -660,10 +682,14 @@ fn run(
         Some(Citations::Json) => match document(&green) {
             Ok(rendered) => println!("{rendered}"),
             Err(refusal) => {
-                eprintln!("✗ rendering the citations");
-                eprintln!("  {refusal}");
-                eprintln!("  run drills run again without --citations");
-                eprintln!("  nothing was touched");
+                eprintln!(
+                    "{}",
+                    report::refusal(
+                        "rendering the citations",
+                        &refusal,
+                        &format!("run {} run again without --citations", report::DRILLS),
+                    )
+                );
                 return ExitCode::FAILURE;
             }
         },
@@ -841,14 +867,13 @@ fn told<'a>(
         Err(_) => {
             say(
                 aside,
-                &format!(
-                    "✗ {} · it stopped on the panic above",
-                    shown(path).display()
+                &report::refused(
+                    &format!("{} · it stopped on the panic above", shown(path).display()),
+                    "the scenario made no report of its own",
+                    "read the panic, then run that one scenario again",
+                    "the machine it ran on went away with the thread",
                 ),
             );
-            say(aside, "  the scenario made no report of its own");
-            say(aside, "  read the panic, then run that one scenario again");
-            say(aside, "  the machine it ran on went away with the thread");
             counted.failed += 1;
         }
     }
@@ -982,12 +1007,10 @@ fn binary() -> PathBuf {
 /// by accident.
 fn discover(directory: &Path, filter: Option<&str>) -> Result<Vec<PathBuf>, String> {
     let entries = std::fs::read_dir(directory).map_err(|error| {
-        format!(
-            "✗ finding the scenarios\n  \
-             {} could not be read: {error}\n  \
-             run the drills from a checkout that still holds that directory\n  \
-             nothing was touched",
-            shown(directory).display()
+        report::refusal(
+            "finding the scenarios",
+            &format!("{} could not be read: {error}", shown(directory).display()),
+            "run the drills from a checkout that still holds that directory",
         )
     })?;
     let mut found: Vec<PathBuf> = entries
@@ -1008,11 +1031,10 @@ fn discover(directory: &Path, filter: Option<&str>) -> Result<Vec<PathBuf>, Stri
     if let Some(filter) = filter
         && found.is_empty()
     {
-        return Err(format!(
-            "✗ finding the scenarios whose id holds \"{filter}\"\n  \
-             no scenario id holds it\n  \
-             run the same command without the filter to see every scenario\n  \
-             nothing was touched"
+        return Err(report::refusal(
+            &format!("finding the scenarios whose id holds \"{filter}\""),
+            "no scenario id holds it",
+            "run the same command without the filter to see every scenario",
         ));
     }
     Ok(found)
@@ -1027,24 +1049,26 @@ fn discover(directory: &Path, filter: Option<&str>) -> Result<Vec<PathBuf>, Stri
 /// line of its own: the four questions are answered in order, and
 /// nothing stands between two of them.
 fn without_binary(niwa: &Path) -> String {
-    format!(
-        "✗ running the drills\n  \
-         there is no binary at {}, which is where the drills look unless NIWA_BIN says otherwise\n  \
-         build it with cargo build, or run make drills, which builds it first\n  \
-         nothing was touched",
-        niwa.display()
+    report::refusal(
+        "running the drills",
+        &format!(
+            "there is no binary at {}, which is where the drills look unless NIWA_BIN says otherwise",
+            niwa.display()
+        ),
+        "build it with cargo build, or run make drills, which builds it first",
     )
 }
 
 /// Every tool a drill machine offers is a symlink to the shim, so
 /// without it the machine has no tools at all.
 fn without_shim(shim: &Path) -> String {
-    format!(
-        "✗ running the drills\n  \
-         there is no shim at {}, and every tool on a drill machine is a symlink to it\n  \
-         build it with cargo build, or run make drills, which builds it first\n  \
-         nothing was touched",
-        shim.display()
+    report::refusal(
+        "running the drills",
+        &format!(
+            "there is no shim at {}, and every tool on a drill machine is a symlink to it",
+            shim.display()
+        ),
+        "build it with cargo build, or run make drills, which builds it first",
     )
 }
 
@@ -1054,34 +1078,51 @@ fn without_shim(shim: &Path) -> String {
 /// drills/scenarios and given its cites by hand; that copy is the
 /// evidence, and the batch is the hunt.
 fn refuse_generated_citations() {
-    eprintln!("✗ rendering the citations");
-    eprintln!("  a generated case cites nothing, so a batch has no citations to render");
-    eprintln!("  run drills run --citations json over the written scenarios");
-    eprintln!("  nothing was touched");
+    eprintln!(
+        "{}",
+        report::refusal(
+            "rendering the citations",
+            "a generated case cites nothing, so a batch has no citations to render",
+            &format!(
+                "run {} run --citations json over the written scenarios",
+                report::DRILLS
+            ),
+        )
+    );
 }
 
 /// The batch tier runs the real world on the machine the job holds.
 /// A stub scenario builds a directory and throws it away, and it needs
 /// nothing marked to do that.
 fn refuse_a_runner_in_the_stub_world() {
-    eprintln!("\u{2717} running the scenarios");
     eprintln!(
-        "  --runner runs the real world on the machine this job holds, and this run is the stub world"
+        "{}",
+        report::refusal(
+            "running the scenarios",
+            "--runner runs the real world on the machine this job holds, and this run is the stub world",
+            &format!(
+                "run {} run --world real --runner, or drop --runner",
+                report::DRILLS
+            ),
+        )
     );
-    eprintln!("  run drills run --world real --runner, or drop --runner");
-    eprintln!("  nothing was touched");
 }
 
 /// A label and a deadline are what a job's own batch is told, and a
 /// run that is not one has neither a runner to name nor a clock to
 /// stop starting cases at.
 fn refuse_a_batch_outside_the_batch_tier() {
-    eprintln!("\u{2717} running the scenarios");
     eprintln!(
-        "  --label and --deadline are what one job's batch is told, and this run is not on a runner"
+        "{}",
+        report::refusal(
+            "running the scenarios",
+            "--label and --deadline are what one job's batch is told, and this run is not on a runner",
+            &format!(
+                "run {} run --world real --runner, or drop them",
+                report::DRILLS
+            ),
+        )
     );
-    eprintln!("  run drills run --world real --runner, or drop them");
-    eprintln!("  nothing was touched");
 }
 
 /// A slot is one of a runner's own, counted from nought. A run told a
@@ -1089,38 +1130,53 @@ fn refuse_a_batch_outside_the_batch_tier() {
 /// green of nothing, which is the one verdict a gate must never give
 /// by accident.
 fn refuse_a_slot_that_is_in_no_run(slot: usize, slots: usize) {
-    eprintln!("\u{2717} running the scenarios");
-    if slots == 0 {
-        eprintln!("  this run holds no slots at all, and every case of a batch is in one");
+    let happened = if slots == 0 {
+        "this run holds no slots at all, and every case of a batch is in one".to_string()
     } else {
-        eprintln!(
-            "  this is slot {slot} of {slots}, and the slots are numbered 0 to {}",
+        format!(
+            "this is slot {slot} of {slots}, and the slots are numbered 0 to {}",
             slots - 1
-        );
-    }
+        )
+    };
     eprintln!(
-        "  run drills run with --slots at the number drills matrix gave, and --slot inside it"
+        "{}",
+        report::refusal(
+            "running the scenarios",
+            &happened,
+            &format!(
+                "run {DRILLS} run with --slots at the number {DRILLS} matrix gave, and --slot inside it",
+                DRILLS = report::DRILLS
+            ),
+        )
     );
-    eprintln!("  nothing was touched");
 }
 
 /// A seed names a batch, and only a run of a batch has one.
 fn refuse_a_seed_without_a_batch() {
-    eprintln!("✗ running the scenarios");
-    eprintln!("  a seed names a generated batch, and this run is of the written scenarios");
-    eprintln!("  run drills run --generated --seed <word>, or drop the seed");
-    eprintln!("  nothing was touched");
+    eprintln!(
+        "{}",
+        report::refusal(
+            "running the scenarios",
+            "a seed names a generated batch, and this run is of the written scenarios",
+            &format!(
+                "run {} run --generated --seed <word>, or drop the seed",
+                report::DRILLS
+            ),
+        )
+    );
 }
 
 /// The document claims something about the whole suite, so a filter
 /// and the document are never asked for together.
 fn refuse_filtered_citations() {
-    eprintln!("✗ rendering the citations");
     eprintln!(
-        "  a filtered run judges some of the scenarios, and a citation block from it would be a claim about all of them"
+        "{}",
+        report::refusal(
+            "rendering the citations",
+            "a filtered run judges some of the scenarios, and a citation block from it would be a claim about all of them",
+            &format!("run {} run --citations json with no filter", report::DRILLS),
+        )
     );
-    eprintln!("  run drills run --citations json with no filter");
-    eprintln!("  nothing was touched");
 }
 
 #[cfg(test)]

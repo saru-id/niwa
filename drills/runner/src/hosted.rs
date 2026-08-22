@@ -224,7 +224,7 @@ pub fn marked(
 /// uploaded are what answer instead.
 fn reached(image_os: &str, image_version: &str) -> String {
     format!(
-        "the hosted runner this job ran on ({}), which GitHub takes away with the job \u{b7} read \
+        "the hosted runner this job ran on ({}), which GitHub takes away with the job · read \
          the artifacts the run uploaded",
         spoken(image_os, image_version)
     )
@@ -266,12 +266,10 @@ const SUMMARY: &str = "GITHUB_STEP_SUMMARY";
 /// The four questions. Nothing has been built when this is read: the
 /// facts are the first thing the tier asks for.
 fn unmarked(happened: &str) -> String {
-    format!(
-        "\u{2717} reading the machine this batch would run on\n  \
-         {happened}\n  \
-         run the drills with --runner inside a GitHub-hosted macOS job, and without it anywhere \
-         else\n  \
-         nothing was touched"
+    crate::report::refusal(
+        "reading the machine this batch would run on",
+        happened,
+        "run the drills with --runner inside a GitHub-hosted macOS job, and without it anywhere else",
     )
 }
 
