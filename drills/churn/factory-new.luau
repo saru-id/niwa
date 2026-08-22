@@ -9,30 +9,21 @@
 --
 -- It takes more than one window. macOS wakes its background
 -- activities on their own timers, so a five-minute window sees some
--- of them and not others, and the list closes when a window reads
--- nothing new. `--unseeded` reads a window against no list at all,
--- which is how the caches and the logs below were read: a blanket
--- entry hides every path under it, so a harvest seeded with one
--- would never name them. This reading took three windows: an
--- unseeded one read five hundred and fifty-nine paths, the next read
--- six, and the third read none.
+-- of them and not others, and the list is read again until a window
+-- reads nothing new. `--unseeded` reads a window against no list at
+-- all, which is how the caches and the logs below were read: a
+-- blanket entry hides every path under it, so a harvest seeded with
+-- one would never name them.
 --
--- Eleven entries were added afterwards, and how they arrived is worth
--- knowing. A window watches an idle guest, and an idle guest wakes
--- fewer daemons than a working one: every one of these was read under
--- a scenario that was installing, converging or asking launchd for
--- something, never in a window. They are the Tips cache, the location
--- access store and its domain, Find My's cloud record, the Focus
--- daemon's heartbeat, the knowledge agent's domain, the notification
--- daemon's, the private compute store, the App Store's metrics, the
--- system's own diagnostic reports and the network service proxy's
--- store. Most were read on the lived-in image, which is this image
--- with software added, so the operating system underneath is the same
--- one and the daemons are the same daemons.
+-- Some entries here were not read in an idle window at all. An idle
+-- guest wakes fewer daemons than a working one, so a few paths move
+-- only under a scenario that is installing, converging or asking
+-- launchd for something. They are named below like the rest, with the
+-- part of macOS that moves them.
 --
--- The list is closing rather than closed. A window that reads nothing
--- new says the idle machine is accounted for; the busy machine is
--- accounted for one full run of the catalog at a time.
+-- A window that reads nothing new says the idle machine is accounted
+-- for; the busy machine is accounted for one full run of the catalog
+-- at a time.
 --
 -- This is not the carve list. `drills/runner/src/laws/carve.rs` names
 -- what niwa is allowed to leave behind and cites a claims matrix row

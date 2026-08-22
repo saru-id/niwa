@@ -157,9 +157,9 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.written) }}
     runs-on: ${{ matrix.label }}
-    # A batch of hand-written cases on a real machine. Ninety minutes is the
-    # starting box: no case has been measured on a hosted runner yet, and it
-    # grows on real numbers rather than on a guess.
+    # A batch of hand-written cases on a real machine. Ninety minutes is a
+    # generous ceiling: a case's time on a hosted runner is not measured, so
+    # the box is set wide rather than fitted to a number.
     timeout-minutes: 90
     permissions:
       contents: read

@@ -107,7 +107,7 @@ sudo visudo -cf /etc/sudoers.d/niwa-drill-setup >/dev/null ||
 
 # --- the login session ----------------------------------------------
 #
-# Half of catalog phase 4 rests on there being a live GUI session:
+# Some real-world scenarios rest on there being a live GUI session:
 # launchctl print gui/501 answers only inside one. The vanilla image
 # logs its admin in automatically, and this recipe changes nothing
 # about that. It reads the setting instead, because an image that

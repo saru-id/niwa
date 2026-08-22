@@ -11,8 +11,7 @@ return contract {
 	entries = {
 		-- The download matches. What the two files hold does not
 		-- decide that here: this entry does, and a scenario about a
-		-- download that does not match is a scenario this world has
-		-- no answer for yet.
+		-- download that does not match is not one this world answers.
 		entry {
 			name = "verify-release",
 			cite = "install.sh:60",

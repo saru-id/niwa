@@ -11,17 +11,13 @@
 -- image is that one with software added: the same daemons run under
 -- the same launchd, so the same paths move. Homebrew moves nothing
 -- while nobody runs it, and the caches and logs it does write are
--- visible to every law on purpose. An unseeded window on this image
--- read a hundred and eighty-five paths, all of them macOS's own, and
--- the window after it read none.
+-- visible to every law on purpose.
 --
--- Eleven entries were added later. Six paths came from a window taken
--- while the launchd scenarios were being written; the rest moved
--- under a scenario's own steps, which is the other way a path arrives
--- here. macOS wakes its background activities on their own timers, a
--- window sees some of them and not others, and a working guest wakes
--- more of them than an idle one ever does. All eleven are in the
--- factory-new list too, and the reason is at the top of that file.
+-- Some entries here were not read in an idle window either. A working
+-- guest wakes more of its background activities than an idle one ever
+-- does, so a few paths move only under a scenario's own steps. Every
+-- one of them is in the factory-new list too, for the reason at the
+-- top of that file.
 --
 -- The rest of what drills/churn/factory-new.luau says applies here
 -- word for word: this is not the carve list, a path that moved and is

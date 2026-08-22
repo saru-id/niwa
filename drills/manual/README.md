@@ -21,7 +21,7 @@ never matches this directory.
 2. **mas honesty.** Declare a `niwa.mas.app`. The declaration
    validates and counts; plan and apply answer Unchecked ("not yet
    checkable in this build") whether signed in or not — the provider
-   is stubbed before 1.0.0 and must never pretend otherwise.
+   is a stub and must never pretend otherwise.
 3. **Permission checklist.** A `niwa.permission` entry deep-links
    into System Settings. niwa never claims the permission is granted;
    ticking it off is the person's act, in the dashboard.

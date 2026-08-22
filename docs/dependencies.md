@@ -211,7 +211,8 @@ pinned in place of what it weighs. For the crates in the dependency graph,
   whole interface, and a release that renamed `tart ip --wait` or
   `tart run --dir` would boot a guest and fail further in.
   `drills doctor` reads the installed version and refuses another.
-  It runs on the Mini by hand only, so CI installs it nowhere.
+  It runs on the machine that hosts the real-world drills, by hand
+  only, so CI installs it nowhere.
 - License: Fair Source License 0.9, with a use limitation of 100 cores.
   It is a developer tool on one Mac and never ships, so nothing in a
   release carries it and `cargo deny` sees nothing of it.

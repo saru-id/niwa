@@ -129,8 +129,8 @@ pub mod drive {
 
     /// How long a clone may take to answer with an address. A cold
     /// boot of the pinned image reaches the network in about ninety
-    /// seconds on the Mini; two minutes covers a slow one and ends a
-    /// wedged one.
+    /// seconds on the machine the real-world drills run on; two minutes
+    /// covers a slow one and ends a wedged one.
     pub const BOOT: Duration = Duration::from_mins(2);
 
     /// How long a booted guest is left alone before a scenario

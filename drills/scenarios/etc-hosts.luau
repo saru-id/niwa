@@ -5,7 +5,7 @@
 -- `niwa.hosts` validates, takes one identity per entry and counts, and
 -- then answers that it did not look: the provider behind it is not
 -- written, and the plan says so in the same words it uses for every
--- other resource nothing can check yet.
+-- other resource nothing can check.
 --
 -- What that makes worth a machine is the file. /etc/hosts is shared
 -- with everything else on a Mac, the stub world's is a fixture the

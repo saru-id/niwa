@@ -10,8 +10,8 @@
 --
 -- It is one hop of a young format, and the file says so rather than
 -- claiming more: both releases write journal schema 1, so nothing
--- here migrates anything yet. What it proves is that the upgrade path
--- is walkable end to end, on a real machine, with the real artifacts.
+-- here migrates anything. What it proves is that the upgrade path is
+-- walkable end to end, on a real machine, with the real artifacts.
 --
 -- The lockfile half of C13-14 is not read here. `niwa update` is what
 -- writes `niwa.lock`, and updating needs a version-resolved

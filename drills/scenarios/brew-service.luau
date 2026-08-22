@@ -9,9 +9,8 @@
 -- ~/Library/LaunchAgents, and launchd runs the server; the undo stops
 -- it and takes the plist away with it.
 --
--- redis is the formula because the pool of formulae the drills may
--- reach names it. saru has not confirmed that pool, so the name may
--- move; nothing else in this scenario depends on which server it is.
+-- redis is the formula because it is the pool's service formula.
+-- Nothing else in this scenario depends on which server it is.
 --
 -- The bottle is fetched by the scenario's own hand first. `brew
 -- uninstall` does not clear Homebrew's download cache, so an undo
