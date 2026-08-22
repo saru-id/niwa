@@ -431,6 +431,18 @@ pub fn spelled(entry: &Entry) -> String {
         .join(" ")
 }
 
+/// The context one entry's answer is read against: the tool's
+/// fixtures, the facts a template may name, the entry's own name for a
+/// report, and the file the reading belongs to. It rides by reference
+/// through the answer chain rather than as four arguments each hop.
+#[derive(Clone, Copy)]
+struct Reading<'a> {
+    fixtures: &'a BTreeMap<String, Fixture>,
+    facts: &'a BTreeSet<String>,
+    name: &'a str,
+    id: &'a str,
+}
+
 fn entry_of(
     entry: &Table,
     fixtures: &BTreeMap<String, Fixture>,
@@ -475,7 +487,15 @@ fn entry_of(
             facts.insert(label.clone());
         }
     }
-    let answer = answer_of(entry, fixtures, &facts, &name, id)?;
+    let answer = answer_of(
+        entry,
+        &Reading {
+            fixtures,
+            facts: &facts,
+            name: &name,
+            id,
+        },
+    )?;
     Ok(Entry {
         name,
         cite,
@@ -484,13 +504,8 @@ fn entry_of(
     })
 }
 
-fn answer_of(
-    entry: &Table,
-    fixtures: &BTreeMap<String, Fixture>,
-    facts: &BTreeSet<String>,
-    name: &str,
-    id: &str,
-) -> Result<Answer, String> {
+fn answer_of(entry: &Table, reading: &Reading) -> Result<Answer, String> {
+    let Reading { name, id, .. } = *reading;
     let each = entry
         .get::<Option<String>>("each")
         .map_err(|error| luau::broke(id, &format!("entry {name}: each: {error}")))?;
@@ -512,9 +527,9 @@ fn answer_of(
                     &format!("entry {name} splits, and only an entry answering per item does"),
                 ));
             }
-            says_of(&table, fixtures, facts, name, id)
+            says_of(&table, reading)
         }
-        (Some(label), None) => each_of(entry, &label, fixtures, facts, name, id),
+        (Some(label), None) => each_of(entry, &label, reading),
         (None, None) => Err(luau::broke(
             id,
             &format!("entry {name} needs respond, or each and item"),
@@ -526,20 +541,17 @@ fn answer_of(
 /// answer per condition, and the first whose condition holds wins.
 /// Either shape may lay an effect: `brew services start` writes the
 /// plist its own check reads back, and the invocation is not batched.
-fn says_of(
-    table: &Table,
-    fixtures: &BTreeMap<String, Fixture>,
-    facts: &BTreeSet<String>,
-    name: &str,
-    id: &str,
-) -> Result<Answer, String> {
+fn says_of(table: &Table, reading: &Reading) -> Result<Answer, String> {
+    let Reading {
+        facts, name, id, ..
+    } = *reading;
     let known = ["when", "exit", "stdout", "stderr", "effect"];
     if table.raw_len() == 0 {
         luau::only(table, &known[1..], "an answer", id)?;
         return Ok(Answer::Says(vec![Clause {
             when: Predicate::Otherwise,
             respond: respond_of(table, facts, &format!("entry {name}"), id)?,
-            effect: effects_of(table, facts, name, id)?,
+            effect: effects_of(table, reading)?,
         }]));
     }
     let mut clauses = Vec::new();
@@ -548,23 +560,17 @@ fn says_of(
             clause.map_err(|error| luau::broke(id, &format!("entry {name}: respond: {error}")))?;
         luau::only(&clause, &known, "a clause", id)?;
         clauses.push(Clause {
-            when: predicate_of(&clause, fixtures, facts, name, id)?,
+            when: predicate_of(&clause, reading)?,
             respond: respond_of(&clause, facts, &format!("entry {name}"), id)?,
-            effect: effects_of(&clause, facts, name, id)?,
+            effect: effects_of(&clause, reading)?,
         });
     }
     ends_open(clauses.iter().map(|clause| &clause.when), name, id)?;
     Ok(Answer::Says(clauses))
 }
 
-fn each_of(
-    entry: &Table,
-    label: &str,
-    fixtures: &BTreeMap<String, Fixture>,
-    facts: &BTreeSet<String>,
-    name: &str,
-    id: &str,
-) -> Result<Answer, String> {
+fn each_of(entry: &Table, label: &str, reading: &Reading) -> Result<Answer, String> {
+    let Reading { name, id, .. } = *reading;
     let listed: Table = entry
         .get("item")
         .map_err(|error| luau::broke(id, &format!("entry {name} needs item: {error}")))?;
@@ -580,11 +586,15 @@ fn each_of(
     // Inside an item clause the word being answered about is `{item}`.
     // An entry that splits answers about two halves of it, and the
     // second is `{item_tail}`.
-    let mut facts = facts.clone();
+    let mut facts = reading.facts.clone();
     facts.insert("item".to_string());
     if split.is_some() {
         facts.insert("item_tail".to_string());
     }
+    let reading = Reading {
+        facts: &facts,
+        ..*reading
+    };
     let mut clauses = Vec::new();
     for clause in listed.sequence_values::<Table>() {
         let clause =
@@ -596,13 +606,13 @@ fn each_of(
             id,
         )?;
         clauses.push(Item {
-            when: predicate_of(&clause, fixtures, &facts, name, id)?,
+            when: predicate_of(&clause, &reading)?,
             failed: clause
                 .get::<Option<bool>>("failed")
                 .map_err(|error| luau::broke(id, &format!("entry {name}: failed: {error}")))?
                 .unwrap_or(false),
             stderr: template(&clause, "stderr", &facts, &format!("entry {name}"), id)?,
-            effect: effects_of(&clause, &facts, name, id)?,
+            effect: effects_of(&clause, &reading)?,
         });
     }
     ends_open(clauses.iter().map(|clause| &clause.when), name, id)?;
@@ -635,13 +645,13 @@ fn ends_open<'a>(
     }
 }
 
-fn predicate_of(
-    clause: &Table,
-    fixtures: &BTreeMap<String, Fixture>,
-    facts: &BTreeSet<String>,
-    name: &str,
-    id: &str,
-) -> Result<Predicate, String> {
+fn predicate_of(clause: &Table, reading: &Reading) -> Result<Predicate, String> {
+    let Reading {
+        fixtures,
+        facts,
+        name,
+        id,
+    } = *reading;
     let held: Table = clause
         .get("when")
         .map_err(|error| luau::broke(id, &format!("entry {name}: a clause needs when: {error}")))?;
@@ -670,12 +680,10 @@ fn predicate_of(
     }
 }
 
-fn effects_of(
-    clause: &Table,
-    facts: &BTreeSet<String>,
-    name: &str,
-    id: &str,
-) -> Result<Vec<Effect>, String> {
+fn effects_of(clause: &Table, reading: &Reading) -> Result<Vec<Effect>, String> {
+    let Reading {
+        facts, name, id, ..
+    } = *reading;
     let mut effects = Vec::new();
     let Some(listed) = clause
         .get::<Option<Table>>("effect")
