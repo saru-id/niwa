@@ -128,10 +128,12 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
 
     let skipped = engine.privileged_skipped();
     if !skipped.is_empty() {
-        out.note(&format!(
-            "{} need administrator rights and were left as they are",
-            count(skipped.len(), "step")
-        ));
+        let predicate = if skipped.len() == 1 {
+            "needs administrator rights and was left as it is"
+        } else {
+            "need administrator rights and were left as they are"
+        };
+        out.note(&format!("{} {predicate}", count(skipped.len(), "step")));
     }
 
     if options.verify {
@@ -439,12 +441,14 @@ fn privileged_block(out: &Out, intent: &crate::model::action::Plan) {
         return;
     }
     out.plain("");
+    let predicate = if privileged.len() == 1 {
+        "needs administrator rights"
+    } else {
+        "need administrator rights"
+    };
     out.result(
         Mark::Waiting,
-        &format!(
-            "{} need administrator rights",
-            count(privileged.len(), "step")
-        ),
+        &format!("{} {predicate}", count(privileged.len(), "step")),
     );
     for item in privileged {
         out.note(&format!(

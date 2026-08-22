@@ -176,6 +176,39 @@ fn the_apply_screen_shows_the_work_then_the_summary() {
     });
 }
 
+/// One privileged step and nothing else. The waiting block counts it
+/// and the closing note reports it skipped, and both must read "1 step
+/// needs … and was left as it is" — the singular the plural screens
+/// (no-privileged-skip, privileged-prompt-once) do not exercise.
+fn one_privileged_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    write(
+        home.path(),
+        "init.luau",
+        r#"local niwa = require("@niwa")
+local rooted = niwa.resource("test.rooted", {
+    check = function() return false end,
+    apply = function() end,
+    reverse = false,
+    describe = function(spec) return "rooted " .. spec.name end,
+    privileged = true,
+})
+rooted { name = "deep" }
+"#,
+    );
+    home
+}
+
+#[test]
+fn the_privileged_lines_agree_when_one_step_is_skipped() {
+    let home = one_privileged_home();
+    let run = niwa(home.path(), &["apply", "--yes", "--no-privileged"], false);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    insta::with_settings!({filters => vec![(r"\d+\.\d+s", "[t]")]}, {
+        insta::assert_snapshot!("apply_one_privileged_skipped_piped", run.stdout);
+    });
+}
+
 #[test]
 fn the_protected_screen_offers_a_force_the_shell_cannot_rewrite() {
     let home = tempfile::tempdir().unwrap();

@@ -1,0 +1,12 @@
+---
+source: tests/snapshots.rs
+assertion_line: 208
+expression: run.stdout
+---
+[init]
+test.rooted:deep   rooted deep
+
+1 step needs administrator rights
+test.rooted:deep (init.luau:9)
+1 checked · 0 changed · [t]
+1 step needs administrator rights and was left as it is

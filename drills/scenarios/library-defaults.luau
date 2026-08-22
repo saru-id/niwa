@@ -60,7 +60,8 @@ return scenario {
 		--     the line that declared it and left alone
 		run "niwa apply --yes --no-privileged" {
 			contains = {
-				"need administrator rights",
+				"1 step needs administrator rights",
+				"and was left as it is",
 				"defaults:/Library/Preferences/rs.niwa.drill:greeting (init.luau:",
 			},
 		},
