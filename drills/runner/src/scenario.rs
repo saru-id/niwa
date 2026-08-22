@@ -217,7 +217,7 @@ fn evaluate(source: &str, id: &str) -> Result<Scenario, String> {
 /// The environment a scenario file runs in. Each word returns a plain
 /// table carrying a `kind`; all the checking is here in Rust, so the
 /// vocabulary stays something a person reads in one screen.
-fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
+pub fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
     let words = lua.create_table()?;
     words.set(
         "scenario",
@@ -532,10 +532,7 @@ fn file_step(lua: &Lua, assertion: &Table, present: bool) -> mlua::Result<Table>
 fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     only(
         header,
-        &[
-            "name", "cites", "base", "only", "needs", "knobs", "retires", "residue", "wounds",
-            "steps",
-        ],
+        &crate::dialect::names(crate::dialect::HEADER),
         "the scenario",
         id,
     )?;
@@ -921,7 +918,12 @@ fn residue_of(header: &Table, id: &str) -> Result<Vec<Residue>, String> {
     let mut left = Vec::new();
     for held in listed.sequence_values::<Table>() {
         let held = held.map_err(|error| broke(id, &format!("residue: {error}")))?;
-        only(&held, &["check", "rows", "why"], "a residue entry", id)?;
+        only(
+            &held,
+            &crate::dialect::names(crate::dialect::RESIDUE),
+            "a residue entry",
+            id,
+        )?;
         let check = text(&held, "check", "a residue entry", id)?;
         if !names_a_check(&check) {
             return Err(broke(
@@ -992,7 +994,7 @@ fn step_of(step: &Table, id: &str) -> Result<Step, String> {
     }
 }
 
-/// `install { config = "github:you/dotfiles", version = "0.1.2" }`.
+/// `install { version = "0.1.2" }`.
 ///
 /// Every key is optional, because the installer run with none of them
 /// is the one a person runs from the line the site prints.
@@ -1000,7 +1002,12 @@ fn install_of(step: &Table, id: &str) -> Result<Step, String> {
     let options: Table = step
         .get("options")
         .map_err(|error| broke(id, &format!("an install step: {error}")))?;
-    only(&options, &["version", "base", "tty"], "an install step", id)?;
+    only(
+        &options,
+        &crate::dialect::names(crate::dialect::INSTALL_OPTIONS),
+        "an install step",
+        id,
+    )?;
     let word = |key: &str| -> Result<Option<String>, String> {
         options
             .get::<Option<String>>(key)
@@ -1115,7 +1122,12 @@ fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
     // an ending measures it: not the exit code, not the screen, not
     // the turns it would have taken. `kill` stands alone.
     if let Some(kill) = kill_of(options, id)? {
-        only(options, &["kill"], "a run the scenario kills", id)?;
+        only(
+            options,
+            crate::dialect::RUN_KILL,
+            "a run the scenario kills",
+            id,
+        )?;
         return Ok(RunOptions {
             exit: 0,
             deadline: None,
@@ -1127,14 +1139,7 @@ fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
             lacks: Vec::new(),
         });
     }
-    only(
-        options,
-        &[
-            "exit", "deadline", "snapshot", "tty", "stdin", "contains", "lacks",
-        ],
-        "a run step",
-        id,
-    )?;
+    only(options, crate::dialect::RUN, "a run step", id)?;
     let exit = options
         .get::<Option<i32>>("exit")
         .map_err(|error| broke(id, &format!("exit: {error}")))?

@@ -19,6 +19,7 @@ use real::Tier;
 mod calls;
 mod churn;
 mod contract;
+mod dialect;
 mod doctor;
 mod execute;
 mod exempt;
@@ -676,7 +677,7 @@ fn run(
         return ExitCode::FAILURE;
     }
     match citations {
-        Some(Citations::Json) => match document(&green) {
+        Some(Citations::Json) => match document(scenarios, &green) {
             Ok(rendered) => println!("{rendered}"),
             Err(refusal) => {
                 eprintln!(
@@ -704,32 +705,53 @@ fn run(
 /// machine, what it took over from a shell drill and what it left
 /// behind, and the checks every drill still in the tree makes.
 ///
-/// It is written from a green run alone, like the block a person
-/// reads. A scenario that failed proved nothing to cite.
-fn document(green: &[Green]) -> Result<String, String> {
+/// Its two halves are read from two places. The declared half, every
+/// scenario's `cites`, `retires` and `residue`, is read statically
+/// from the file, so it is whole no matter which world ran: the 17
+/// real-world scenarios a stub run skips still land here with their
+/// citations, and a matrix row that names one resolves. The dynamic
+/// half, the `rows` the laws read on the machine, only a real run
+/// knows, so a skipped scenario carries an empty list until its world
+/// runs. A run reaches this only with nothing failed, so every
+/// discovered scenario is either green or skipped, never red.
+fn document(discovered: &[PathBuf], green: &[Green]) -> Result<String, String> {
     let drills = retire::drills(&Path::new(REPO).join("drills"))?;
-    let scenarios: Vec<serde_json::Value> = green
+    // The rows the laws read, per scenario that ran. A scenario the
+    // world skipped is absent, and its rows render empty.
+    let rows_of: std::collections::BTreeMap<&str, Vec<&str>> = green
         .iter()
         .map(|answered| {
-            let rows: Vec<&str> = answered
+            let rows = answered
                 .judged
                 .iter()
                 .flat_map(|(_, rows)| rows.iter().copied())
                 .collect();
+            (answered.id.as_str(), rows)
+        })
+        .collect();
+    let loaded: Vec<scenario::Scenario> = discovered
+        .iter()
+        .map(|path| {
+            scenario::load(path).map_err(|detail| format!("{}: {detail}", shown(path).display()))
+        })
+        .collect::<Result<_, _>>()?;
+    let scenarios: Vec<serde_json::Value> = loaded
+        .iter()
+        .map(|scenario| {
             serde_json::json!({
-                "id": answered.id,
-                "cites": answered.cites,
-                "rows": rows,
-                "retires": answered.retires,
+                "id": scenario.id,
+                "cites": scenario.cites,
+                "rows": rows_of.get(scenario.id.as_str()).cloned().unwrap_or_default(),
+                "retires": scenario.retires,
             })
         })
         .collect();
-    let residue: Vec<serde_json::Value> = green
+    let residue: Vec<serde_json::Value> = loaded
         .iter()
-        .flat_map(|answered| {
-            answered.residue.iter().map(|residue| {
+        .flat_map(|scenario| {
+            scenario.residue.iter().map(|residue| {
                 serde_json::json!({
-                    "scenario": answered.id,
+                    "scenario": scenario.id,
                     "check": residue.check,
                     "rows": residue.rows,
                     "why": residue.why,
@@ -927,13 +949,12 @@ enum Answered {
     },
 }
 
-/// One scenario that got through: what its file claims, and what the
-/// laws read on the machine it left.
+/// One scenario that got through: which laws read it and what they
+/// read on the machine it left. What the file itself declares, its
+/// cites, retires and residue, the document reads statically from the
+/// file, so it is not carried here.
 struct Green {
     id: String,
-    cites: Vec<String>,
-    retires: Vec<String>,
-    residue: Vec<scenario::Residue>,
     judged: Vec<Cited>,
     /// Whether a second attempt is what judged it, and what that
     /// attempt cost.
@@ -962,9 +983,6 @@ fn one(path: &Path, niwa: &Path, contracts: &Contracts, tier: &real::Run) -> Ans
     match verdict {
         execute::Verdict::Green(judged) => Answered::Green(Green {
             id: scenario.id,
-            cites: scenario.cites,
-            retires: scenario.retires,
-            residue: scenario.residue,
             judged,
             retried: again,
         }),
@@ -1230,6 +1248,47 @@ mod tests {
     /// row, and a row is cited by the scenarios that answered for it
     /// and by no others: L4 read C07-01 on both machines below and
     /// C07-05 only on the one that ran a plan before an apply.
+    /// Gate one. The citations document is read by the matrix's
+    /// checker, which resolves every `drill:<id>` a row cites against
+    /// the scenarios named here. A stub run judges some scenarios and
+    /// skips the 17 that need a real machine, and a document naming
+    /// only the ones that ran would flag every row citing a skipped one
+    /// as a scenario that never ran. So the declared half is written
+    /// statically from every file, whatever world ran: this builds the
+    /// document with nothing green and asserts it still names every
+    /// discovered scenario, each with the dynamic half, the rows a law
+    /// read, left empty.
+    ///
+    /// Building it loads every written scenario, so this also holds the
+    /// whole corpus to the parse: a scenario whose `cites` are not
+    /// shaped like a matrix row is refused by `names_a_row` at load,
+    /// and the document never renders.
+    #[test]
+    fn the_citations_document_names_every_discovered_scenario() {
+        let discovered = discover(&scenarios(), None).unwrap();
+        let rendered = document(&discovered, &[]).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        let emitted = parsed["scenarios"].as_array().unwrap();
+        let ids: std::collections::BTreeSet<&str> = emitted
+            .iter()
+            .map(|scenario| scenario["id"].as_str().unwrap())
+            .collect();
+        let discovered_ids: std::collections::BTreeSet<String> =
+            discovered.iter().map(|path| named(path)).collect();
+        assert_eq!(
+            ids,
+            discovered_ids.iter().map(String::as_str).collect(),
+            "the document names a different set than the files discovered"
+        );
+        for scenario in emitted {
+            assert!(
+                scenario["rows"].as_array().unwrap().is_empty(),
+                "{} carries laws-read rows from a run that did not happen",
+                scenario["id"]
+            );
+        }
+    }
+
     #[test]
     fn the_citation_block_names_the_scenarios_each_row_was_read_on() {
         let mut cited = std::collections::BTreeMap::new();

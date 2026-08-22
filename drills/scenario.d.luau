@@ -1,10 +1,14 @@
 --!strict
 -- Type definitions for drill scenario files.
 --
--- A Luau language server reads this as a definitions file; the
--- runner never executes it. The vocabulary the runner installs is
--- written here and nowhere else, so an unknown word is a type error
--- in the editor before it is a runtime error.
+-- An editor's Luau language server reads this to complete and check a
+-- scenario as it is typed. No gate runs one, though: the runner never
+-- executes this file, and no luau-analyze passes over drills/. What
+-- holds a scenario to these types is `scenario.rs`, which reads the
+-- table the file returns and refuses an unknown word. The vocabulary
+-- lives there, in Rust, and this file mirrors it. A mirror that drifts
+-- is what `dialect.rs` catches, holding the two together on every
+-- `make check`.
 
 -- One step. The runner reads the tag; a scenario never does.
 export type Step = { kind: string }
@@ -44,7 +48,7 @@ export type RunOptions = {
 -- What the installer is told. Every key is optional, because the
 -- installer told nothing is the one a person runs from the line the
 -- site prints. `version` and `base` are `NIWA_VERSION` and
--- `NIWA_RELEASE_BASE`; `config` is the one documented argument.
+-- `NIWA_RELEASE_BASE`.
 --
 -- `base` takes a URL, reached as written. The one word that is not a
 -- URL is `drills:release`, which is the release this run serves out
@@ -60,7 +64,6 @@ export type RunOptions = {
 -- answers the walk's question, or the installer waits for an answer
 -- nobody is there to give.
 export type InstallOptions = {
-	config: string?,
 	version: string?,
 	base: string?,
 	tty: ({ Turn } | boolean)?,

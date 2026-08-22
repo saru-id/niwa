@@ -1,10 +1,14 @@
 --!strict
 -- Type definitions for drill contract files.
 --
--- A Luau language server reads this as a definitions file; the runner
--- never executes it. The vocabulary the runner installs is written
--- here and nowhere else, so an unknown word is a type error in the
--- editor before it is a runtime error.
+-- An editor's Luau language server reads this to complete and check a
+-- contract as it is typed. No gate runs one, though: the runner never
+-- executes this file, and no luau-analyze passes over drills/. What
+-- holds a contract to these types is `contract.rs`, which reads the
+-- table the file returns and refuses an unknown word. The vocabulary
+-- lives there, in Rust, and this file mirrors it. A mirror that drifts
+-- is what `dialect.rs` catches, holding the two together on every
+-- `make check`.
 
 -- A condition a clause is chosen by. There are two: `otherwise`, and
 -- whether a fixture's list holds a word.
@@ -31,6 +35,14 @@ export type Respond = {
 	stdout: string?,
 	stderr: string?,
 	effect: { Effect }?,
+}
+
+-- What a wounded tool says. A refusal is a tool speaking failure, not
+-- answering, so it lays no effect: `Respond` without the `effect`.
+export type Refusal = {
+	exit: number?,
+	stdout: string?,
+	stderr: string?,
 }
 
 -- One conditional answer. The first clause whose condition holds
@@ -88,11 +100,13 @@ export type Entry = {
 }
 
 -- One environment variable a machine runs niwa under, and the niwa
--- code that reads it. Cited like an entry, and frozen like one.
+-- code that reads it. Cited like an entry, and frozen like one. A knob
+-- with a `value` is set on every machine; one without it is set only
+-- by the scenarios that name it, because no one number suits them all.
 export type Knob = {
 	name: string,
 	cite: string,
-	value: string,
+	value: string?,
 }
 
 -- Every invocation niwa is allowed to make of one tool. `tool` is the
@@ -106,7 +120,7 @@ export type Knob = {
 export type Contract = {
 	tool: string,
 	fixtures: { [string]: string | { string } }?,
-	refusals: { [string]: Respond }?,
+	refusals: { [string]: Refusal }?,
 	entries: { Entry }?,
 	knobs: { Knob }?,
 }

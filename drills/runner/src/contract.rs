@@ -202,7 +202,7 @@ fn evaluate(source: &str, id: &str) -> Result<Tool, String> {
 /// plain table it was given, or the plain table it stands for; all
 /// the checking is here in Rust, so the vocabulary stays something a
 /// person reads in one screen.
-fn vocabulary(lua: &mlua::Lua) -> mlua::Result<Table> {
+pub fn vocabulary(lua: &mlua::Lua) -> mlua::Result<Table> {
     let words = lua.create_table()?;
     words.set(
         "contract",
@@ -252,7 +252,7 @@ fn vocabulary(lua: &mlua::Lua) -> mlua::Result<Table> {
 fn read(header: &Table, id: &str) -> Result<Tool, String> {
     luau::only(
         header,
-        &["tool", "fixtures", "refusals", "entries", "knobs"],
+        &crate::dialect::names(crate::dialect::CONTRACT),
         "the contract",
         id,
     )?;
@@ -347,7 +347,12 @@ fn refusals_of(
         // A refusal answers instead of the entry, so it never lays an
         // effect: a wounded tool that changed the machine would be
         // the scenario proving the opposite of what it declared.
-        luau::only(&held, &["exit", "stdout", "stderr"], "a refusal", id)?;
+        luau::only(
+            &held,
+            &crate::dialect::names(crate::dialect::REFUSAL),
+            "a refusal",
+            id,
+        )?;
         refusals.insert(
             name.clone(),
             respond_of(&held, facts, &format!("refusal {name}"), id)?,
@@ -366,7 +371,12 @@ fn knobs_of(header: &Table, id: &str) -> Result<Vec<Knob>, String> {
     };
     for knob in listed.sequence_values::<Table>() {
         let knob = knob.map_err(|error| luau::broke(id, &format!("a knob: {error}")))?;
-        luau::only(&knob, &["name", "cite", "value"], "a knob", id)?;
+        luau::only(
+            &knob,
+            &crate::dialect::names(crate::dialect::KNOB),
+            "a knob",
+            id,
+        )?;
         let name = luau::text(&knob, "name", "a knob", id)?;
         let cite = cite_of(&luau::text(&knob, "cite", "a knob", id)?, &name, id)?;
         knobs.push(Knob {
@@ -451,9 +461,7 @@ fn entry_of(
 ) -> Result<Entry, String> {
     luau::only(
         entry,
-        &[
-            "name", "cite", "argv", "types", "respond", "each", "split", "item", "exit",
-        ],
+        &crate::dialect::names(crate::dialect::ENTRY),
         "an entry",
         id,
     )?;
@@ -545,9 +553,13 @@ fn says_of(table: &Table, reading: &Reading) -> Result<Answer, String> {
     let Reading {
         facts, name, id, ..
     } = *reading;
-    let known = ["when", "exit", "stdout", "stderr", "effect"];
     if table.raw_len() == 0 {
-        luau::only(table, &known[1..], "an answer", id)?;
+        luau::only(
+            table,
+            &crate::dialect::names(crate::dialect::RESPOND),
+            "an answer",
+            id,
+        )?;
         return Ok(Answer::Says(vec![Clause {
             when: Predicate::Otherwise,
             respond: respond_of(table, facts, &format!("entry {name}"), id)?,
@@ -558,7 +570,12 @@ fn says_of(table: &Table, reading: &Reading) -> Result<Answer, String> {
     for clause in table.sequence_values::<Table>() {
         let clause =
             clause.map_err(|error| luau::broke(id, &format!("entry {name}: respond: {error}")))?;
-        luau::only(&clause, &known, "a clause", id)?;
+        luau::only(
+            &clause,
+            &crate::dialect::names(crate::dialect::RESPOND_CLAUSE),
+            "a clause",
+            id,
+        )?;
         clauses.push(Clause {
             when: predicate_of(&clause, reading)?,
             respond: respond_of(&clause, facts, &format!("entry {name}"), id)?,
@@ -601,7 +618,7 @@ fn each_of(entry: &Table, label: &str, reading: &Reading) -> Result<Answer, Stri
             clause.map_err(|error| luau::broke(id, &format!("entry {name}: item: {error}")))?;
         luau::only(
             &clause,
-            &["when", "failed", "stderr", "effect"],
+            &crate::dialect::names(crate::dialect::ITEM_CLAUSE),
             "an item clause",
             id,
         )?;

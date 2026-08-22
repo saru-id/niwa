@@ -2,7 +2,7 @@
 # `check` runs before every commit.
 # `verify` runs before any work is called finished.
 
-.PHONY: check fmt clippy test deny verify drills coverage retire interior site-check site-dev
+.PHONY: check fmt clippy test deny verify drills coverage retire interior citations site-check site-dev
 
 check: fmt clippy test deny
 
@@ -81,6 +81,24 @@ retire:
 interior:
 	cargo build --workspace
 	@NIWA_BIN="$(CURDIR)/target/debug/niwa" ./target/debug/drills harvest --check
+
+# The citations document the claims matrix is checked against. Every
+# scenario's declared cites, retires and residue are read from the file,
+# so this is whole in the stub world even though the 17 real-world
+# scenarios only run on the Mini; the rows a law read are filled in for
+# the ones that ran. The checker itself lives in niwa-notes, which the
+# repo cannot depend on, so this target only emits the document. Run the
+# check from a niwa-notes checkout before a merge:
+#
+#   make citations > /tmp/citations.json
+#   niwa-notes/tools/citation-check /tmp/citations.json niwa-notes/claims-matrix.md
+#
+# That the document names every discovered scenario, and that every cite
+# is shaped like a matrix row, is held on `make check` by the runner's
+# own tests; this is the tool a person runs to hold it against the matrix.
+citations:
+	@cargo build --workspace >/dev/null 2>&1
+	@NIWA_BIN="$(CURDIR)/target/debug/niwa" ./target/debug/drills run --citations json
 
 # The documentation site has its own gate. It is separate from `check` on
 # purpose: a tool commit must never require building the site.
