@@ -11,8 +11,8 @@
 -- is set only by the scenarios that name it in their own header,
 -- because no one number suits every machine.
 --
--- Every knob here is for the testing tiers. niwa's own documentation
--- names none of them, and nothing outside these tiers sets one.
+-- Every knob here is for the testing tiers. Nothing outside them
+-- sets one.
 return contract {
 	tool = "knobs",
 

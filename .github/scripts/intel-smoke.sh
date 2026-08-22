@@ -142,7 +142,10 @@ say "undoing"
 [ ! -e "$HOME/.niwa-intel-smoke" ] || fail "the undo left ~/.niwa-intel-smoke standing"
 
 say "uninstalling"
-"$niwa" uninstall --yes >>"$journal" 2>&1
+# Uninstall takes only --purge and asks for no confirmation, so it
+# runs bare: a --yes it does not know would exit 2 under set -e and
+# kill the job on its last real step.
+"$niwa" uninstall >>"$journal" 2>&1
 [ ! -e "$niwa" ] || fail "the uninstall left the binary standing"
 [ ! -e "$HOME/.local/share/niwa" ] || fail "the uninstall left ~/.local/share/niwa standing"
 

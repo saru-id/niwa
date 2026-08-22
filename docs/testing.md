@@ -649,11 +649,12 @@ sets one.
   duration it names, for example `5s`. A batch install is allowed
   thirty minutes and an editor session a day, so a test that proves
   niwa survives a wedged tool needs a shorter clock. The cap only
-  ever shortens a deadline. One path is out of its reach: the `stty`
-  call that gives a terminal its echo back. A cap that killed it
-  would leave the person typing blind in their own shell, which is
-  damage to the machine rather than a timeout. `src/util/proc.rs`
-  reads the variable.
+  ever shortens a deadline. Two paths are out of its reach: the `stty`
+  call that gives a terminal its echo back, and the `$EDITOR` session
+  an edit opens. A cap short enough to kill either would leave a shell
+  typing blind or an editor closed mid-edit, which is damage to the
+  person's own work rather than a timeout, so neither waits under it.
+  `src/util/proc.rs` reads the variable.
 - `NIWA_PROGRESS_EVERY` sets the seconds between progress lines on a
   run whose output is not a terminal. `src/verbs/apply.rs` reads it.
 - `NIWA_SCRIPT_CAP` shortens the clock a config's own code runs on,
@@ -664,9 +665,13 @@ sets one.
   takes and watches the installer land anyway. `src/luau/mod.rs`
   reads the variable, and the cap only ever shortens.
 
-A release binary reads all three variables too. Nothing keeps them
-out of a shipped build. They are named nowhere but here, and nothing
-outside the testing tiers sets one.
+A released niwa ignores both caps. Outside a debug build neither
+`NIWA_DEADLINE_CAP` nor `NIWA_SCRIPT_CAP` can shorten a deadline, so no
+environment variable turns `niwa check` into a rubber stamp. The drills
+run the debug binary, which is where the caps still bite.
+`NIWA_PROGRESS_EVERY` a release binary reads like any other build. All
+three are named on the tool's env-var page in `site/src/data/env.ts`,
+and nothing outside the testing tiers sets one.
 
 `drills/contracts/knobs.luau` names all three, with the code that
 reads each and the value a scenario machine sets. The runner reads
