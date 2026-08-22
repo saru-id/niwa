@@ -35,15 +35,6 @@ impl Default for Limits {
     }
 }
 
-/// A cap only ever shortens. A value that names no duration is a
-/// value nobody can act on, and leaves the clock as it was.
-fn cap(time: Duration, spelled: Option<&std::ffi::OsStr>) -> Duration {
-    spelled
-        .and_then(std::ffi::OsStr::to_str)
-        .and_then(crate::util::parse_duration)
-        .map_or(time, |held| time.min(held))
-}
-
 impl Limits {
     /// The limits one config run is built with, under the cap it was
     /// given. Ten seconds is generous for a config and hostile to a
@@ -61,7 +52,7 @@ impl Limits {
     /// script that still has lines to run.
     fn within(spelled: Option<&std::ffi::OsStr>) -> Self {
         Self {
-            time: cap(Duration::from_secs(10), spelled),
+            time: crate::util::cap(Duration::from_secs(10), spelled),
             memory: 256 * 1024 * 1024,
         }
     }
@@ -188,12 +179,12 @@ mod tests {
         use std::ffi::OsStr;
         let ten = Duration::from_secs(10);
         assert_eq!(
-            cap(ten, Some(OsStr::new("800ms"))),
+            crate::util::cap(ten, Some(OsStr::new("800ms"))),
             Duration::from_millis(800)
         );
-        assert_eq!(cap(ten, Some(OsStr::new("30s"))), ten);
-        assert_eq!(cap(ten, Some(OsStr::new("soon"))), ten);
-        assert_eq!(cap(ten, None), ten);
+        assert_eq!(crate::util::cap(ten, Some(OsStr::new("30s"))), ten);
+        assert_eq!(crate::util::cap(ten, Some(OsStr::new("soon"))), ten);
+        assert_eq!(crate::util::cap(ten, None), ten);
         assert_eq!(Limits::execute().time, Duration::from_hours(2));
     }
 

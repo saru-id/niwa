@@ -17,6 +17,18 @@ pub fn parse_duration(text: &str) -> Option<std::time::Duration> {
     Some(std::time::Duration::from_millis(millis))
 }
 
+/// A cap only ever shortens. A value that names no duration is a
+/// value nobody can act on, and leaves the deadline as it was.
+pub fn cap(
+    deadline: std::time::Duration,
+    spelled: Option<&std::ffi::OsStr>,
+) -> std::time::Duration {
+    spelled
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(parse_duration)
+        .map_or(deadline, |held| deadline.min(held))
+}
+
 /// A fresh private directory under the system temp, created
 /// exclusively (0700): no other user can pre-plant a path for a
 /// child process to write through.

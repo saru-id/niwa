@@ -118,16 +118,7 @@ const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// variable belongs to the testing tiers; `docs/testing.md` names it.
 /// Every child waits under it but one, and `bounded_tty` says why.
 fn capped(deadline: Duration) -> Duration {
-    cap(deadline, std::env::var_os("NIWA_DEADLINE_CAP").as_deref())
-}
-
-/// A cap only ever shortens. A value that names no duration is a
-/// value nobody can act on, and leaves the deadline as it was.
-fn cap(deadline: Duration, spelled: Option<&std::ffi::OsStr>) -> Duration {
-    spelled
-        .and_then(std::ffi::OsStr::to_str)
-        .and_then(crate::util::parse_duration)
-        .map_or(deadline, |held| deadline.min(held))
+    crate::util::cap(deadline, std::env::var_os("NIWA_DEADLINE_CAP").as_deref())
 }
 
 /// Poll one child to completion under its deadline, with the cap a
@@ -356,17 +347,20 @@ mod tests {
     fn a_deadline_cap_only_ever_shortens() {
         use std::ffi::OsStr;
         let half_hour = Duration::from_mins(30);
-        assert_eq!(cap(half_hour, None), half_hour);
+        assert_eq!(crate::util::cap(half_hour, None), half_hour);
         assert_eq!(
-            cap(half_hour, Some(OsStr::new("5s"))),
+            crate::util::cap(half_hour, Some(OsStr::new("5s"))),
             Duration::from_secs(5)
         );
         // Already shorter than the cap: the caller's own deadline wins.
         let second = Duration::from_secs(1);
-        assert_eq!(cap(second, Some(OsStr::new("5s"))), second);
+        assert_eq!(crate::util::cap(second, Some(OsStr::new("5s"))), second);
         // A value that names no duration is one nobody can act on.
-        assert_eq!(cap(half_hour, Some(OsStr::new("soon"))), half_hour);
-        assert_eq!(cap(half_hour, Some(OsStr::new(""))), half_hour);
+        assert_eq!(
+            crate::util::cap(half_hour, Some(OsStr::new("soon"))),
+            half_hour
+        );
+        assert_eq!(crate::util::cap(half_hour, Some(OsStr::new(""))), half_hour);
     }
 
     #[test]
