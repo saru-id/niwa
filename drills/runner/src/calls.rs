@@ -6,7 +6,7 @@
 //! stands when its turn comes: a query placed after step six sees
 //! step six's calls and nothing later.
 
-use crate::inventory::Call;
+use crate::inventory::{Call, Entry, Tool, Word};
 use crate::machine::Machine;
 use crate::report::Trouble;
 
@@ -53,25 +53,73 @@ pub fn assert(machine: &Machine, pattern: Option<&str>, check: &Check) -> Result
     }
 }
 
-/// Every pattern names a tool the machines answer for.
+/// Every pattern begins a call the machines can make.
 ///
-/// A pattern whose first word is no tool matches nothing, and a query
-/// that can never match asserts nothing. It is refused before the
-/// machine is built, because nothing about the run would show it.
-pub fn unknown(pattern: Option<&str>, check: &Check, tools: &[&str]) -> Option<String> {
-    let named = pattern.into_iter().chain(match check {
+/// A pattern whose first word is no tool matches nothing, and neither
+/// does one that begins no invocation any of that tool's entries hold:
+/// a query that can never match asserts nothing, and `count(0)` on it
+/// is green whatever the run did. Both are refused before the machine
+/// is built, because nothing about the run would show them.
+pub fn unknown(pattern: Option<&str>, check: &Check, tools: &[Tool]) -> Option<String> {
+    let mut named = pattern.into_iter().chain(match check {
         Check::Before(other) => Some(other.as_str()),
         Check::Count(_) | Check::UnchangedSince(_) | Check::NoneSince(_) => None,
     });
-    named
-        .filter(|pattern| {
-            !pattern
-                .split_ascii_whitespace()
-                .next()
-                .is_some_and(|first| tools.contains(&first))
-        })
-        .map(|pattern| format!("\"{pattern}\" starts with no tool this machine holds"))
-        .next()
+    named.find_map(|pattern| unmatchable(pattern, tools))
+}
+
+/// Why the machines can answer this pattern with nothing, if they can.
+fn unmatchable(pattern: &str, tools: &[Tool]) -> Option<String> {
+    let words: Vec<&str> = pattern.split_ascii_whitespace().collect();
+    let first = words.first()?;
+    let Some(tool) = tools.iter().find(|tool| &tool.name == first) else {
+        return Some(format!(
+            "\"{pattern}\" starts with no tool this machine holds"
+        ));
+    };
+    if tool.entries.iter().any(|entry| begins(&words[1..], entry)) {
+        return None;
+    }
+    Some(format!(
+        "\"{pattern}\" begins no call the {first} contract makes"
+    ))
+}
+
+/// Could an invocation this entry holds begin with these words?
+///
+/// Fewer words than the shape is a prefix of it; a placeholder stands
+/// for any word its kind fits, and a trailing `Rest` for one or more.
+/// This is the prefix half of `Entry::binds`: a query names the calls
+/// it counts by their leading words, and a pattern that begins no call
+/// any entry holds counts nothing.
+fn begins(words: &[&str], entry: &Entry) -> bool {
+    let mut shape = entry.argv.iter();
+    let mut current = shape.next();
+    for &word in words {
+        match current {
+            None => return false,
+            Some(Word::Literal(text)) => {
+                if word != text.as_str() {
+                    return false;
+                }
+                current = shape.next();
+            }
+            Some(Word::One { kind, .. }) => {
+                if !kind.fits(word) {
+                    return false;
+                }
+                current = shape.next();
+            }
+            // A `Rest` holds one word or more, so it stands where the
+            // next word goes as well.
+            Some(Word::Rest { kind, .. }) => {
+                if !kind.fits(word) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// What niwa asked the machine for, out of the ledger the machine
@@ -394,23 +442,72 @@ mod tests {
         assert_eq!(ledger[0].step, 2);
     }
 
+    /// A tool with the given entry shapes, so `unknown` can read
+    /// whether a pattern could ever begin one of its calls.
+    fn tool(name: &str, shapes: &[&[crate::inventory::Word]]) -> Tool {
+        Tool {
+            name: name.to_string(),
+            fixtures: std::collections::BTreeMap::new(),
+            refusals: std::collections::BTreeMap::new(),
+            knobs: Vec::new(),
+            entries: shapes
+                .iter()
+                .enumerate()
+                .map(|(index, argv)| crate::inventory::Entry {
+                    name: format!("entry-{index}"),
+                    cite: String::new(),
+                    argv: argv.to_vec(),
+                    answer: crate::inventory::Answer::Says(Vec::new()),
+                })
+                .collect(),
+        }
+    }
+
+    fn literal(word: &str) -> crate::inventory::Word {
+        crate::inventory::Word::Literal(word.to_string())
+    }
+
     #[test]
     fn a_pattern_naming_no_tool_is_refused() {
-        let refused = unknown(Some("brew install"), &Check::Count(1), &["git"]).unwrap();
+        let git = [tool("git", &[&[literal("status")]])];
+        let refused = unknown(Some("brew install"), &Check::Count(1), &git).unwrap();
         assert_eq!(
             refused,
             "\"brew install\" starts with no tool this machine holds"
         );
-        assert!(unknown(Some("brew install"), &Check::Count(1), &["brew"]).is_none());
+        let brew = [tool("brew", &[&[literal("install"), literal("broken")]])];
+        assert!(unknown(Some("brew install"), &Check::Count(1), &brew).is_none());
+    }
+
+    /// A pattern that names a tool but begins no call any of that
+    /// tool's entries makes is refused too: `count(0)` on it would be
+    /// green whatever the run did.
+    #[test]
+    fn a_pattern_that_begins_no_call_is_refused() {
+        let brew = [tool("brew", &[&[literal("install"), literal("hello")]])];
+        let refused = unknown(Some("brew uninstall"), &Check::Count(0), &brew).unwrap();
+        assert!(
+            refused.contains("begins no call the brew contract makes"),
+            "{refused}"
+        );
+        // The shape the entry does hold is answerable.
+        assert!(unknown(Some("brew install"), &Check::Count(0), &brew).is_none());
     }
 
     /// Both sides of an order are patterns, and both are held to
-    /// naming a tool.
+    /// beginning a call.
     #[test]
     fn the_far_side_of_an_order_is_checked_too() {
+        let killall = [tool(
+            "killall",
+            &[&[crate::inventory::Word::Rest {
+                label: "names".to_string(),
+                kind: crate::inventory::Kind::Any,
+            }]],
+        )];
         let check = Check::Before("killall Dock".to_string());
-        assert!(unknown(Some("killall cfprefsd"), &check, &["killall"]).is_none());
-        let refused = unknown(Some("killall cfprefsd"), &check, &["brew"]).unwrap();
+        assert!(unknown(Some("killall cfprefsd"), &check, &killall).is_none());
+        let refused = unknown(Some("killall cfprefsd"), &check, &[tool("brew", &[])]).unwrap();
         assert!(refused.contains("killall cfprefsd"), "{refused}");
     }
 }

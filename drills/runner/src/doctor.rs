@@ -841,6 +841,9 @@ fn harvested(repo: &Path, state: &str, unseeded: bool, busy: bool) -> Result<Str
             slot: 0,
         },
         &niwa,
+        // Reading an image is not a run of its own; it leaves any
+        // ledger a run left where it stands.
+        false,
     )?;
     let pin = vm::drive::Pin {
         image: &image.name(),

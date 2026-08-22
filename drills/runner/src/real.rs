@@ -138,7 +138,7 @@ impl Run {
     /// A stub run reads none of it. The refusals here are about this
     /// computer rather than about a scenario, so they come before the
     /// first machine is built.
-    pub fn open(tier: &Tier, niwa: &Path) -> Result<Self, String> {
+    pub fn open(tier: &Tier, niwa: &Path, fresh: bool) -> Result<Self, String> {
         let under = Path::new(crate::REPO).join(UNDER);
         let mut held = Self {
             world: tier.world,
@@ -162,11 +162,16 @@ impl Run {
             slot: tier.slot,
         };
         // The ledger is this run's own. A line left by the run before
-        // it would read as a scenario this one judged.
+        // it would read as a scenario this one judged. A replay is not
+        // its own run: it re-judges one scenario a person is reading,
+        // and clearing the ledger would throw away the run it belongs
+        // to.
         let ledger = Path::new(crate::REPO).join(held.under());
         std::fs::create_dir_all(&ledger)
             .map_err(|error| unlaid(&format!("{} was not made: {error}", ledger.display())))?;
-        let _ = std::fs::remove_file(ledger.join(RAN));
+        if fresh {
+            let _ = std::fs::remove_file(ledger.join(RAN));
+        }
         if tier.world == World::Stub {
             return Ok(held);
         }
@@ -423,7 +428,12 @@ impl Run {
             .append(true)
             .open(at)
         {
-            let _ = writeln!(file, "{line}");
+            // Rendered whole, then written in one call. Two guests of
+            // one run append to this file at once, and `writeln!` over
+            // a Display makes a syscall per fragment: those interleave
+            // into a torn line the night reads as neither verdict. One
+            // `write_all` of a line this size lands whole.
+            let _ = file.write_all(format!("{line}\n").as_bytes());
         }
     }
 

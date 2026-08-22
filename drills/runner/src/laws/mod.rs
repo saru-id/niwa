@@ -273,7 +273,7 @@ pub fn judge(
         )
     })?;
     machine
-        .at_step(0, None)
+        .at_step(0, None, false)
         .map_err(|happened| Trouble::plain(happened, "the laws meet a healed world".to_string()))?;
     // A scenario that uninstalled niwa left no binary to ask. The
     // laws that read an injected verb say so, rather than reporting a

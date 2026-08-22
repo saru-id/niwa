@@ -118,9 +118,11 @@ fn a_ledger_many_shims_wrote_at_once_holds_every_line() {
     }
 }
 
-/// A scenario's own `sh` step runs under `NIWA_DRILL_HAND`, and every
-/// tool it reaches marks its line. Without the mark the ledger would
-/// answer for two hands and `expect.calls` could not tell them apart.
+/// A scenario's own `sh` step runs with the hand marker in the control
+/// directory, and every tool it reaches marks its line. The marker is a
+/// file the runner owns, not a variable in the step's own environment:
+/// without it the ledger would answer for two hands and `expect.calls`
+/// could not tell them apart.
 #[test]
 fn a_call_the_scenarios_own_hand_made_says_so() {
     let machine = tempfile::tempdir().expect("a machine to write on");
@@ -136,6 +138,11 @@ fn a_call_the_scenarios_own_hand_made_says_so() {
         .expect("brew linked to the shim");
 
     for hand in [false, true] {
+        // The runner sets the marker before a hand step and clears it
+        // before every other one. The shim reaches its control
+        // directory through its own resolved path, so no environment
+        // variable names it.
+        std::fs::write(control.join("hand"), if hand { "1" } else { "" }).expect("the hand marker");
         let mut asked = Command::new(&brew);
         asked
             .args(["outdated", "--quiet"])
@@ -143,9 +150,6 @@ fn a_call_the_scenarios_own_hand_made_says_so() {
             .env("HOME", root.join("home"))
             .env("NIWA_DRILL_DIR", &control)
             .env("LLVM_PROFILE_FILE", root.join("%p-%m.profraw"));
-        if hand {
-            asked.env("NIWA_DRILL_HAND", "1");
-        }
         assert!(asked.status().expect("a shim to run").success());
     }
 

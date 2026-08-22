@@ -28,6 +28,14 @@ pub const TAKEN: &str = "kill.d";
 pub const WOUND_READY: &str = "wound-ready";
 pub const WOUND_RELEASED: &str = "wound-released";
 
+/// The hand marker, in a machine's control directory. The runner
+/// writes it before a step the scenario runs by its own hand and takes
+/// it away before every other step, so a shim reads it to tell a call
+/// the scenario made from a call niwa made. It is a file the runner
+/// owns rather than a variable in the step's own environment: the step
+/// carries no flag it could drop to make its calls read as niwa's.
+pub const HAND: &str = "hand";
+
 /// A harvest machine's control file. Its presence is what puts the
 /// shim in record mode: there is no inventory to answer from yet, so
 /// every call is written down and passed on to the real tool.
@@ -229,7 +237,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn fits(self, word: &str) -> bool {
+    pub(crate) fn fits(self, word: &str) -> bool {
         match self {
             Self::Any => true,
             Self::Name => {

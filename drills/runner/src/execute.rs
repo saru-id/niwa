@@ -172,7 +172,7 @@ fn walk(
     let inventoried: Vec<&str> = contracts.inventoried().collect();
     for (index, step) in scenario.steps.iter().enumerate() {
         let outcome = machine
-            .at_step(index + 1, killed_after(step))
+            .at_step(index + 1, killed_after(step), step.is_hand())
             .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
             .and_then(|()| perform(step, &machine, &scenario.id, &inventoried, index + 1));
         let taken = machine.mark();
@@ -415,12 +415,12 @@ const fn snapshotted(step: &Step) -> Option<&String> {
 /// The first query whose pattern names no tool the machines answer
 /// for.
 fn unmatchable(steps: &[Step], contracts: &Contracts) -> Option<String> {
-    let tools: Vec<&str> = contracts.names().collect();
+    let tools = contracts.tools();
     steps.iter().find_map(|step| {
         let Step::Calls { pattern, check } = step else {
             return None;
         };
-        crate::calls::unknown(pattern.as_deref(), check, &tools)
+        crate::calls::unknown(pattern.as_deref(), check, tools)
     })
 }
 
@@ -971,6 +971,15 @@ fn wounded_where_it_says(
         })?
         .trim()
         .to_string();
+    // An empty read is not a tool named. It is the file caught before
+    // its one write landed, and passing it would call a wound sound
+    // without ever reading where it fell.
+    if frozen.is_empty() {
+        return Err(Trouble::plain(
+            "the frozen call named no tool: the wound report was empty".to_string(),
+            "a wound reports the call it froze".to_string(),
+        ));
+    }
     if !PREAMBLE.contains(&frozen.as_str()) {
         return Ok(());
     }

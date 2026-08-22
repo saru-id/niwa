@@ -20,7 +20,7 @@ use clap::ValueEnum;
 use tempfile::TempDir;
 
 use crate::contract::Contracts;
-use crate::inventory::{Behaving, KILL, TAKEN, WOUND_READY, WOUND_RELEASED};
+use crate::inventory::{Behaving, HAND, KILL, TAKEN, WOUND_READY, WOUND_RELEASED};
 use crate::probe::{Mark, Request, Response, Root, Stat};
 
 /// The machine the scenarios are run against.
@@ -536,16 +536,21 @@ impl Machine {
     /// The wound is cleared before every step, including the one that
     /// arms it: the numbers a run's calls take are that run's own, so
     /// a step never counts from where the step before it stopped.
-    pub fn at_step(&self, number: usize, kill: Option<u32>) -> Result<(), String> {
+    pub fn at_step(&self, number: usize, kill: Option<u32>, hand: bool) -> Result<(), String> {
         let control = self.control();
+        // The marker says whether this step is the scenario's own hand,
+        // and it is set for every step, so a hand step before this one
+        // never leaves a call of this one reading as the scenario's.
+        let mark = if hand { "1" } else { "" };
         // A wound is refused when the scenario is read, so a machine
-        // at the far end has none to clear and none to arm. Writing
-        // the step is the whole of what it needs.
+        // at the far end has none to clear and none to arm. The step
+        // and the hand marker are the whole of what it needs.
         if let Transport::Ssh { .. } = self.transport {
             if kill.is_some() {
                 return Err("a wound was armed on a machine at the far end".to_string());
             }
-            return self.send(number.to_string().as_bytes(), &control.join("step"));
+            self.send(number.to_string().as_bytes(), &control.join("step"))?;
+            return self.send(mark.as_bytes(), &control.join(HAND));
         }
         let unwound = |error: std::io::Error| format!("the wound was not cleared: {error}");
         for path in [WOUND_READY, WOUND_RELEASED, KILL] {
@@ -564,6 +569,8 @@ impl Machine {
             std::fs::write(control.join(KILL), kill.to_string())
                 .map_err(|error| format!("the wound was not armed: {error}"))?;
         }
+        std::fs::write(control.join(HAND), mark)
+            .map_err(|error| format!("the hand marker was not written: {error}"))?;
         std::fs::write(control.join("step"), number.to_string())
             .map_err(|error| format!("the step was not written: {error}"))
     }
@@ -692,20 +699,20 @@ impl Machine {
     /// One niwa command, wired to this machine and nothing else.
     pub fn command(&self) -> Command {
         self.transport
-            .spawn(self.niwa(), &[], &self.wiring(false), self.root())
+            .spawn(self.niwa(), &[], &self.wiring(), self.root())
     }
 
     /// One command the scenario runs by its own hand.
     ///
-    /// `NIWA_DRILL_HAND` is what tells the two apart afterwards. A
-    /// shim this command reaches marks its ledger line, so
-    /// `expect.calls` counts what niwa asked for and not what the
-    /// scenario did to the machine around it.
+    /// The runner writes the hand marker into the control directory
+    /// before this step, so a shim this command reaches marks its ledger
+    /// line as the scenario's own and `expect.calls` counts what niwa
+    /// asked for and not what the scenario did to the machine around it.
     pub fn shell(&self, command: &str) -> Command {
         self.transport.spawn(
             Path::new("/bin/sh"),
             &["-c", command],
-            &self.wiring(true),
+            &self.wiring(),
             self.root(),
         )
     }
@@ -718,7 +725,7 @@ impl Machine {
     /// for is niwa's day one, and the contracts answer for it the way
     /// they answer for a verb.
     pub fn script(&self, script: &Path, args: &[&str], knobs: &[(String, String)]) -> Command {
-        let mut wiring = self.wiring(false);
+        let mut wiring = self.wiring();
         for (name, value) in knobs {
             wiring.push((name.clone(), value.into()));
         }
@@ -814,7 +821,7 @@ impl Machine {
     }
 
     /// The environment every command on this machine runs under.
-    fn wiring(&self, hand: bool) -> Vec<(String, OsString)> {
+    fn wiring(&self) -> Vec<(String, OsString)> {
         let root = self.root();
         let mut path = OsString::from(&self.places.tools);
         // Behind the shims stands the rest of the machine's PATH. A
@@ -849,24 +856,21 @@ impl Machine {
                 "HOMEBREW_PREFIX".to_string(),
                 self.places.brew.clone().into(),
             ),
-            // niwa never reads this; the shims do. A shell resolves a
-            // bare name and passes that bare name on, so a tool a
-            // user command reaches has no directory to find the
-            // machine's control directory beside.
-            ("NIWA_DRILL_DIR".to_string(), root.join("drill").into()),
             // A pty makes niwa take the terminal path. NO_COLOR keeps
             // the marks and the layout and drops the escape codes, so
             // a snapshot holds what a person sees.
             ("NO_COLOR".to_string(), "1".into()),
             ("LLVM_PROFILE_FILE".to_string(), self.profile()),
         ];
+        // niwa never reads this; the shims do. A shell resolves a bare
+        // name to a program and passes that bare name on as argv[0], so
+        // a shim a command reaches has no directory of its own to find
+        // the control directory beside, and this names it outright.
+        wiring.push(("NIWA_DRILL_DIR".to_string(), root.join("drill").into()));
         // The clocks a scenario cannot wait out. drills/contracts/
         // knobs.luau names them and the niwa code that reads them.
         for (name, value) in &self.knobs {
             wiring.push((name.clone(), value.into()));
-        }
-        if hand {
-            wiring.push(("NIWA_DRILL_HAND".to_string(), "1".into()));
         }
         wiring
     }
@@ -1588,7 +1592,7 @@ mod tests {
 
     fn wired(machine: &Machine) -> String {
         machine
-            .wiring(false)
+            .wiring()
             .into_iter()
             .find(|(name, _)| name == "PATH")
             .map(|(_, path)| path.to_string_lossy().into_owned())

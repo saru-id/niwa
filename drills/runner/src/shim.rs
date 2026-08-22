@@ -29,8 +29,8 @@ use std::time::Duration;
 use serde::Serialize;
 
 use inventory::{
-    Answer, Behavior, Bindings, Call, Effect, Entry, Fixture, Inventory, Item, KILL, Predicate,
-    Record, Respond, TAKEN, Tool, Violation, WOUND_READY, WOUND_RELEASED,
+    Answer, Behavior, Bindings, Call, Effect, Entry, Fixture, HAND, Inventory, Item, KILL,
+    Predicate, Record, Respond, TAKEN, Tool, Violation, WOUND_READY, WOUND_RELEASED,
 };
 
 /// No tool niwa calls answers with this code: brew uses 1, security
@@ -151,17 +151,7 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
             ));
         }
     };
-    // The wound comes before everything the call would otherwise do:
-    // before the ledger line, before any effect, before the answer.
-    // A frozen call leaves no trace of itself at all, so the machine
-    // and the ledger both hold exactly the calls the wound allowed.
-    let hand = by_hand();
-    if !hand
-        && let Some(allowed) = wound(control)?
-        && claim(control)? > allowed
-    {
-        return freeze(control, tool);
-    }
+    let hand = by_hand(control);
     let uid = uid(control).ok_or("the machine's own user id could not be read")?;
     let facts = facts(held, bound, uid);
     let step = step(control);
@@ -170,6 +160,20 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
         .iter()
         .find(|held| held.tool == tool && held.step == step && held.entries.contains(&entry.name))
         .map(|held| held.behavior);
+
+    // The wound comes before everything the call would otherwise leave:
+    // before the ledger line, before any effect, before the answer. A
+    // frozen call leaves no trace of itself at all, so the machine and
+    // the ledger both hold exactly the calls the wound allowed. Claiming
+    // a number is the last thing that can go wrong before the line is
+    // written, so a call that could not read its facts never takes one
+    // and the count the wound rests on stays exact.
+    if !hand
+        && let Some(allowed) = wound(control)?
+        && claim(control)? > allowed
+    {
+        return freeze(control, tool);
+    }
 
     // The ledger line is written before the behavior acts, because a
     // behavior that never answers would otherwise leave no trace of
@@ -251,7 +255,12 @@ const RENDEZVOUS: Duration = Duration::from_millis(5);
 /// runner forgot must not outlive the drills. `HANG` is longer than
 /// any deadline a drill machine allows.
 fn freeze(control: &Path, tool: &str) -> Result<ExitCode, String> {
-    std::fs::write(control.join(WOUND_READY), tool)
+    // Written whole and moved into place, so the runner reading it
+    // between polls never catches it half-written: an empty read would
+    // pass the runner's guard as a call that named no tool.
+    let reporting = control.join("wound-ready.part");
+    std::fs::write(&reporting, tool)
+        .and_then(|()| std::fs::rename(&reporting, control.join(WOUND_READY)))
         .map_err(|error| format!("the wound was not reported: {error}"))?;
     let released = control.join(WOUND_RELEASED);
     let until = std::time::Instant::now() + HANG;
@@ -318,7 +327,7 @@ fn recording(control: &Path, tool: &str, args: &[String], record: &Record) -> Ex
     // enforcement reads afterwards. `trace.log` is the harvest's, and
     // it is emptied between drills so a shape can name the drill that
     // produced it.
-    let line = call(tool, args, None, None, step(control), by_hand());
+    let line = call(tool, args, None, None, step(control), by_hand(control));
     append(&control.join("trace.log"), &line);
     append(&control.join("calls.log"), &line);
     pass(&bin, tool, args)
@@ -326,12 +335,15 @@ fn recording(control: &Path, tool: &str, args: &[String], record: &Record) -> Ex
 
 /// Was this call the scenario's own hand rather than niwa's?
 ///
-/// The runner sets the variable on the commands a scenario runs
-/// itself, and on nothing else. niwa never sets it and never clears
-/// it, so a tool niwa reaches from inside such a command is marked
-/// too: it is still work the scenario asked for.
-fn by_hand() -> bool {
-    std::env::var_os("NIWA_DRILL_HAND").is_some()
+/// The runner writes the marker into the control directory before a
+/// hand step and takes it away before every other one. It is a file the
+/// runner owns rather than a variable in the step's own environment: the
+/// step carries no flag it could drop to make its calls read as niwa's.
+/// A tool niwa reaches from inside a hand command is marked too: the
+/// marker stands for the whole step, and it is still work the scenario
+/// asked for.
+fn by_hand(control: &Path) -> bool {
+    std::fs::read_to_string(control.join(HAND)).is_ok_and(|held| !held.trim().is_empty())
 }
 
 /// The wrapper. The drill's own scrub has already run by the time

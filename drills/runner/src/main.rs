@@ -260,6 +260,8 @@ impl Asked {
                     label: self.label.clone(),
                     slot: self.slot,
                 },
+                // A run owns its ledger and starts it fresh.
+                true,
             ),
             Err(refusal) => {
                 eprintln!("{refusal}");
@@ -293,6 +295,9 @@ fn main() -> ExitCode {
                 label: None,
                 slot: 0,
             },
+            // A replay re-judges one scenario inside a run that already
+            // happened, so it leaves that run's ledger where it stands.
+            false,
         ),
         Verb::Generate { seed, count, into } => generate(&seed, count, into.as_deref()),
         Verb::Harvest { into, check } => harvest(into.as_deref(), check),
@@ -566,6 +571,7 @@ fn run(
     citations: Option<Citations>,
     deadline: Option<Duration>,
     tier: &Tier,
+    fresh: bool,
 ) -> ExitCode {
     let (niwa, contracts) = match equipment() {
         Ok(held) => held,
@@ -574,7 +580,7 @@ fn run(
             return ExitCode::FAILURE;
         }
     };
-    let tier = match real::Run::open(tier, &niwa) {
+    let tier = match real::Run::open(tier, &niwa, fresh) {
         Ok(tier) => tier,
         Err(refusal) => {
             eprintln!("{refusal}");

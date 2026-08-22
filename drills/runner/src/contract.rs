@@ -67,12 +67,6 @@ impl Contracts {
         &self.shim
     }
 
-    /// Every tool the machines answer for, whether or not it has
-    /// entries: a file that names only knobs is still a tool name.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.tools.iter().map(|tool| tool.name.as_str())
-    }
-
     /// Every tool a machine plants a shim for. A file that names only
     /// knobs answers nothing and nothing links to it, so no command
     /// naming that word could ever be mistaken for a call niwa made.

@@ -121,6 +121,14 @@ impl Step {
             Self::Config(_) | Self::Run { .. } | Self::Sh(_) | Self::Install(_) => false,
         }
     }
+
+    /// Does the scenario run this step by its own hand?
+    ///
+    /// A hand step's calls are the scenario's, not niwa's, and the
+    /// runner marks the machine so a shim tells them apart.
+    pub const fn is_hand(&self) -> bool {
+        matches!(self, Self::Sh(_))
+    }
 }
 
 /// What the installer is told, and how it is watched.
@@ -563,6 +571,20 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
         let step = step.map_err(|error| broke(id, &format!("a step is not a step: {error}")))?;
         steps.push(step_of(&step, id)?);
     }
+    // A calls query counts from a step, and the count of steps is not
+    // known until they are all read. A window past the last step reads
+    // an empty span and passes whatever it asserts, so it is bound here
+    // where the whole scenario is in hand.
+    let count = steps.len();
+    for step in &steps {
+        if let Step::Calls {
+            check: Check::UnchangedSince(window) | Check::NoneSince(window),
+            ..
+        } = step
+        {
+            windowed(*window, count, "a calls window", id)?;
+        }
+    }
     Ok(Scenario {
         id: id.to_string(),
         base,
@@ -737,11 +759,20 @@ fn during_of(held: &Table, steps: usize, id: &str) -> Result<u32, String> {
     let number: u32 = during
         .get("number")
         .map_err(|error| broke(id, &format!("during: {error}")))?;
+    windowed(number, steps, "during", id)
+}
+
+/// A step number a window names, refused when it is zero or past the
+/// last step. A world binding's `during` and a calls query's window are
+/// both held to it: a window that names no step of the scenario asserts
+/// over an empty span, and an assertion that spans nothing is
+/// vacuously true.
+fn windowed(number: u32, steps: usize, whose: &str, id: &str) -> Result<u32, String> {
     let steps = u32::try_from(steps).unwrap_or(u32::MAX);
     if number == 0 || number > steps {
         return Err(broke(
             id,
-            &format!("during names step {number}, and the scenario stops at step {steps}"),
+            &format!("{whose} names step {number}, and the scenario stops at step {steps}"),
         ));
     }
     Ok(number)
@@ -1764,6 +1795,19 @@ mod tests {
         );
         assert!(
             refusal(&source).contains("brew is wounded through on_<verb> or on_any"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    /// A calls query counts from a step, and a window past the last
+    /// step reads an empty span and passes whatever it asserts.
+    #[test]
+    fn a_calls_window_names_a_step_the_scenario_reaches() {
+        let source = header("\tsteps = { expect.calls():none_since(step(9999)) },");
+        assert!(
+            refusal(&source)
+                .contains("a calls window names step 9999, and the scenario stops at step 1"),
             "{}",
             refusal(&source)
         );
