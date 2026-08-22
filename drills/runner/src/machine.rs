@@ -255,7 +255,7 @@ pub struct Churn {
 }
 
 /// Everything the machine holds, in the two parts a law keeps apart.
-pub struct Marked {
+pub struct Split {
     /// The machine as a law reads it. What the frozen list names is
     /// not in here.
     pub held: Mark,
@@ -754,7 +754,7 @@ impl Machine {
     /// the operating system doing what the frozen list says it does,
     /// or something nobody wrote down, and the runner has to be able
     /// to say which.
-    pub fn mark(&self) -> Result<Marked, String> {
+    pub fn mark(&self) -> Result<Split, String> {
         let answered = match self.ask(&Request::Mark {
             roots: self.roots(),
         }) {
@@ -766,7 +766,7 @@ impl Machine {
             let (churn, held) = held
                 .into_iter()
                 .partition(|(path, _)| crate::churn::covers(listed.unwrap_or_default(), path));
-            Marked { held, churn }
+            Split { held, churn }
         })
     }
 

@@ -42,7 +42,7 @@ impl Verdict {
     /// A failure, as the trouble behind it says it is to be taken.
     const fn from(origin: Origin, rendered: String) -> Self {
         match origin {
-            Origin::Judged => Self::judged(rendered),
+            Origin::Niwa => Self::judged(rendered),
             Origin::Machine => Self::red(rendered),
         }
     }
@@ -318,7 +318,7 @@ fn unlisted(
     step: &Step,
     before: &Mark,
     churned: &Mark,
-    after: &crate::machine::Marked,
+    after: &crate::machine::Split,
 ) -> Option<Trouble> {
     // A stub machine has an operating system above it and none of its
     // own, so nothing on it moves that the runner did not move.
@@ -345,7 +345,7 @@ fn unlisted(
             "read what moves that path, then name it and its mechanism in {file}, or find what \
              niwa left running"
         )),
-        origin: Origin::Judged,
+        origin: Origin::Niwa,
     })
 }
 
@@ -493,7 +493,7 @@ fn lawful(
             judged
                 .laws
                 .iter()
-                .filter(|(_, judgment)| matches!(judgment.verdict, crate::laws::Verdict::Judged))
+                .filter(|(_, judgment)| matches!(judgment.verdict, crate::laws::Verdict::Held))
                 .map(|(law, judgment)| (*law, judgment.rows))
                 .collect(),
         );
@@ -509,7 +509,7 @@ fn lawful(
     );
     Verdict::judged(broke(
         Trouble {
-            origin: Origin::Judged,
+            origin: Origin::Niwa,
             happened: violated.join("; "),
             expected: "every law holds on a machine every step passed on".to_string(),
             seen: None,
@@ -622,7 +622,7 @@ fn unfired(held: &str, declared: &[Behaving]) -> Option<Trouble> {
         return None;
     }
     Some(Trouble {
-        origin: Origin::Judged,
+        origin: Origin::Niwa,
         happened: format!("nothing reached {}", missing.join(", ")),
         expected: "every behavior a world declares takes at least one call".to_string(),
         seen: None,
@@ -671,7 +671,7 @@ fn unheld(machine: &Machine, contracts: &Contracts, id: &str) -> Option<Trouble>
     ];
     let shapes = crate::harvest::folded(&ledger, contracts, id, &varying);
     crate::harvest::unaccounted(&shapes, &exempt).map(|stray| Trouble {
-        origin: Origin::Judged,
+        origin: Origin::Niwa,
         happened: stray.happened(),
         expected: "every tool a machine answers with is named and cited in drills/contracts"
             .to_string(),
@@ -714,7 +714,7 @@ fn violated(machine: &Machine) -> Option<Trouble> {
         format!(" ({more} more are in the machine's violations.log)")
     };
     Some(Trouble {
-        origin: Origin::Judged,
+        origin: Origin::Niwa,
         happened: format!("niwa asked for `{asked}` · {}{also}", first.happened),
         expected: format!(
             "every invocation niwa makes of {} is named and cited in that file",
@@ -1016,7 +1016,7 @@ fn wounded_where_it_says(
     let wound = format!("the step is killed after {allowed} of niwa's own calls");
     if made != usize::try_from(allowed).unwrap_or(usize::MAX) {
         return Err(Trouble {
-            origin: Origin::Judged,
+            origin: Origin::Niwa,
             happened: format!("the run made {made} of them before it was killed"),
             expected: wound,
             seen: None,
@@ -1045,7 +1045,7 @@ fn wounded_where_it_says(
         return Ok(());
     }
     Err(Trouble {
-        origin: Origin::Judged,
+        origin: Origin::Niwa,
         happened: format!(
             "the run was frozen on `{frozen}`, which every run asks for before it applies anything"
         ),
@@ -1135,7 +1135,7 @@ fn showed(
                 )
             };
             return Err(Trouble {
-                origin: Origin::Judged,
+                origin: Origin::Niwa,
                 happened,
                 expected: expected.to_string(),
                 seen: Some(text.to_string()),
@@ -1168,7 +1168,7 @@ fn compare(id: &str, name: &str, machine: &Machine, text: &str) -> Result<(), Tr
         return Ok(());
     }
     Err(Trouble {
-        origin: Origin::Judged,
+        origin: Origin::Niwa,
         happened: format!("the terminal did not show what snapshot {name} holds"),
         expected: "the difference is printed above, and the new snapshot sits beside the old one"
             .to_string(),
@@ -1257,7 +1257,7 @@ fn assert_text(machine: &Machine, path: &str, spelled: &str, held: bool) -> Resu
         return Ok(());
     }
     Err(Trouble {
-        origin: Origin::Judged,
+        origin: Origin::Niwa,
         happened: if held {
             format!("{path} does not hold it")
         } else {
@@ -1522,7 +1522,7 @@ mod tests {
             trouble.happened
         );
         assert_eq!(trouble.next, Some(crate::harvest::Unaccounted::next()));
-        assert!(trouble.origin == Origin::Judged);
+        assert!(trouble.origin == Origin::Niwa);
     }
 
     #[test]

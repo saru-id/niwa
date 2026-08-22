@@ -119,7 +119,7 @@ pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Opti
 pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
     if let Some(declared) = UNCARVED.iter().find(|held| source.contains(**held)) {
         return Some(Trouble {
-            origin: Origin::Judged,
+            origin: Origin::Niwa,
             happened: format!("the config declares {declared}"),
             expected: "L1 carves out neither a run nor a once, so no scenario declares one"
                 .to_string(),
@@ -146,7 +146,7 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
             .find(|held| command.contains(held))
         {
             return Some(Trouble {
-                origin: Origin::Judged,
+                origin: Origin::Niwa,
                 happened: format!("the command `{command}` holds {construct}"),
                 expected: "a command substitution runs a command of its own, and this guard reads the words a shell runs, not the ones it builds".to_string(),
                 seen: None,
@@ -166,7 +166,7 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
             let named = crate::shell::resolved(word);
             if tools.contains(&named) {
                 return Some(Trouble {
-                    origin: Origin::Judged,
+                    origin: Origin::Niwa,
                     happened: format!("the command `{command}` names {named}"),
                     expected: "a user command may not name an inventoried tool; the ledger cannot tell that call from niwa's".to_string(),
                     seen: None,
@@ -177,7 +177,7 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
             }
             if !bare(named) {
                 return Some(Trouble {
-                    origin: Origin::Judged,
+                    origin: Origin::Niwa,
                     happened: format!(
                         "the command `{command}` runs `{word}` where a program's name goes"
                     ),

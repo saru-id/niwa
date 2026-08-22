@@ -191,7 +191,7 @@ pub const ALL: [&Law; 6] = [
 /// What one law made of one machine.
 pub enum Verdict {
     /// The law applied, and the machine held it.
-    Judged,
+    Held,
     /// The law's precondition is absent, named here.
     NotApplicable(String),
     /// What the machine did that the law forbids.
@@ -227,7 +227,7 @@ impl Judgment {
 pub type Cited = (&'static Law, &'static [&'static str]);
 
 /// What the law pass made of one machine.
-pub struct Judged {
+pub struct Verdicts {
     /// One judgment per law, in the table's own order.
     pub laws: Vec<(&'static Law, Judgment)>,
     /// The machine after each injected verb, in the order the pass
@@ -265,7 +265,7 @@ pub fn judge(
     steps: &[Step],
     marks: &[Mark],
     screens: &[Option<String>],
-) -> Result<Judged, Trouble> {
+) -> Result<Verdicts, Trouble> {
     let last = marks.last().ok_or_else(|| {
         Trouble::plain(
             "the machine was never read".to_string(),
@@ -306,7 +306,7 @@ pub fn judge(
             .map_or_else(gone, |(plan, doctor)| health(plan, doctor)),
         uninstalled(steps, marks),
     ];
-    Ok(Judged {
+    Ok(Verdicts {
         laws: ALL.into_iter().zip(judgments).collect(),
         injected: injected.map_or_else(Vec::new, |(plan, doctor)| {
             vec![
@@ -337,7 +337,7 @@ fn idempotent(steps: &[Step], marks: &[Mark]) -> Judgment {
     }
     Judgment::read(
         if moved.is_empty() {
-            Verdict::Judged
+            Verdict::Held
         } else {
             Verdict::Violated(moved.join("; "))
         },
@@ -367,7 +367,7 @@ fn restored(steps: &[Step], marks: &[Mark]) -> Judgment {
     }
     Judgment::read(
         if left.is_empty() {
-            Verdict::Judged
+            Verdict::Held
         } else {
             Verdict::Violated(left.join("; "))
         },
@@ -448,7 +448,7 @@ fn uninstalled(steps: &[Step], marks: &[Mark]) -> Judgment {
     }
     Judgment::read(
         if broke.is_empty() {
-            Verdict::Judged
+            Verdict::Held
         } else {
             Verdict::Violated(broke.join("; "))
         },
@@ -513,7 +513,7 @@ fn reading(plan: &Injected, last: &Mark) -> Judgment {
     }
     Judgment::read(
         if disagreed.is_empty() {
-            Verdict::Judged
+            Verdict::Held
         } else {
             Verdict::Violated(disagreed.join(", "))
         },
@@ -589,7 +589,7 @@ fn prediction(
     };
     Judgment::read(
         if broke.is_empty() {
-            Verdict::Judged
+            Verdict::Held
         } else {
             Verdict::Violated(broke.join("; "))
         },
@@ -756,7 +756,7 @@ fn health(plan: &Injected, doctor: &Injected) -> Judgment {
     let moved = carve::kept(snapshot::diff(&plan.after, &doctor.after));
     Judgment::read(
         if moved.is_empty() {
-            Verdict::Judged
+            Verdict::Held
         } else {
             Verdict::Violated(format!("niwa doctor changed {}", spoken(&moved)))
         },
@@ -811,7 +811,7 @@ pub fn verdicts(judged: &[(&'static Law, Judgment)]) -> String {
     for (law, judgment) in judged {
         let rows = law.rows.join(", ");
         let _ = match &judgment.verdict {
-            Verdict::Judged => writeln!(rendered, "{} · judged · {rows} · {}", law.id, law.title),
+            Verdict::Held => writeln!(rendered, "{} · judged · {rows} · {}", law.id, law.title),
             Verdict::NotApplicable(why) => {
                 writeln!(rendered, "{} · not applicable · {rows} · {why}", law.id)
             }
@@ -935,7 +935,7 @@ mod tests {
     fn violation(judgment: &Judgment) -> String {
         match &judgment.verdict {
             Verdict::Violated(what) => what.clone(),
-            Verdict::Judged => panic!("the law judged the machine lawful"),
+            Verdict::Held => panic!("the law judged the machine lawful"),
             Verdict::NotApplicable(why) => panic!("the law did not apply: {why}"),
         }
     }
@@ -944,7 +944,7 @@ mod tests {
     /// judgment pins both: a citation is only as true as the row it
     /// names.
     fn judged(judgment: &Judgment, rows: &[&str]) -> bool {
-        matches!(judgment.verdict, Verdict::Judged) && judgment.rows == rows
+        matches!(judgment.verdict, Verdict::Held) && judgment.rows == rows
     }
 
     fn absent(judgment: &Judgment) -> bool {

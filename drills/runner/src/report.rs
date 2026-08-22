@@ -27,7 +27,9 @@ pub const DRILLS: &str = "cargo run -q -p drills-runner --bin drills --";
 /// may simply have been unlucky.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
-    Judged,
+    /// A judgment about niwa: what the scenario asserted and the
+    /// machine answered. No second machine overturns one of these.
+    Niwa,
     Machine,
 }
 
@@ -64,7 +66,7 @@ impl Trouble {
             expected,
             seen: None,
             next: None,
-            origin: Origin::Judged,
+            origin: Origin::Niwa,
         }
     }
 }
