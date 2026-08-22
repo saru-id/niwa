@@ -667,7 +667,7 @@ fn copied(places: &[String], into: &Path) -> Result<(), String> {
     let held: Vec<String> = places
         .iter()
         .filter(|place| Path::new(place).exists())
-        .map(|place| crate::machine::quoted(place))
+        .map(|place| crate::transport::quoted(place))
         .collect();
     if held.is_empty() {
         return Ok(());
@@ -686,7 +686,7 @@ fn copied(places: &[String], into: &Path) -> Result<(), String> {
     command.arg("-c").arg(format!(
         "/usr/bin/tar cf - {} | /usr/bin/tar xf - -C {}",
         held.join(" "),
-        crate::machine::quoted(&into.display().to_string())
+        crate::transport::quoted(&into.display().to_string())
     ));
     let transcript = crate::spawn::piped(command, None, COPYING)
         .map_err(|trouble| uncopied(trouble.happened))?;

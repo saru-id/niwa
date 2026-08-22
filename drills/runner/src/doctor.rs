@@ -631,7 +631,7 @@ impl Witness {
 fn strangers(ours: &str) -> String {
     format!(
         "grep -v -F -x {} ~/.ssh/authorized_keys 2>/dev/null | wc -l | tr -d ' '",
-        crate::machine::quoted(ours)
+        crate::transport::quoted(ours)
     )
 }
 

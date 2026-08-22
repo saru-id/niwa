@@ -39,6 +39,7 @@ mod retire;
 mod scenario;
 mod shell;
 mod spawn;
+mod transport;
 mod vm;
 
 /// The repository root, fixed at compile time so the runner finds the

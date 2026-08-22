@@ -461,7 +461,7 @@ pub mod drive {
                  sudo -n tee /etc/ssh/sshd_config.d/99-drills-no-password.conf >/dev/null && \
                  sudo -n launchctl kickstart -k system/com.openssh.sshd; }} 2>/dev/null; \
                  echo {KEYED}",
-                crate::machine::quoted(public.trim())
+                crate::transport::quoted(public.trim())
             );
             let mut spawned = Command::new("ssh");
             spawned
@@ -642,11 +642,11 @@ pub mod drive {
     pub fn asked(host: &str, key: &Path, told: &str) -> Result<String, String> {
         let mut spawned = Command::new("ssh");
         spawned
-            .args(crate::machine::DIALED)
+            .args(crate::transport::DIALED)
             .arg(key)
             .arg(host)
             .arg("--")
-            .arg(crate::machine::remotely(Path::new(WORK), told))
+            .arg(crate::transport::remotely(Path::new(WORK), told))
             .env_clear();
         let transcript = spawn::piped(spawned, None, TART).map_err(|trouble| trouble.happened)?;
         if transcript.code == 0 {
@@ -673,11 +673,11 @@ pub mod drive {
         let file = std::fs::File::create(&held).map_err(|error| unpulled(error.to_string()))?;
         let told = tarring(places);
         let ended = Command::new("ssh")
-            .args(crate::machine::DIALED)
+            .args(crate::transport::DIALED)
             .arg(key)
             .arg(host)
             .arg("--")
-            .arg(crate::machine::remotely(Path::new(WORK), &told))
+            .arg(crate::transport::remotely(Path::new(WORK), &told))
             .stdin(Stdio::null())
             .stdout(Stdio::from(file))
             .stderr(Stdio::null())
@@ -715,7 +715,7 @@ pub mod drive {
     fn tarring(places: &[String]) -> String {
         let listed: Vec<String> = places
             .iter()
-            .map(|place| crate::machine::quoted(place))
+            .map(|place| crate::transport::quoted(place))
             .collect();
         format!(
             "set --; for p in {}; do [ -e \"$p\" ] && set -- \"$@\" \"$p\"; done; \
@@ -900,7 +900,7 @@ pub mod drive {
                 .arg(format!(
                     "{} > {}",
                     tarring(&places),
-                    crate::machine::quoted(&archive.display().to_string())
+                    crate::transport::quoted(&archive.display().to_string())
                 ))
                 .status()
                 .unwrap();
