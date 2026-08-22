@@ -182,17 +182,20 @@ pub fn reap(repo: &Path, machines: &[Listed]) -> ExitCode {
 /// A reap runs the same stop and delete a run's own teardown does,
 /// and is held to the same deadline: it is one operation.
 fn ran(argv: &[String]) -> Result<(), String> {
-    let transcript =
-        crate::spawn::piped(tart(argv), None, drive::TART).map_err(|trouble| trouble.happened)?;
-    if transcript.code == 0 {
-        return Ok(());
-    }
-    Err(format!(
-        "tart {} exited {} · {}",
-        argv.join(" "),
-        transcript.code,
-        transcript.text.trim()
-    ))
+    crate::spawn::ran(tart(argv), None, drive::TART)
+        .map(|_| ())
+        .map_err(|failed| {
+            if failed.happened.is_empty() {
+                format!(
+                    "tart {} exited {} · {}",
+                    argv.join(" "),
+                    failed.code,
+                    failed.text.trim()
+                )
+            } else {
+                failed.happened
+            }
+        })
 }
 
 /// What a run does to a guest, from the clone to the teardown.
@@ -691,30 +694,35 @@ pub mod drive {
             .arg("-f")
             .arg(key)
             .env_clear();
-        let transcript = spawn::piped(spawned, None, TART).map_err(|trouble| trouble.happened)?;
-        if transcript.code == 0 {
-            return Ok(());
-        }
-        Err(format!(
-            "no key was made for the guest: ssh-keygen exited {} · {}",
-            transcript.code,
-            transcript.text.trim()
-        ))
+        spawn::ran(spawned, None, TART)
+            .map(|_| ())
+            .map_err(|failed| {
+                if failed.happened.is_empty() {
+                    format!(
+                        "no key was made for the guest: ssh-keygen exited {} · {}",
+                        failed.code,
+                        failed.text.trim()
+                    )
+                } else {
+                    failed.happened
+                }
+            })
     }
 
     /// One tart invocation, and what it printed.
     fn ran(argv: &[String], deadline: Duration) -> Result<String, String> {
-        let transcript = spawn::piped(super::tart(argv), None, deadline)
-            .map_err(|trouble| format!("tart {} · {}", argv.join(" "), trouble.happened))?;
-        if transcript.code == 0 {
-            return Ok(transcript.text);
-        }
-        Err(format!(
-            "tart {} exited {} · {}",
-            argv.join(" "),
-            transcript.code,
-            transcript.text.trim()
-        ))
+        spawn::ran(super::tart(argv), None, deadline).map_err(|failed| {
+            if failed.happened.is_empty() {
+                format!(
+                    "tart {} exited {} · {}",
+                    argv.join(" "),
+                    failed.code,
+                    failed.text.trim()
+                )
+            } else {
+                format!("tart {} · {}", argv.join(" "), failed.happened)
+            }
+        })
     }
 
     /// Where a command the runner runs on a guest starts, when it is
@@ -739,15 +747,13 @@ pub mod drive {
             .arg("--")
             .arg(crate::transport::remotely(Path::new(WORK), told))
             .env_clear();
-        let transcript = spawn::piped(spawned, None, TART).map_err(|trouble| trouble.happened)?;
-        if transcript.code == 0 {
-            return Ok(transcript.text);
-        }
-        Err(format!(
-            "the guest exited {} · {}",
-            transcript.code,
-            transcript.text.trim()
-        ))
+        spawn::ran(spawned, None, TART).map_err(|failed| {
+            if failed.happened.is_empty() {
+                format!("the guest exited {} · {}", failed.code, failed.text.trim())
+            } else {
+                failed.happened
+            }
+        })
     }
 
     /// Copy what a failure left on the guest back onto this computer,

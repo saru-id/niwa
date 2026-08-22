@@ -327,16 +327,17 @@ fn ran(program: &OsStr, args: &[OsString], from: Option<&Path>) -> Result<String
         spawned.current_dir(from);
     }
     let named = program.to_string_lossy().into_owned();
-    let transcript = crate::spawn::piped(spawned, None, BUILDING)
-        .map_err(|trouble| unserved(&trouble.happened))?;
-    if transcript.code == 0 {
-        return Ok(transcript.text);
-    }
-    Err(unserved(&format!(
-        "{named} exited {} · {}",
-        transcript.code,
-        transcript.text.trim()
-    )))
+    crate::spawn::ran(spawned, None, BUILDING).map_err(|failed| {
+        if failed.happened.is_empty() {
+            unserved(&format!(
+                "{named} exited {} · {}",
+                failed.code,
+                failed.text.trim()
+            ))
+        } else {
+            unserved(&failed.happened)
+        }
+    })
 }
 
 /// The word `uname -m` answers with, which is the word the installer

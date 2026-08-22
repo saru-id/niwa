@@ -710,21 +710,22 @@ fn ps(pid: u32) -> std::process::Command {
 /// Every machine this computer holds, image and clone alike.
 fn machines() -> Result<Vec<vm::Listed>, String> {
     let doing = "reading the machines on this computer";
-    let transcript = crate::spawn::piped(vm::tart(&vm::list()), None, ASK).map_err(|_| {
-        refusal(
-            doing,
-            "tart did not run; nothing on the PATH answers to that name",
-            "install it with brew install cirruslabs/cli/tart",
-        )
+    let printed = crate::spawn::ran(vm::tart(&vm::list()), None, ASK).map_err(|failed| {
+        if failed.happened.is_empty() {
+            refusal(
+                doing,
+                &format!("tart list exited {}", failed.code),
+                "run tart list by hand and fix what it says",
+            )
+        } else {
+            refusal(
+                doing,
+                "tart did not run; nothing on the PATH answers to that name",
+                "install it with brew install cirruslabs/cli/tart",
+            )
+        }
     })?;
-    if transcript.code != 0 {
-        return Err(refusal(
-            doing,
-            &format!("tart list exited {}", transcript.code),
-            "run tart list by hand and fix what it says",
-        ));
-    }
-    vm::listed(&transcript.text)
+    vm::listed(&printed)
         .map_err(|happened| refusal(doing, &happened, "run tart list --format json by hand"))
 }
 

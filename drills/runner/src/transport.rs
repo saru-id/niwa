@@ -111,17 +111,20 @@ impl Transport {
                 // and all three are UTF-8.
                 let held = String::from_utf8(bytes.to_vec())
                     .map_err(|_| format!("{} is not text, and only text is sent", to.display()))?;
-                let transcript = crate::spawn::piped(spawned, Some(&held), REACH)
-                    .map_err(|trouble| trouble.happened)?;
-                if transcript.code == 0 {
-                    return Ok(());
-                }
-                Err(format!(
-                    "{} was not written: the far end exited {} · {}",
-                    to.display(),
-                    transcript.code,
-                    transcript.text.trim()
-                ))
+                crate::spawn::ran(spawned, Some(&held), REACH)
+                    .map(|_| ())
+                    .map_err(|failed| {
+                        if failed.happened.is_empty() {
+                            format!(
+                                "{} was not written: the far end exited {} · {}",
+                                to.display(),
+                                failed.code,
+                                failed.text.trim()
+                            )
+                        } else {
+                            failed.happened
+                        }
+                    })
             }
         }
     }
@@ -148,16 +151,19 @@ impl Transport {
             }
         };
         spawned.env_clear();
-        let transcript =
-            crate::spawn::piped(spawned, None, REACH).map_err(|trouble| trouble.happened)?;
-        if transcript.code == 0 {
-            return Ok(());
-        }
-        Err(format!(
-            "the machine was not arranged: it exited {} · {}",
-            transcript.code,
-            transcript.text.trim()
-        ))
+        crate::spawn::ran(spawned, None, REACH)
+            .map(|_| ())
+            .map_err(|failed| {
+                if failed.happened.is_empty() {
+                    format!(
+                        "the machine was not arranged: it exited {} · {}",
+                        failed.code,
+                        failed.text.trim()
+                    )
+                } else {
+                    failed.happened
+                }
+            })
     }
 
     /// One question about the machine, answered where the machine is.

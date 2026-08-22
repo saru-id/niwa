@@ -103,12 +103,15 @@ pub fn passwd() -> Result<PathBuf, String> {
 fn asked(program: &str, args: &[&str]) -> Result<String, String> {
     let mut command = std::process::Command::new(program);
     command.args(args);
-    let transcript = crate::spawn::piped(command, None, ASKING)
-        .map_err(|trouble| unmarked(&format!("{program} did not answer: {}", trouble.happened)))?;
-    if transcript.code != 0 {
-        return Err(unmarked(&format!("{program} exited {}", transcript.code)));
-    }
-    Ok(transcript.text.trim().to_string())
+    crate::spawn::ran(command, None, ASKING)
+        .map(|text| text.trim().to_string())
+        .map_err(|failed| {
+            if failed.happened.is_empty() {
+                unmarked(&format!("{program} exited {}", failed.code))
+            } else {
+                unmarked(&format!("{program} did not answer: {}", failed.happened))
+            }
+        })
 }
 
 /// The machine these facts describe, or the fact that failed.

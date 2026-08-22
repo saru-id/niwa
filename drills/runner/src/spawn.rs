@@ -23,6 +23,41 @@ pub struct Transcript {
     pub code: i32,
 }
 
+/// A command that ended badly, in the two ways it can.
+///
+/// Either it never ran — `happened` says why, and there is no code or
+/// output — or it ran and exited nonzero, when `code` and `text` are
+/// what it left and `happened` is empty. Each caller reads these into a
+/// sentence of its own subject.
+pub struct Failed {
+    pub code: i32,
+    pub text: String,
+    pub happened: String,
+}
+
+/// Run the command with no terminal, and hand back what it printed, or
+/// how it failed.
+///
+/// It is the plain form behind the runner's own tool calls: a tart
+/// invocation, a build step, a fact read off this computer. A verb a
+/// scenario runs takes `converse` or `wounded`, which watch a terminal;
+/// this one needs only the exit code and the output.
+pub fn ran(command: Command, input: Option<&str>, deadline: Duration) -> Result<String, Failed> {
+    let transcript = piped(command, input, deadline).map_err(|trouble| Failed {
+        code: 0,
+        text: String::new(),
+        happened: trouble.happened,
+    })?;
+    if transcript.code == 0 {
+        return Ok(transcript.text);
+    }
+    Err(Failed {
+        code: transcript.code,
+        text: transcript.text,
+        happened: String::new(),
+    })
+}
+
 /// A child that ignores the first signal is force-killed two seconds
 /// later: long enough for an orderly exit, short enough that one
 /// stuck command does not hold the whole scenario.

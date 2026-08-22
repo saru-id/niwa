@@ -747,12 +747,15 @@ fn tart() -> Result<String, String> {
             ),
         )
     };
-    let transcript = crate::spawn::piped(crate::vm::tart(&crate::vm::version()), None, ASKING)
-        .map_err(|trouble| unread(&trouble.happened))?;
-    if transcript.code != 0 {
-        return Err(unread(&format!("tart exited {}", transcript.code)));
-    }
-    Ok(crate::vm::spoken(&transcript.text))
+    crate::spawn::ran(crate::vm::tart(&crate::vm::version()), None, ASKING)
+        .map(|text| crate::vm::spoken(&text))
+        .map_err(|failed| {
+            if failed.happened.is_empty() {
+                unread(&format!("tart exited {}", failed.code))
+            } else {
+                unread(&failed.happened)
+            }
+        })
 }
 
 fn unlaid(detail: &str) -> String {
