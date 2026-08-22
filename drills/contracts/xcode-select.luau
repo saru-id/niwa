@@ -20,9 +20,11 @@ return contract {
 			respond = { exit = 0, stdout = "/Library/Developer/CommandLineTools\n" },
 		},
 
-		-- Nothing in the stub world reaches this, because the path
-		-- above answers. It is here because the call is real, and a
-		-- real-world scenario on the factory-new image makes it.
+		-- Nothing reaches this: xcode-select -p answers on every image
+		-- a drill runs, so the installer never takes the --install
+		-- branch. It is here because install.sh's conditional has two
+		-- halves, and the inventory documents the call the else half
+		-- would make.
 		entry {
 			name = "tools-install",
 			cite = "install.sh:38",

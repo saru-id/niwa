@@ -938,11 +938,11 @@ fn run(
 ) -> Result<String, Trouble> {
     let mut spawned = machine.command();
     spawned.args(&command[1..]);
-    // A killed run never ends on its own, so there is no exit code to
-    // hold it to and no whole screen to hold against a snapshot. What
-    // it leaves on the machine is the only thing it says.
     let deadline = options.deadline.unwrap_or_else(|| machine.deadlines().run);
     if let Some(allowed) = options.kill {
+        // A killed run never ends on its own, so there is no exit code
+        // to hold it to and no whole screen to hold against a snapshot.
+        // What it leaves on the machine is the only thing it says.
         let printed = spawn::wounded(spawned, deadline, &machine.control())?;
         let held = machine.ledger().map_err(|happened| {
             Trouble::plain(
@@ -1150,8 +1150,9 @@ fn showed(
 ///
 /// insta reports a mismatch by panicking, once it has printed the
 /// difference and written the new snapshot beside the old one.
-/// Catching that unwind keeps both, and keeps the machine: an unwind
-/// through the runner would take the sandbox down with it.
+/// Catching that unwind keeps the machine: an unwind through the
+/// runner would take the sandbox down with it, and a snapshot mismatch
+/// is a red like any other, to be read on the machine it failed on.
 fn compare(id: &str, name: &str, machine: &Machine, text: &str) -> Result<(), Trouble> {
     let text = scrubbed(machine, text);
     let mut settings = insta::Settings::clone_current();

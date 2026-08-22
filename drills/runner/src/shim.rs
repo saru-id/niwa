@@ -646,9 +646,6 @@ fn holds(when: &Predicate, tool: &Tool, facts: &BTreeMap<String, String>) -> Res
     }
 }
 
-/// The word an item clause answers about, and what the entry's
-/// separator cuts off the end of it. A word holding no separator is
-/// the whole head, and the tail is nothing.
 /// Does this clause's answer name the half after the separator?
 ///
 /// An entry may split a word and answer about the head alone: an npm
@@ -664,6 +661,9 @@ fn names_the_tail(clause: &Item) -> bool {
         })
 }
 
+/// The word an item clause answers about, and what the entry's
+/// separator cuts off the end of it. A word holding no separator is
+/// the whole head, and the tail is nothing.
 fn cut(word: &str, split: Option<&str>) -> (String, String) {
     let Some((head, tail)) = split.and_then(|held| word.split_once(held)) else {
         return (word.to_string(), String::new());

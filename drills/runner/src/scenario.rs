@@ -287,8 +287,10 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
 
     words.set("expect", expect_word(lua)?)?;
 
-    // The machine a scenario runs on. `stub` is the only world there
-    // is, and naming it is what pins the scenario to it.
+    // The stub world's behaviors, planted tool by tool. `stub` is the
+    // only world a scenario names here: the real world runs a real
+    // machine and has no faults to inject. Naming it pins the scenario
+    // to the stub world.
     words.set(
         "stub",
         lua.create_function(|lua, tools: Table| {

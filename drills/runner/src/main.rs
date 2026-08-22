@@ -189,8 +189,10 @@ enum Citations {
     Json,
 }
 
-/// The tier a matrix is for. There is one: the machine under the desk
-/// runs every scenario in one place and has nothing to spread.
+/// The tier a matrix is for. There is one: the hosted runners, which
+/// the matrix spreads a batch across, a slot at a time. The machine
+/// under the desk runs its scenarios in one place, so it needs no
+/// matrix and is not a tier here.
 #[derive(Clone, Copy, ValueEnum)]
 enum Tiered {
     Runner,

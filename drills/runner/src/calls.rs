@@ -1,10 +1,12 @@
 //! `expect.calls`: what a scenario asks of the ordered call ledger.
 //!
-//! Every shim appends one line before it acts, so the ledger is the
-//! record of what niwa asked the machine for, in the order it asked.
-//! A query is a step like any other, and it reads the ledger as it
-//! stands when its turn comes: a query placed after step six sees
-//! step six's calls and nothing later.
+//! A shim appends one line for each call it answers, before it acts,
+//! so the ledger is the record of what niwa asked the machine for, in
+//! the order it asked. A call the machine refuses or freezes appends
+//! nothing, so the ledger holds the calls that got an answer. A query
+//! is a step like any other, and it reads the ledger as it stands when
+//! its turn comes: a query placed after step six sees step six's calls
+//! and nothing later.
 
 use crate::inventory::{Call, Entry, Tool, Word};
 use crate::machine::Machine;

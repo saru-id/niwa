@@ -50,7 +50,7 @@ pub struct Record {
 
 /// One invocation the contracts did not hold.
 ///
-/// The shim is niwa's grandchild and cannot fail a scenario itself,
+/// The shim is niwa's child and cannot fail a scenario itself,
 /// so it writes the refusal here and exits 121. The runner reads the
 /// file after every step, which is what makes the attribution exact.
 #[derive(Serialize, Deserialize)]
@@ -188,7 +188,7 @@ pub struct Item {
     pub effect: Vec<Effect>,
 }
 
-/// The three conditions a contract may test. Growth here is reviewed
+/// The two conditions a contract may test. Growth here is reviewed
 /// the way an interface change is.
 #[derive(Serialize, Deserialize, Clone)]
 pub enum Predicate {

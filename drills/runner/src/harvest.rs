@@ -735,8 +735,9 @@ fn write(
     Ok(())
 }
 
-/// Every tool a shape names, in the order the tools were first seen,
-/// sorted so a re-run reads as a diff of the last one.
+/// Every tool a shape names, sorted and deduped, so a re-run reads as
+/// a diff of the last one rather than depending on the order the
+/// drills ran.
 fn tools(shapes: &[Shape]) -> Vec<String> {
     let mut named: Vec<String> = shapes.iter().map(|shape| shape.tool.clone()).collect();
     named.sort();

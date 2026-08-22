@@ -3,9 +3,10 @@
 //!
 //! Everything a real-world run shares sits here. The two permits, the
 //! payload every guest mounts, the keys, and whether a failure has
-//! already kept its machine. A stub run holds one of these too and
-//! asks it nothing: the stub world builds a directory and throws it
-//! away.
+//! already kept its machine. A stub run holds a Run too, and judges
+//! its scenarios through it, but reaches none of that machinery: the
+//! stub world builds a directory and throws it away, laying no
+//! payload, writing no key, and booting no guest.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

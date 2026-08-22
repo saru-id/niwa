@@ -2,8 +2,12 @@
 //!
 //! Every report answers the same four questions in order: what was
 //! being done, what happened, what to do next, and what state the
-//! machine is in. What to do next is always a command that runs the
-//! same scenario again, so nobody has to rebuild it from the report.
+//! machine is in. What happened is more than one line: the line that
+//! says it, the line that says what the scenario expected instead,
+//! and, when there is a transcript to show, the tail of what the run
+//! showed all belong to it. What to do next is always a command that
+//! runs the same scenario again, so nobody has to rebuild it from the
+//! report.
 
 use std::path::{Path, PathBuf};
 
@@ -31,7 +35,8 @@ pub enum Origin {
 pub struct Trouble {
     pub happened: String,
     pub expected: String,
-    /// The transcript, when the step had a terminal.
+    /// The transcript the step produced, when there is one to show. A
+    /// piped step fills it too, not only one with a terminal.
     pub seen: Option<String>,
     /// What to do about this trouble in particular, when running the
     /// scenario again is not the whole answer.
@@ -94,7 +99,7 @@ impl Failure {
         if let Some(seen) = &self.trouble.seen {
             let lines: Vec<&str> = seen.lines().collect();
             let tail = lines.len().saturating_sub(TAIL_LINES);
-            report.push_str("  the last of what the terminal showed:\n");
+            report.push_str("  the last of what the run showed:\n");
             for line in &lines[tail..] {
                 let _ = writeln!(report, "    | {line}");
             }

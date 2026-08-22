@@ -84,7 +84,7 @@ const fn kind(held: &Held) -> &'static str {
         Held::Dir => "dir",
         Held::File { .. } => "file",
         Held::Link { .. } => "symlink",
-        Held::Other => "socket",
+        Held::Other => "socket or pipe",
     }
 }
 

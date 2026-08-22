@@ -1110,7 +1110,8 @@ fn window(
     Ok(attributed)
 }
 
-/// The two marks, five minutes apart, and what moved between them.
+/// The two marks and what moved between them. An idle window puts them
+/// five minutes apart; a busy one brackets the catalog run instead.
 fn read_the_window(
     contracts: &crate::contract::Contracts,
     niwa: &Path,

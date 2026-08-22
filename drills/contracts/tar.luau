@@ -12,8 +12,9 @@ return contract {
 	},
 
 	entries = {
-		-- niwa unpacks a release asset it downloaded. curl refuses
-		-- every download in the drill world, so nothing reaches this
+		-- niwa untars a release asset when the bytes it downloaded are
+		-- a gzip tarball. The drill world's asset is a bare binary,
+		-- not gzip, so niwa lays it straight and nothing reaches this
 		-- entry; it is here because the call is real.
 		entry {
 			name = "unpack-asset",

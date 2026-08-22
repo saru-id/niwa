@@ -24,10 +24,11 @@
 -- boot has read one: nothing on this side of a boot can know it, and a
 -- number nobody read is not a pin.
 return images {
-	-- A Mac out of the box: no developer tools, no package manager,
-	-- nothing in the home but what the installer put there. The
-	-- scenarios that pay for the Command Line Tools are the two that
-	-- have to.
+	-- A Mac out of the box: the Command Line Tools are there, no
+	-- package manager, and nothing in the home but what the operating
+	-- system put there. xcode-select -p answers on it, so the
+	-- installer's trigger-and-wait never runs; the branch that has no
+	-- tools waits on an image without them.
 	image {
 		state = "factory-new",
 		reference = "ghcr.io/cirruslabs/macos-sequoia-vanilla",

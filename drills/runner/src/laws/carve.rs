@@ -5,9 +5,11 @@
 //! than the rows it comes from, which would fail a niwa that is
 //! behaving as designed.
 //!
-//! Most of them hold for every law. The stamp holds only for a diff
-//! that spans an apply, because an apply is the one verb that writes
-//! it.
+//! The CARVED list holds for every law. Two carve-outs do not: the
+//! stamp holds only for a diff that spans an apply, because an apply
+//! is the one verb that writes it, and the downloaded mise versions
+//! hold only for L2's diff across an undo, because the undo is the one
+//! verb their asymmetry is about.
 
 use super::snapshot::Change;
 
