@@ -21,8 +21,8 @@ pub const DRILLS: &str = "cargo run -q -p drills-runner --bin drills --";
 ///
 /// It is what decides whether a fresh machine may say something else.
 /// A judgment is about niwa: the scenario asserted something and the
-/// machine answered, and asking a second machine would turn a real
-/// failure into a coin toss. Everything else is the machine, the
+/// machine answered, and asking a second machine would let a retry
+/// overturn a real failure. Everything else is the machine, the
 /// connection to it or the runner's own bookkeeping, and any of those
 /// may simply have been unlucky.
 #[derive(Clone, Copy, PartialEq, Eq)]

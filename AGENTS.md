@@ -69,14 +69,13 @@ checksum.
   runner, which five facts read together identify and which GitHub
   deletes when the job ends. Four of those facts are in the
   environment and the fifth is in the machine's own account database,
-  which is what a shell cannot export. The second is consulted only under an
-  explicit flag. The runner refuses a real-world drill on any other
-  machine, before it builds anything. Three
-  things hold there as they hold everywhere: every spawned process
-  has a timeout, no drill signs in with a real Apple ID, and no
-  drill reaches a real remote. Such a drill reaches the network only
-  where the claim is about the network, which is the release the
-  installer fetches.
+  which is what a shell cannot export. The second is consulted only
+  under an explicit flag. The runner refuses a real-world drill on any
+  other machine, before it builds anything. Three things hold there as
+  they hold everywhere: every spawned process has a timeout, no drill
+  signs in with a real Apple ID, and no drill reaches a real remote.
+  Such a drill reaches the network only where the claim is about the
+  network, which is the release the installer fetches.
 
 ## Prose rules
 

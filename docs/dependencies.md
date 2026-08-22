@@ -178,8 +178,8 @@ pinned in place of what it weighs. For the crates in the dependency graph,
 - Maintenance: the rust-cli organization, current, releases through 2026,
   edition 2024.
 - Weight: the drill runner's alone; niwa's own manifest is untouched, so
-  nothing reaches the release binary (comma, nix, regex, and tempfile and
-  thiserror, which are already here). The optional `which` feature stays off.
+  nothing reaches the release binary (nix, regex, tempfile, thiserror, and
+  comma are already here). The optional `which` feature stays off.
 - License: MIT OR Apache-2.0.
 
 ### cargo-llvm-cov
@@ -235,7 +235,7 @@ pinned in place of what it weighs. For the crates in the dependency graph,
   built from that digest by `drills/images/lived-in.sh` and pinned by
   the stamp the recipe leaves in the guest, because an image built here
   has no digest to pin.
-- License: the image carries Apple's own macOS software licence, which
+- License: the image carries Apple's own macOS software license, which
   allows two guests per host. `drills/runner/src/vm.rs` allows two.
 
 ## Site dependencies
