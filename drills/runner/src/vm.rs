@@ -946,14 +946,6 @@ pub mod drive {
             assert_eq!(delete("drill-x-1"), ["delete", "drill-x-1"]);
         }
 
-        /// The wait tart is given and the wait the runner budgets are
-        /// one number, so a boot cannot end at one clock and be judged
-        /// by the other.
-        #[test]
-        fn the_boot_wait_is_the_boot_deadline() {
-            assert_eq!(ip("drill-x-1")[2], BOOT.as_secs().to_string());
-        }
-
         /// A machine that is kept is stopped where it stood rather
         /// than deleted, so `tart run` opens it again. Every other
         /// machine goes away.

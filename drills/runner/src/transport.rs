@@ -416,12 +416,31 @@ mod tests {
     /// Without this, ssh offers every identity the person's agent
     /// holds before it reaches the one the drills made, and a guest
     /// that refused six of them closes the connection before the
-    /// seventh.
+    /// seventh. So the dialed command has to carry exactly one `-i`,
+    /// naming the drill's own key, and shut out the agent and the
+    /// person's own identities.
     #[test]
     fn a_drill_connection_offers_one_key_and_no_others() {
-        let dialed = DIALED.join(" ");
-        assert!(dialed.contains("IdentitiesOnly=yes"), "{dialed}");
-        assert!(dialed.contains("IdentityAgent=none"), "{dialed}");
+        let key = Path::new("/private/tmp/niwa-drill/keys/drill-x-1");
+        let dialed = argv(&dial("runner@10.0.0.2", key));
+        // The one key: every -i, and the word that follows it. There is
+        // one, and it is the drill's key.
+        let offered: Vec<&str> = dialed
+            .iter()
+            .zip(dialed.iter().skip(1))
+            .filter(|(flag, _)| flag.as_str() == "-i")
+            .map(|(_, named)| named.as_str())
+            .collect();
+        assert_eq!(offered, [key.display().to_string()], "{dialed:?}");
+        // No others: the agent and the person's own identities are shut
+        // out, and only a public key is ever offered.
+        let joined = dialed.join(" ");
+        assert!(joined.contains("IdentitiesOnly=yes"), "{joined}");
+        assert!(joined.contains("IdentityAgent=none"), "{joined}");
+        assert!(
+            joined.contains("PreferredAuthentications=publickey"),
+            "{joined}"
+        );
     }
 
     /// A machine at the far end answers about itself by running the
@@ -448,22 +467,35 @@ mod tests {
         );
     }
 
-    /// A local command is the program itself, under that environment
-    /// and no other.
+    /// A local command runs under the wired environment and no other.
+    /// The clear only shows when the command runs and prints its own
+    /// environment: a builder that forgot `env_clear` reports the same
+    /// program and argv, so reading those proves nothing. The parent
+    /// always holds PATH; a cleared child must not, and the wired HOME
+    /// must be the one it sees.
     #[test]
     fn a_local_command_runs_the_program_with_the_environment_cleared() {
-        let wiring = [("HOME".to_string(), OsString::from("/tmp/drill-x/home"))];
-        let spawned = Transport::Local.spawn(
-            Path::new("/bin/sh"),
-            &["-c", "true"],
-            &wiring,
-            Path::new("/tmp/drill-x"),
+        assert!(
+            std::env::var_os("PATH").is_some(),
+            "the test needs a parent variable to watch for a leak"
         );
-        assert_eq!(spawned.get_program(), "/bin/sh");
-        let argv: Vec<String> = spawned
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(argv, ["-c", "true"]);
+        let from = tempfile::tempdir().unwrap();
+        let home = from.path().join("home");
+        let wiring = [("HOME".to_string(), OsString::from(home.as_os_str()))];
+        let printed = Transport::Local
+            .spawn(Path::new("/usr/bin/env"), &[], &wiring, from.path())
+            .output()
+            .unwrap();
+        let child = String::from_utf8(printed.stdout).unwrap();
+        assert!(
+            child
+                .lines()
+                .any(|line| line == format!("HOME={}", home.display())),
+            "the wired HOME did not reach the child: {child}"
+        );
+        assert!(
+            !child.lines().any(|line| line.starts_with("PATH=")),
+            "the parent's PATH leaked past env_clear: {child}"
+        );
     }
 }

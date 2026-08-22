@@ -531,20 +531,23 @@ mod tests {
         String::from_utf8(answered.stdout).unwrap()
     }
 
-    /// The claim the whole seam rests on: a scenario cannot tell
-    /// which host read its machine. One tree, both hosts, the same
-    /// bytes for every question the runner knows how to ask.
+    /// The transport seam is transparent. The shim compiles the same
+    /// probe code the runner does, so this is not two readers agreeing;
+    /// it is one answer surviving a serialize, a fork, a deserialize and
+    /// a re-serialize with every byte intact. That is what lets a
+    /// scenario read a machine over the shim and get what it would have
+    /// read in-process.
     #[test]
-    fn both_hosts_answer_one_machine_with_the_same_bytes() {
+    fn a_probe_answer_survives_the_round_trip_through_the_shim() {
         let machine = machine();
         let shim = shim();
         for request in questions(machine.path()) {
-            let here = serde_json::to_string(&answer(&request)).unwrap();
-            let there = through_the_shim(&shim, machine.path(), &request);
+            let in_process = serde_json::to_string(&answer(&request)).unwrap();
+            let through_shim = through_the_shim(&shim, machine.path(), &request);
             assert_eq!(
-                here,
-                there.trim_end(),
-                "the two hosts disagree about {}",
+                in_process,
+                through_shim.trim_end(),
+                "the shim's fork answered {} differently from the runner",
                 serde_json::to_string(&request).unwrap()
             );
         }
@@ -689,7 +692,9 @@ mod tests {
     fn a_path_that_is_not_there_is_answered_by_why() {
         let machine = machine();
         let missing = machine.path().join("home/nothing-is-here");
-        assert!(stat(&missing).is_err());
+        // stat says why it could not read the path: it is not there.
+        let why = stat(&missing).err().unwrap();
+        assert!(why.contains("No such file"), "{why}");
         // A file that is not there is not a read that failed: text
         // tells the two apart so a caller reading its own meaning into
         // an absent file never reads it into an unreadable one.

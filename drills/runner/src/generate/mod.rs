@@ -175,12 +175,28 @@ mod tests {
     }
 
     /// Adding a case to a batch never moves the cases before it: each
-    /// one's stream carries its own number.
+    /// one's stream carries its own number, so a longer batch's first
+    /// cases run the same as the shorter batch. The one line that
+    /// differs is the regenerate hint, which names the batch each case
+    /// was drawn in, so it is read past here.
     #[test]
     fn a_longer_batch_holds_the_shorter_one() {
-        let short = case::draw("niwa", VERSION, 3);
-        let long = case::draw("niwa", VERSION, 3);
-        assert_eq!(short.name(), long.name());
+        let (_short, short) = batch("niwa", 3);
+        let (_long, long) = batch("niwa", 8);
+        assert!(short.len() < long.len());
+        let runnable = |text: String| {
+            text.lines()
+                .filter(|line| !line.trim_start().starts_with("-- regenerate:"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for (one, other) in short.iter().zip(&long) {
+            assert_eq!(one.file_name(), other.file_name());
+            assert_eq!(
+                runnable(std::fs::read_to_string(one).unwrap()),
+                runnable(std::fs::read_to_string(other).unwrap())
+            );
+        }
     }
 
     /// A batch cut shorter leaves nothing of the longer one behind to

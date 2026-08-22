@@ -804,9 +804,25 @@ mod tests {
     /// one.
     #[test]
     fn a_df_that_cannot_be_read_is_a_refusal() {
-        assert!(spare("Filesystem\n").is_err());
-        assert!(spare("Filesystem\n/dev/disk3s1 971350180\n").is_err());
-        assert!(spare("Filesystem\na b c not-a-number e\n").is_err());
+        // Each malformed df fails for its own reason, and the refusal
+        // names which: no filesystem row at all, a row too short to
+        // read a fourth column from, or a fourth column that is not a
+        // number. A test that read only `is_err` would pass on one
+        // reason standing in for another.
+        assert!(
+            spare("Filesystem\n")
+                .unwrap_err()
+                .contains("no filesystem at all")
+        );
+        assert!(
+            spare("Filesystem\n/dev/disk3s1 971350180\n")
+                .unwrap_err()
+                .contains("a row this cannot read")
+        );
+        assert_eq!(
+            spare("Filesystem\na b c not-a-number e\n").unwrap_err(),
+            "df named not-a-number blocks free, which is no number"
+        );
     }
 
     /// `df` is asked in blocks rather than in the column a person

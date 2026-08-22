@@ -88,8 +88,10 @@ fn main() -> ExitCode {
 /// the request as JSON on stdin, the answer as JSON on stdout.
 ///
 /// The runner asks a machine it holds in process by calling the same
-/// function directly, so both hosts answer one question with the same
-/// bytes. `probe.rs` holds the test that says so.
+/// function directly, so a machine read in process and one read through
+/// this shim answer with the same bytes. It is one probe crossing a
+/// fork, not two readers agreeing. `probe.rs` holds the test that says
+/// so.
 fn probed() -> ExitCode {
     let mut asked = String::new();
     if let Err(error) = std::io::stdin().read_to_string(&mut asked) {
