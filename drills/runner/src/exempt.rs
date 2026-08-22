@@ -354,9 +354,60 @@ fn closing(inside: &str, quote: char) -> Option<usize> {
 /// each one. The caller has already refused a substitution, so every
 /// command here is one the shell runs as written.
 fn programs(command: &str) -> impl Iterator<Item = Option<&str>> {
-    command
-        .split([';', '&', '|', '\n', '(', ')', '{', '}'])
-        .map(program_word)
+    split_commands(command).into_iter().map(program_word)
+}
+
+/// Cut a command at every shell separator that stands outside quotes.
+///
+/// The separator characters — `;`, `&`, `|`, newline, subshell `( )`,
+/// brace group `{ }` — start a new command only when the shell reads
+/// them as operators. Inside `'...'` or `"..."` they are ordinary
+/// characters of an argument: `awk '{ print $1 }'` runs `awk`, not a
+/// command whose name is `'`. A naive split on the bare characters read
+/// the quoted braces as a group and refused the command; this tracks
+/// the quote the shell is in so it does not.
+///
+/// The caller has already refused substitutions, so nothing a double
+/// quote could still expand changes which program a piece names; a
+/// backslash outside single quotes takes the next character out of the
+/// reckoning the way the shell does.
+fn split_commands(command: &str) -> Vec<&str> {
+    const SEPARATORS: [char; 8] = [';', '&', '|', '\n', '(', ')', '{', '}'];
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, character) in command.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match quote {
+            // A single quote is literal to its close: no escape reaches
+            // inside it.
+            Some('\'') => {
+                if character == '\'' {
+                    quote = None;
+                }
+            }
+            Some(_) => match character {
+                '\\' => escaped = true,
+                '"' => quote = None,
+                _ => {}
+            },
+            None => match character {
+                '\\' => escaped = true,
+                '\'' | '"' => quote = Some(character),
+                separator if SEPARATORS.contains(&separator) => {
+                    pieces.push(&command[start..at]);
+                    start = at + separator.len_utf8();
+                }
+                _ => {}
+            },
+        }
+    }
+    pieces.push(&command[start..]);
+    pieces
 }
 
 /// The word that names one command's program, past everything a shell
@@ -631,6 +682,35 @@ mod tests {
         assert_eq!(
             refusal(r#"act.exec("{ brew install jq; }")"#).happened,
             "the command `{ brew install jq; }` names brew"
+        );
+    }
+
+    /// A separator inside a quote is a character of an argument, not a
+    /// group: `awk '{ print $1 }'` runs awk, and the quoted braces no
+    /// longer split the command into a piece named `'`.
+    #[test]
+    fn quoted_group_characters_do_not_split_the_command() {
+        assert!(sound(r#"read.exec("awk '{ print $1 }' $HOME/register")"#));
+        assert!(sound(r#"act.exec("sed 's/{a}/{b}/' $HOME/register")"#));
+        assert!(sound(r#"read.exec("printf '%s\n' 'a;b|c&d'")"#));
+    }
+
+    /// The quote fix does not loosen the guard: a real separator
+    /// outside quotes still starts a command the walk reads, and a tool
+    /// hidden past one is still refused.
+    #[test]
+    fn real_separators_still_split_after_the_quote_fix() {
+        assert_eq!(
+            refusal(r#"read.exec("echo hi; brew install jq")"#).happened,
+            "the command `echo hi; brew install jq` names brew"
+        );
+        assert_eq!(
+            refusal(r#"act.exec("echo hi && git status")"#).happened,
+            "the command `echo hi && git status` names git"
+        );
+        assert_eq!(
+            refusal(r#"act.exec("(brew install jq)")"#).happened,
+            "the command `(brew install jq)` names brew"
         );
     }
 
