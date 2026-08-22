@@ -22,6 +22,10 @@ use mlua::Table;
 use crate::images::{Image, Images};
 use crate::luau;
 
+/// Harvesting the churn list: booting a machine, marking it either side
+/// of a quiet window, and reading what moved with nothing of ours going.
+pub mod window;
+
 /// Where the frozen lists live, from the repository root.
 pub const DIRECTORY: &str = "drills/churn";
 

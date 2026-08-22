@@ -11,10 +11,11 @@
 //! clone to the teardown.
 //!
 //! A guest is reached over ssh and never through an agent: the vanilla
-//! image carries none. `machine.rs` holds that transport; this file
+//! image carries none. `transport.rs` holds that transport; this file
 //! holds the machine it reaches.
 
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, ExitCode};
 
 use serde::Deserialize;
 
@@ -102,6 +103,96 @@ pub fn leftovers(machines: &[Listed]) -> Vec<&Listed> {
 /// Is this image on the machine, by the exact name a pin spells?
 pub fn holds(machines: &[Listed], name: &str) -> bool {
     machines.iter().any(|held| held.name == name)
+}
+
+/// `drills doctor --reap`: take away every clone an earlier run left
+/// standing.
+///
+/// It is never automatic. A kept machine is kept because somebody is
+/// going to read it, and a run that swept one away on its way past
+/// would take the evidence with it.
+pub fn reap(repo: &Path, machines: &[Listed]) -> ExitCode {
+    let left = leftovers(machines);
+    if left.is_empty() {
+        println!("✓ machines · no drill clone is left standing");
+        return ExitCode::SUCCESS;
+    }
+    let mut failed = 0usize;
+    let mut swept = 0usize;
+    for held in left {
+        let mut taken = Vec::new();
+        if held.running {
+            taken.push(drive::stop(&held.name));
+        }
+        taken.push(drive::delete(&held.name));
+        let mut trouble = None;
+        for argv in &taken {
+            if let Err(happened) = ran(argv) {
+                trouble = Some(happened);
+                break;
+            }
+        }
+        match trouble {
+            None => {
+                let keys = repo.join(crate::real::UNDER).join("keys");
+                let _ = std::fs::remove_file(keys.join(&held.name));
+                let _ = std::fs::remove_file(keys.join(format!("{}.pub", held.name)));
+                swept += 1;
+                println!("✓ {} · taken away ({} GB freed)", held.name, held.size);
+            }
+            Some(happened) => {
+                failed += 1;
+                // A reap acts, so it never says nothing was touched. It
+                // says what it left: this clone stopped but standing,
+                // and the ones swept before it gone.
+                let left_behind = if held.running {
+                    format!("{} is stopped but still there", held.name)
+                } else {
+                    format!("{} is still there", held.name)
+                };
+                let swept_so_far = if swept == 0 {
+                    String::new()
+                } else {
+                    format!(
+                        ", and {swept} clone{} before it were taken away",
+                        if swept == 1 { "" } else { "s" }
+                    )
+                };
+                println!(
+                    "{}",
+                    crate::report::refused(
+                        &format!("taking away {}", held.name),
+                        &happened,
+                        "run tart delete <name> by hand and fix what it says",
+                        &format!("{left_behind}{swept_so_far}"),
+                    )
+                );
+            }
+        }
+    }
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// One tart invocation a reap makes, and whether it did what it said.
+///
+/// A reap runs the same stop and delete a run's own teardown does,
+/// and is held to the same deadline: it is one operation.
+fn ran(argv: &[String]) -> Result<(), String> {
+    let transcript =
+        crate::spawn::piped(tart(argv), None, drive::TART).map_err(|trouble| trouble.happened)?;
+    if transcript.code == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "tart {} exited {} · {}",
+        argv.join(" "),
+        transcript.code,
+        transcript.text.trim()
+    ))
 }
 
 /// What a run does to a guest, from the clone to the teardown.
