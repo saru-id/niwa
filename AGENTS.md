@@ -15,6 +15,14 @@ before every commit. Run `make verify` before you call any work
 finished: it adds the drills and the coverage report. Neither gate is
 ever skipped.
 
+A scenario file under `drills/scenarios/` is code, not data. The drill
+runner reads it as Luau and runs its steps as the person who started
+the run. `make check` never runs a scenario's steps, so reading a
+branch is safe. A scenario's steps run only when a maintainer runs
+`make drills` or `make verify`, or after a merge on the nightly. A
+scenario from a pull request nobody has merged is code nobody has
+reviewed, and running the drills is running it.
+
 ## CI
 
 GitHub Actions runs `check` and `site-check` on every pull request and
