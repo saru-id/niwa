@@ -1,8 +1,10 @@
 # Testing
 
-The goal is meaningful full coverage of everything reachable without
-mutating a real machine, measured with `cargo llvm-cov`. Every
-carve-out is documented here.
+Two goals stand side by side. Everything a gate can reach without
+mutating a real machine is covered, measured with `cargo llvm-cov`. A
+separate real-world tier does mutate real machines, disposable ones
+nobody keeps, and it gates releases rather than commits. Every carve-out
+from the first goal is documented here.
 
 ## The tiers
 
@@ -11,9 +13,9 @@ carve-out is documented here.
   throwaway home. They never touch the developer machine: `HOME`
   points at a temporary directory, the environment is cleared, and
   stub executables stand in for system tools.
-- **Drills** (`drills/`) are
-  hermetic end-to-end scenarios with numbered, self-checking steps.
-  They assert on files first, and on captured output where the screen is the contract.
+- **Shell drills** (`drills/*.sh`) are hermetic end-to-end scenarios
+  with numbered, self-checking steps. They assert on files first, and
+  on captured output where the screen is the contract.
 - **Scenarios** (`drills/scenarios/`) are drills written as Luau
   files and run by the development binary in `drills/runner`. The
   runner gives each scenario a throwaway home, clears the environment
@@ -22,43 +24,12 @@ carve-out is documented here.
   snapshot. A scenario about a run with no terminal asks for pipes
   instead. `make drills` runs them after the shell drills.
 - **Real-world drills** are scenarios pinned to a real machine, with
-  no stub in front of anything. The shims still lead its `PATH`, but
-  there they write the call down and hand it to the tool standing
-  behind them. curl fetches over the network, brew reads the prefix
-  the machine has, and the contracts hold what was asked after the run
-  rather than at the call. They gate releases and not commits.
-  `drills doctor` reads this computer and `drills run --world real`
-  runs the scenarios, both started by hand. The same six laws judge
-  both worlds. A scenario that runs in one world names it, and a run
-  of the other one skips it out loud. A scenario that names none runs
-  in both, which is what a generated case does.
-
-  There are two such machines, and both are somebody's promise to
-  delete them. One is a clone of a pinned macOS image, reached over
-  ssh, which is what a run gets by default. The other is the machine
-  a GitHub job holds. `--runner` consults five facts that say the job
-  is on a hosted runner. Four of them are in the environment and the
-  fifth is in the machine's own account database, which is what a
-  shell cannot export. It refuses by naming the fact that fails, and
-  runs the cases in a slot on that machine. A slot is a sequence, and
-  each case in it gets a home and a corner of its own while the
-  system under them stays shared. Nothing is cloned or booted there,
-  and nothing downgrades: a machine that fails a fact is refused, not
-  quietly run somewhere else.
-
-  A scenario says what it needs of its machine with `needs`. Naming
-  nothing is what every scenario in the tree says today, and it means
-  a clone of a pinned image. `dirty-ok` says the scenario holds on a
-  machine somebody else has lived on, which is the one thing a hosted
-  runner can offer. `drills matrix --for runner` turns the set of
-  scenarios into the jobs the nightly expands, and both worlds write
-  a ledger line per scenario so a nightly can join them: green in the
-  stub world and red in the real one is the real world diverging.
-- **Generated cases** are scenarios nobody wrote. `drills generate`
-  draws them from a seed and a curated pool of declarations and
-  writes them under `target/`. They cite nothing and assert nothing
-  of their own: the laws are their only judge, and they are a way of
-  finding bugs rather than a way of holding evidence.
+  no stub in front of anything. They gate releases and not commits;
+  [The two disposable machines](#the-two-disposable-machines) sets out
+  the machines they run on and how a run reaches them.
+- **Generated cases** are scenarios nobody wrote, drawn from a seed to
+  run a shape nobody thought of. [Generated cases](#generated-cases)
+  is the section on them.
 - **Contracts** (`drills/contracts/`) say what a scenario's machine
   offers. One Luau file per tool lists every invocation niwa makes of
   it, the niwa code that makes it, and the answer it gets. The runner
@@ -83,19 +54,142 @@ ID enters a disposable machine; a Settings pane opening from a deep
 link; a notification visibly posted; a screen rendering in the
 terminals a person uses. The rest are waiting for a real-world
 scenario, and the list shrinks one check at a time as one arrives.
-The privileged-steps check went that way in phase 7: what it asked a
-person to read is what `privileged-prompt-once` and
-`no-privileged-skip` now read on a machine of their own.
+The privileged-steps check went that way: what it asked a person to
+read is what `privileged-prompt-once` and `no-privileged-skip` now
+read on a machine of their own.
+
+## What a scenario asserts
+
+A scenario is a Luau file: a header that names it and the machine it
+starts from, then the steps it drives and the assertions it makes.
+`interactive-diff` is a whole one.
+
+```lua
+--!strict
+-- The `d` answer and `plan --diff` are one renderer.
+-- Both screens must answer the same four needles: the file's group
+-- rule, then the three diff lines. If the walk ever grew a diff of
+-- its own, one of them would go unanswered.
+-- No expect demands that the two diff blocks match byte for byte.
+-- The snapshots below hold that, and a reviewer reads them when the
+-- renderer changes.
+return scenario {
+	name = "interactive-diff",
+	cites = { "C07-03" },
+	base = "lived-in",
+	only = "stub",
+
+	steps = {
+		given.config [[
+			local niwa = require("@niwa")
+			niwa.file("~/.zshrc", { content = "export EDITOR=nvim\nalias ll=eza -l\n" })
+		]],
+		run "niwa apply --yes",
+
+		given.config [[
+			local niwa = require("@niwa")
+			niwa.file("~/.zshrc", { content = "export EDITOR=hx\nalias ll=eza -l\n" })
+		]],
+		run "niwa plan --diff" {
+			exit = 2,
+			tty = {
+				expect " ~/.zshrc ──────────────────────────",
+				expect "- export EDITOR=nvim",
+				expect "+ export EDITOR=hx",
+				expect "  alias ll=eza -l",
+			},
+			snapshot = "plan-diff",
+		},
+		run "niwa apply --interactive" {
+			tty = {
+				expect "file:~/.zshrc · [y]es [s]kip [d]iff [a]ll [q]uit ",
+				send "d",
+				expect " ~/.zshrc ──────────────────────────",
+				expect "- export EDITOR=nvim",
+				expect "+ export EDITOR=hx",
+				expect "  alias ll=eza -l",
+				expect "file:~/.zshrc · [y]es [s]kip [d]iff [a]ll [q]uit ",
+				send "y",
+			},
+			snapshot = "the-d-answer",
+		},
+		expect.file("~/.zshrc"):exists(),
+	},
+}
+```
+
+The header names the file's own stem, the claims matrix rows it answers
+for, the base state its machine starts from, and the one world it runs
+in. `given.config` writes the config the steps that follow read, and
+`run` drives a verb: bare it asserts the verb exited 0, and with options
+it holds the verb to what they say. `tty` drives a conversation on the
+pseudo-terminal, `snapshot` holds the whole screen against a frozen one,
+and `expect.file` asks about a path the run should have left. The rest
+of this section is those assertions in full.
+
+`expect.file(path)` answers five questions: `exists`, `absent`,
+`mode(bits)`, `contains(text)` and `lacks(text)`. The last two read the
+file's own bytes, so a scenario can hold a preference file to the value
+it was drifted to, or a journal to the name it recorded. `mode` is the
+permission bits as `stat` spells them, which is part of what a
+declaration asked for: a rendered secret with the wrong bits on it is a
+leak whatever the bytes say.
+
+`expect.tree(dir)` asks the same of everything under a directory:
+`holds(text)` when some file in it does, `lacks(text)` when none does.
+An archive names its files by the digest of what is in them, so no
+scenario can spell the path, and "the plaintext is nowhere in this
+tree" is the claim a sealed archive makes.
+
+A run step asks the same two of its screen. `contains` and `lacks`
+are for a screen no snapshot can hold: two hundred progress lines,
+each carrying a clock. A screen a person reads gets a snapshot
+instead.
+
+`~/` inside a needle is the machine's own home. niwa expands `~`
+before it writes a path anywhere launchd runs it or a person reads it,
+and the home is a fresh temporary directory the scenario cannot spell,
+so the needle is expanded the same way before the search.
+
+`[version]` inside a needle is the version this repository publishes.
+The release workflow reads it from the package and names the artifacts
+after it, refusing to publish unless `install.sh` and the site carry
+the same number, so a scenario that installs the artifact a person
+downloads holds what came down against that number rather than against
+one written by hand.
+
+`tty = false` runs the verb on plain pipes, so niwa takes the path it
+takes in CI. Everything else runs on a real pseudo-terminal, which is
+what a person has. It is the stub world's switch. A machine at the far
+end is reached over ssh, which gives every command a terminal of its
+own, so a real-world scenario that wants the pipe path has nothing to
+ask for.
+
+`stdin = [[value]]` hands the run its own input. `niwa add secret`
+reads the value there rather than from an argument, because an argument
+goes into the process list, and `seal-key` reads a passphrase the same
+way. A run reads its input or a terminal and never both: niwa asks
+whether stdin is a terminal before it decides how to read a passphrase,
+so a run naming both would prove one path while looking like the other.
+
+## The scenario's own hand
+
+`sh "command"` is a step like any other. The scenario runs one command
+on its machine to make a declaration true, or to drift one that was.
+The command runs under the machine's own environment, with no
+terminal, and it reads no input.
+
+The runner sets `NIWA_DRILL_HAND` on that command and on nothing else.
+A shim it reaches marks its ledger line, and `expect.calls` drops
+every marked line, so the ledger answers for what niwa asked the
+machine and never for what the scenario did to the machine around it.
 
 ## What a contract answers with
 
-An entry answers one of two ways. `respond` speaks for the whole
-invocation, either outright or as a list of clauses whose last
-condition is `otherwise`. `each` names the label whose words are
-answered about one at a time, which is the shape a batched install
-takes: brew is asked once and answers about every formula. `split`
-cuts each of those words in two, because mise is told `node@lts` and
-the tool and the version are two facts about one word.
+An entry answers for a whole invocation, or, for a batched one like
+`brew install`, about each item in turn. `drills/contract.d.luau` sets
+out that grammar; what matters to a test is what the answer may do to
+the machine.
 
 Either shape may carry an `effect`. `fs.write` lays a path and
 `fs.remove` takes one away, so an install leaves the receipt niwa
@@ -116,18 +210,18 @@ such a list holds a word.
 A scenario says how its machine misbehaves, and for how long.
 
 ```lua
-world = stub {
+wounds = stub {
     brew = on_install { behavior.hold_lock(), during = step(3) },
 },
 ```
 
 `on_<verb>` binds every entry of that tool whose shape starts with
-the verb, and `on_any` binds the whole tool. The behaviors are
-`slow`, `hold_lock`, `garbage`, `deny` and `hang`. `during` is not
-optional. A world that never heals proves nothing about recovery, so
-a behavior covers one step and the machine is whole again on the
-next. The words a wounded tool says come from `refusals` in that
-tool's own contract, so no scenario spells out one tool's phrasing.
+the verb, and every wound names one. The behaviors are `slow`,
+`hold_lock`, `garbage`, `deny` and `hang`. `during` is not optional.
+A world that never heals proves nothing about recovery, so a behavior
+covers one step and the machine is whole again on the next. The words
+a wounded tool says come from `refusals` in that tool's own contract,
+so no scenario spells out one tool's phrasing.
 
 After the last step the runner holds every behavior a scenario
 declared to having taken at least one call. A world nothing reached
@@ -266,6 +360,62 @@ matrix checker already resolves. A row nothing read is not printed. A
 filtered run prints no block at all, because the tokens are a claim
 about the suite and half a suite cannot make one.
 
+## The two disposable machines
+
+A real-world scenario runs with no stub in front of anything. The
+shims still lead its `PATH`, but there they write the call down and
+hand it to the tool standing behind them: curl fetches over the
+network, brew reads the prefix the machine has, and the contracts hold
+what was asked after the run rather than at the call. The same six laws
+judge both worlds. A scenario that runs in one world names it, and a
+run of the other one skips it out loud; a scenario that names none runs
+in both, which is what a generated case does. `drills doctor` reads
+this computer and `drills run --world real` runs the scenarios, both
+started by hand.
+
+There are two such machines, and both are somebody's promise to delete
+them. One is a clone of a pinned macOS image, reached over ssh, which
+is what a run gets by default. The other is the machine a GitHub job
+holds. `--runner` consults five facts that say the job is on a hosted
+runner: four in the environment and a fifth in the machine's own
+account database, which is what a shell cannot export. It refuses by
+naming the fact that fails, and runs the cases in a slot on that
+machine. A slot is a sequence, and each case in it gets a home and a
+corner of its own while the system under them stays shared. Nothing is
+cloned or booted there, and nothing downgrades: a machine that fails a
+fact is refused, not quietly run somewhere else.
+
+A scenario says what it needs of its machine with `needs`. Naming
+nothing is what every scenario in the tree says today, and it means a
+clone of a pinned image. `dirty-ok` says the scenario holds on a
+machine somebody else has lived on, which is the one thing a hosted
+runner can offer. `drills matrix --for runner` turns the set of
+scenarios into the jobs the nightly expands, and both worlds write a
+ledger line per scenario so a nightly can join them: green in the stub
+world and red in the real one is the real world diverging.
+
+### What the image moves on its own
+
+A law reads a real machine by marking it before the run and again
+after, and calling the difference niwa's work. A Mac moves files on
+its own, though. Its daemons rewrite caches and logs on their own
+timers, and a diff that blamed those on niwa would fail a law on the
+wrong machine's behavior. So each image carries a frozen list of what
+it moves while nothing of ours is running, in
+`drills/churn/<state>.luau`, and a path that moved and is in neither
+that list nor `laws/carve.rs` is a red the run never retries: a machine
+that moves under a law is a fact about the image, not a flake.
+
+The list is harvested, not written. `drills doctor --churn <state>`
+boots the pinned image, settles it, marks it, leaves it alone for five
+minutes with one login shell opened and closed and niwa nowhere, then
+marks it again; what moved is what goes in the list. macOS wakes its
+background work on its own timers, so one five-minute window sees some
+of it and not others, and the harvest reads window after window until
+one reads nothing new. The list is frozen against the image's pin,
+because another image moves other things, and a real-world run refuses
+an image whose list nobody has harvested yet.
+
 ## Asking the call ledger
 
 Every shim writes one line into the machine's ledger before it acts,
@@ -284,17 +434,17 @@ when its turn comes, so a query placed after step six sees step six's
 calls and nothing later. The pass that judges the laws runs its
 injected verbs at step zero, where no query can see them.
 
-A pattern is matched element by element against the tool and its
-arguments, and covers a longer invocation of the same shape. `brew
-install` covers `brew install hello broken`, and `hello` matches
-nothing at all. No pattern can match across the boundary between two
-arguments: a script `osascript -e` carries holds its spaces inside
-one argument, and a pattern reaches the arguments before it. A
-pattern whose first word names no tool in `drills/contracts` is
-refused before the machine is built, because a query that can never
-match asserts nothing. A line the ledger's own size cap cut is named
-rather than answered, when it is a line the query could have been
-about. The words it lost may be the words the pattern wanted.
+A pattern matches whole words from the start of `tool ++ argv`, so it
+covers a longer invocation of the same shape. `brew install` covers
+`brew install hello broken`, and `hello` covers nothing at all. No
+pattern reaches across the boundary between two arguments: a script
+passed as `osascript -e` holds its spaces inside one argument, and a
+pattern reaches the arguments before it. A pattern whose first word
+names no tool in `drills/contracts` is refused before the machine is
+built, because a query that can never match asserts nothing. A line
+the ledger's own size cap cut is named rather than answered, when it is
+a line the query could have been about. The words it lost may be the
+words the pattern wanted.
 
 `unchanged_since` counts one pattern and needs one; `none_since` is
 about every call and takes none. One predicate, two words, each bound
@@ -305,65 +455,6 @@ only concurrency is the prefetch. An integration test spawns sixteen
 shims against a planted machine, holds them at a gate it opens once
 all of them are running, and holds the ledger to sixteen whole lines,
 so a query never answers from a file a race tore.
-
-## What a scenario asserts
-
-`expect.file(path)` answers five questions: `exists`, `absent`,
-`mode(bits)`, `contains(text)` and `lacks(text)`. The last two read the
-file's own bytes, so a scenario can hold a preference file to the value
-it was drifted to, or a journal to the name it recorded. `mode` is the
-permission bits as `stat` spells them, which is part of what a
-declaration asked for: a rendered secret with the wrong bits on it is a
-leak whatever the bytes say.
-
-`expect.tree(dir)` asks the same of everything under a directory:
-`holds(text)` when some file in it does, `lacks(text)` when none does.
-An archive names its files by the digest of what is in them, so no
-scenario can spell the path, and "the plaintext is nowhere in this
-tree" is the claim a sealed archive makes.
-
-A run step asks the same two of its screen. `contains` and `lacks`
-are for a screen no snapshot can hold: two hundred progress lines,
-each carrying a clock. A screen a person reads gets a snapshot
-instead.
-
-`~/` inside a needle is the machine's own home. niwa expands `~`
-before it writes a path anywhere launchd runs it or a person reads it,
-and the home is a fresh temporary directory the scenario cannot spell,
-so the needle is expanded the same way before the search.
-
-`[version]` inside a needle is the version this repository publishes.
-The release workflow reads it from the package and names the artifacts
-after it, refusing to publish unless `install.sh` and the site carry
-the same number, so a scenario that installs the artifact a person
-downloads holds what came down against that number rather than against
-one written by hand.
-
-`tty = false` runs the verb on plain pipes, so niwa takes the path it
-takes in CI. Everything else runs on a real pseudo-terminal, which is
-what a person has. It is the stub world's switch. A machine at the far
-end is reached over ssh, which gives every command a terminal of its
-own, so a real-world scenario that wants the pipe path has nothing to
-ask for.
-
-`stdin = [[value]]` hands the run its own input. `niwa add secret`
-reads the value there rather than from an argument, because an argument
-goes into the process list, and `seal-key` reads a passphrase the same
-way. A run reads its input or a terminal and never both: niwa asks
-whether stdin is a terminal before it decides how to read a passphrase,
-so a run naming both would prove one path while looking like the other.
-
-## The scenario's own hand
-
-`sh "command"` is a step like any other. The scenario runs one command
-on its machine to make a declaration true, or to drift one that was.
-The command runs under the machine's own environment, with no
-terminal, and it reads no input.
-
-The runner sets `NIWA_DRILL_HAND` on that command and on nothing else.
-A shim it reaches marks its ledger line, and `expect.calls` drops
-every marked line, so the ledger answers for what niwa asked the
-machine and never for what the scenario did to the machine around it.
 
 ## The shell interior
 
@@ -437,8 +528,9 @@ against it while it stood, which is the only time they could be.
 `drills run --citations json` prints what every scenario cites, what
 the laws read on its machine, what it retires and what it leaves
 behind, and the checks each drill still makes. The claims matrix's own
-checker reads that document. The document claims something about the
-whole suite, so the runner refuses it alongside a filter.
+checker reads that document. The declared half of it, every scenario's
+cites, is read from the file whatever world ran, so a stub-world
+document still names the scenarios only the Mini runs.
 
 ## Generated cases
 
@@ -526,9 +618,9 @@ is how a broken interposition looks. It also names every entry the
 drills never reached, because dead inventory is a claim about niwa
 that nothing holds up any more.
 
-A shim only answers for the tools the contracts name. A tool nothing
-inventories is still resolved on the sandbox `PATH`, so it reaches the
-real binary in `/usr/bin` or `/bin` when there is one. Re-running the
+A shim only answers for the tools the contracts name; an interior tool
+nothing inventories reaches its real binary instead, as
+[The shell interior](#the-shell-interior) sets out. Re-running the
 harvest after a change to what niwa spawns is what keeps that hole
 shut.
 
@@ -595,8 +687,8 @@ reason, and the scenario runner passes it to every niwa it spawns.
 
 ## Coverage, and what stays uncovered on purpose
 
-`make coverage` merges the testing tiers — the cargo tests, the drills
-and the scenarios — over one instrumented binary; drills carry most of
+`make coverage` merges the testing tiers, the cargo tests, the drills
+and the scenarios, over one instrumented binary; drills carry most of
 the verb coverage, so a report without them reads falsely thin. The
 runner's own lines are left out of the report: they measure the
 harness, not niwa.
@@ -618,8 +710,8 @@ nobody re-derives it:
   real package managers stay out of every gate by law. Drills prove
   the same code against stubs and receipts.
 - **`self update`.** There is no release channel at this version;
-  the verb's one honest refusal is tested, the fetch-verify-swap it
-  will grow is not written.
+  the verb's one honest refusal is tested, and the fetch-verify-swap
+  it would do is not written.
 - **Narrow-terminal reflow.** Truncation keeps the tail of a path and
   wide characters count by columns (both unit-tested); reflowing prose
   to a narrow width is not implemented at this version, so there is
@@ -629,8 +721,8 @@ nobody re-derives it:
   at-least-once, stated in the API docs. Driving a kill into that
   window is timing-dependent; the manual tier carries it.
 - **Custom `reverse` through undo.** Validated at definition,
-  journaled irreversible by name; driving the handler from undo
-  is not driven at this version: undo runs without a Lua VM.
+  journaled irreversible by name; the handler is not driven from undo
+  at this version, because undo runs without a Lua VM.
 - **Tool-internal behavior in the stub world.** A contract models
   niwa's assumptions about a tool, never the tool itself. A claim
   that lives inside a tool is the real world's: whether launchd
