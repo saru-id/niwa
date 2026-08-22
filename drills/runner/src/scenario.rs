@@ -55,7 +55,7 @@ pub struct Residue {
 /// which entries a verb covers.
 pub struct Wound {
     pub tool: String,
-    /// The verb `on_<verb>` named, or nothing for `on_any`.
+    /// The verb `on_<verb>` named.
     pub verb: Option<String>,
     pub behavior: Behavior,
     pub step: u32,
@@ -133,9 +133,6 @@ impl Step {
 
 /// What the installer is told, and how it is watched.
 pub struct Installing {
-    /// The config repository, as the one documented argument spells
-    /// it. Without one the installer lays the binary and stops.
-    pub config: Option<String>,
     /// `NIWA_VERSION`: which release to fetch. Without one the
     /// installer's own default stands, which is what a person gets.
     pub version: Option<String>,
@@ -327,9 +324,9 @@ fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
     )?;
     words.set("at", at)?;
 
-    // `on_install` and `on_any` carry the verb inside the word, so a
-    // scenario names it once. Every other unknown word is refused
-    // exactly as it is everywhere else.
+    // `on_<verb>` carries the verb inside the word, so a scenario names
+    // it once. Every other unknown word is refused exactly as it is
+    // everywhere else.
     let coining = lua.create_table()?;
     coining.set(
         "__index",
@@ -715,12 +712,7 @@ fn wounds_of(header: &Table, steps: usize, id: &str) -> Result<Vec<Wound>, Strin
         let verb = held
             .get::<Option<String>>("verb")
             .map_err(|error| broke(id, &format!("wounds: {tool}: {error}")))?
-            .ok_or_else(|| {
-                broke(
-                    id,
-                    &format!("wounds: {tool} is wounded through on_<verb> or on_any"),
-                )
-            })?;
+            .ok_or_else(|| broke(id, &format!("wounds: {tool} is wounded through on_<verb>")))?;
         if held.raw_len() != 1 {
             return Err(broke(
                 id,
@@ -735,7 +727,7 @@ fn wounds_of(header: &Table, steps: usize, id: &str) -> Result<Vec<Wound>, Strin
             .map_err(|error| broke(id, &format!("wounds: {tool}: {error}")))?;
         wounds.push(Wound {
             tool,
-            verb: (verb != "any").then_some(verb),
+            verb: Some(verb),
             behavior: behavior_of(&behavior, id)?,
             step: during_of(&held, steps, id)?,
         });
@@ -1008,19 +1000,13 @@ fn install_of(step: &Table, id: &str) -> Result<Step, String> {
     let options: Table = step
         .get("options")
         .map_err(|error| broke(id, &format!("an install step: {error}")))?;
-    only(
-        &options,
-        &["config", "version", "base", "tty"],
-        "an install step",
-        id,
-    )?;
+    only(&options, &["version", "base", "tty"], "an install step", id)?;
     let word = |key: &str| -> Result<Option<String>, String> {
         options
             .get::<Option<String>>(key)
             .map_err(|error| broke(id, &format!("an install step: {key}: {error}")))
     };
     Ok(Step::Install(Installing {
-        config: word("config")?,
         version: word("version")?,
         base: word("base")?,
         screen: screen_of(&options, id)?,
@@ -1440,7 +1426,6 @@ mod tests {
     fn an_install_step_reads_into_what_the_installer_is_told() {
         let source = header(
             "\tsteps = { install {\n\
-             \t\tconfig = \"github:you/dotfiles\",\n\
              \t\tversion = \"0.1.2\",\n\
              \t\tbase = \"https://drills.invalid/release\",\n\
              \t} },",
@@ -1449,7 +1434,6 @@ mod tests {
         let Step::Install(options) = &scenario.steps[0] else {
             panic!("the step is the installer");
         };
-        assert_eq!(options.config.as_deref(), Some("github:you/dotfiles"));
         assert_eq!(options.version.as_deref(), Some("0.1.2"));
         assert_eq!(
             options.base.as_deref(),
@@ -1468,8 +1452,8 @@ mod tests {
         let Step::Install(options) = &scenario.steps[0] else {
             panic!("the step is the installer");
         };
-        assert!(options.config.is_none());
         assert!(options.version.is_none());
+        assert!(options.base.is_none());
     }
 
     /// It moves the machine, so it is no question a law may read
@@ -1847,7 +1831,7 @@ mod tests {
              \tsteps = { run \"niwa check\" },",
         );
         assert!(
-            refusal(&source).contains("brew is wounded through on_<verb> or on_any"),
+            refusal(&source).contains("brew is wounded through on_<verb>"),
             "{}",
             refusal(&source)
         );

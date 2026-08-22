@@ -881,12 +881,7 @@ fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
             knobs.push((name.to_string(), value));
         }
     }
-    let mut args: Vec<&str> = Vec::new();
-    if let Some(config) = &options.config {
-        args.push("--config");
-        args.push(config);
-    }
-    let spawned = machine.script(&script, &args, &knobs);
+    let spawned = machine.script(&script, &[], &knobs);
     let install = machine.deadlines().install;
     let transcript = match &options.screen {
         Screen::Terminal(turns) => spawn::converse(spawned, turns, install)?,

@@ -61,9 +61,11 @@ enum Verb {
     /// Print the jobs a set of scenarios becomes, for a workflow to
     /// expand
     Matrix {
-        /// The tier the jobs are for
-        #[arg(long = "for", value_enum)]
-        tier: Tiered,
+        /// The tier the jobs are for. There is one: the hosted
+        /// runners. The machine under the desk runs its scenarios in
+        /// one place, so it needs no matrix and is not a tier here.
+        #[arg(long = "for", value_parser = ["runner"])]
+        tier: String,
         /// Read a generated batch instead of the written scenarios
         #[arg(long)]
         generated: bool,
@@ -190,15 +192,6 @@ enum Citations {
     Json,
 }
 
-/// The tier a matrix is for. There is one: the hosted runners, which
-/// the matrix spreads a batch across, a slot at a time. The machine
-/// under the desk runs its scenarios in one place, so it needs no
-/// matrix and is not a tier here.
-#[derive(Clone, Copy, ValueEnum)]
-enum Tiered {
-    Runner,
-}
-
 impl Asked {
     /// The refusals a run is read for, and then the run.
     ///
@@ -278,7 +271,8 @@ fn main() -> ExitCode {
     match Cli::parse().verb {
         Verb::Run(asked) => asked.walk(),
         Verb::Matrix {
-            tier: Tiered::Runner,
+            // `--for` takes only `runner`, which clap enforces.
+            tier: _,
             generated,
             seed,
         } => matrix(generated, seed.as_deref()),

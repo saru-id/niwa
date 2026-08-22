@@ -210,9 +210,7 @@ declare behavior: {
 -- `on_<verb>` binds every entry of a tool whose shape starts with
 -- that verb, with a dash in the contract written as an underscore
 -- here. The runner makes the word from the verb inside it, so one is
--- declared below for each verb a scenario uses. `on_any` binds the
--- whole tool.
-declare function on_any(wound: Wound): Wound
+-- declared below for each verb a scenario uses.
 declare function on_install(wound: Wound): Wound
 declare function on_find_generic_password(wound: Wound): Wound
 
