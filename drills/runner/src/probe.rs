@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
@@ -244,8 +245,8 @@ fn one(path: &Path) -> Result<Option<Entry>, String> {
         // A file the account cannot open still stands there, and what
         // it holds is not this machine's to answer for. Its size and
         // its bits are, and they are what a law then reads.
-        let sha = match std::fs::read(path) {
-            Ok(bytes) => digest(&bytes),
+        let sha = match digested(path, meta.len()) {
+            Ok(sha) => sha,
             Err(error) if unopenable(&error) => UNREADABLE.to_string(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("{} could not be read: {error}", path.display())),
@@ -298,11 +299,26 @@ const MODE: u32 = 0o7777;
 /// needles a scenario asks about are text, and text is what they are
 /// held against.
 fn text(path: &Path) -> Result<Option<String>, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+    // The link is not followed, and only a regular file is read. A
+    // symlink standing where a scenario named a file could point at a
+    // path outside the machine, and reading through it would answer for
+    // a file this machine does not hold.
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
         // A file that is not there is not a read that failed: the caller
         // reads its own meaning into an absent file, and a real read
         // error must never reach it wearing that same answer.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{} could not be read: {error}", path.display())),
+    };
+    if !meta.is_file() {
+        return Err(format!(
+            "{} is not a regular file, so its text is not read",
+            path.display()
+        ));
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{} could not be read: {error}", path.display())),
     }
@@ -352,15 +368,39 @@ fn ledger(control: &Path) -> Result<String, String> {
     }
 }
 
-/// sha256, hex, the same digest niwa's own acknowledgements use.
-fn digest(bytes: &[u8]) -> String {
+/// How large a file is hashed before it is recorded by its size alone.
+/// A real home may hold a file of gigabytes, and reading one whole into
+/// memory to hash it for a diff its size already answers is not this
+/// probe's to do. 256 MB is far past anything niwa lays down.
+const DIGEST_CAP: u64 = 256 * 1024 * 1024;
+
+/// What stands where a digest would for a file past the cap. It is not
+/// hexadecimal, so no real digest can be mistaken for it, and it is not
+/// `UNREADABLE`, so a large file and an unopenable one read apart.
+const OVERSIZE: &str = "oversize";
+
+/// The sha256 of a file, hex, read in chunks so no whole file is held
+/// in memory. A file past the cap is recorded by its size alone.
+fn digested(path: &Path, size: u64) -> std::io::Result<String> {
     use sha2::Digest as _;
-    let hash = sha2::Sha256::digest(bytes);
+    if size > DIGEST_CAP {
+        return Ok(OVERSIZE.to_string());
+    }
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = [0u8; 8 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
     let mut rendered = String::with_capacity(64);
-    for byte in hash {
+    for byte in hasher.finalize() {
         let _ = write!(rendered, "{byte:02x}");
     }
-    rendered
+    Ok(rendered)
 }
 
 #[cfg(test)]

@@ -38,6 +38,15 @@ undisposable() {
 # smoke writes into $HOME, and only one account's home may be written.
 [ "${HOME:-}" = "/Users/runner" ] ||
 	undisposable "the process home is ${HOME:-unset}, and a hosted macOS runner's is /Users/runner"
+# The account itself, read from the account database rather than from
+# the environment around it. RUNNER_ENVIRONMENT and HOME are exported
+# and a laptop can set them; the account named runner and its home in
+# the database are what such a laptop does not have. These are the same
+# facts the drill runner's Rust marker reads.
+[ "$(id -un)" = "runner" ] ||
+	undisposable "the account this runs as is $(id -un), and a hosted runner's is runner"
+[ "$(dscl . -read /Users/runner NFSHomeDirectory 2>/dev/null | awk '{ print $2 }')" = "/Users/runner" ] ||
+	undisposable "the account database gives runner no home at /Users/runner, and a hosted runner's does"
 
 work="${1:?name the directory this runs in}"
 mkdir -p "$work"

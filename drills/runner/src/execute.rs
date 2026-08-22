@@ -799,7 +799,7 @@ fn hand(machine: &Machine, command: &str, inventoried: &[&str]) -> Result<(), Tr
             next: None,
         });
     }
-    rescan(machine.home(), inventoried).map_or(Ok(()), Err)
+    rescan(machine, inventoried).map_or(Ok(()), Err)
 }
 
 /// The guard again, over the config as the machine now holds it.
@@ -807,11 +807,22 @@ fn hand(machine: &Machine, command: &str, inventoried: &[&str]) -> Result<(), Tr
 /// The load-time scan reads the `given.config` sources the file spells
 /// out. A hand command can write that file too, so the guard runs once
 /// more after every one of them. What has to hold is the config niwa
-/// will read, not the one the scenario file shows. A machine with no
-/// config yet has nothing to read.
-fn rescan(home: &Path, inventoried: &[&str]) -> Option<Trouble> {
-    let source = std::fs::read_to_string(home.join(".config/niwa/init.luau")).ok()?;
-    crate::exempt::refused(&source, inventoried)
+/// will read, not the one the scenario file shows. It is read off the
+/// machine through the transport, never off the host: on a guest the
+/// home is `/Users/<user>`, and reading that path on the runner's own
+/// disk would read the person's real config. A machine with no config
+/// yet has nothing to read; a config that could not be read is a
+/// Trouble.
+fn rescan(machine: &Machine, inventoried: &[&str]) -> Option<Trouble> {
+    let path = machine.home().join(".config/niwa/init.luau");
+    match machine.text(&path) {
+        Ok(None) => None,
+        Ok(Some(source)) => crate::exempt::refused(&source, inventoried),
+        Err(happened) => Some(Trouble::plain(
+            happened,
+            "the guard reads the config niwa will read".to_string(),
+        )),
+    }
 }
 
 /// The installer, from the payload, the way a person runs it.
@@ -1491,7 +1502,11 @@ mod tests {
     /// asked.
     #[test]
     fn a_config_a_hand_command_wrote_is_read_again() {
-        let home = tempfile::tempdir().unwrap();
+        let machine = built();
+        // The config is written onto the machine's own home, because
+        // that is where the guard reads it: on a guest the home is
+        // `/Users/<user>`, and the guard reaches it through the machine
+        // and not the runner's own disk.
         let heredoc = "mkdir -p \"$HOME/.config/niwa\"\n\
              cat >\"$HOME/.config/niwa/init.luau\" <<'LUAU'\n\
              local niwa = require(\"@niwa\")\n\
@@ -1502,12 +1517,12 @@ mod tests {
         let status = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(heredoc)
-            .env("HOME", home.path())
+            .env("HOME", machine.home())
             .status()
             .unwrap();
         assert!(status.success());
-        assert!(rescan(home.path(), &["git"]).is_none());
-        let trouble = rescan(home.path(), &["brew"]).unwrap();
+        assert!(rescan(&machine, &["git"]).is_none());
+        let trouble = rescan(&machine, &["brew"]).unwrap();
         assert_eq!(
             trouble.happened, "the command `brew --prefix` names brew",
             "{}",
@@ -1519,8 +1534,8 @@ mod tests {
     /// read, and nothing to refuse.
     #[test]
     fn a_machine_with_no_config_yet_is_no_trouble() {
-        let home = tempfile::tempdir().unwrap();
-        assert!(rescan(home.path(), &["brew"]).is_none());
+        let machine = built();
+        assert!(rescan(&machine, &["brew"]).is_none());
     }
 
     #[test]

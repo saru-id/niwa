@@ -194,6 +194,12 @@ pub fn marked(
     // account on this machine whose home that is, which a laptop with
     // four variables exported does not have.
     let held_home = passwd()?;
+    if held_home != Path::new(HOME) {
+        return Err(unmarked(&format!(
+            "the account this runs as has {} for a home, and a hosted runner's is {HOME}",
+            held_home.display()
+        )));
+    }
     if !temp.starts_with(&held_home) {
         return Err(unmarked(&format!(
             "{TEMP} names {}, and the account this runs as has {} for a home",

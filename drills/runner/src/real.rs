@@ -670,6 +670,11 @@ fn copied(places: &[String], into: &Path) -> Result<(), String> {
     // full path each one had on the machine, which is the layout the
     // clone tier's own pull leaves. Two tiers whose artifacts read
     // differently would need two readers.
+    //
+    // The archive is the runner's own: the first tar packs the paths in
+    // `places`, which the runner named, so the second tar extracts
+    // nothing a scenario chose. tar strips the leading slash, so every
+    // member lands under `into` and none reaches back out of it.
     command.arg("-c").arg(format!(
         "/usr/bin/tar cf - {} | /usr/bin/tar xf - -C {}",
         held.join(" "),

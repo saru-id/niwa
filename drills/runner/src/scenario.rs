@@ -1138,6 +1138,21 @@ fn options_of(options: &Table, id: &str) -> Result<RunOptions, String> {
     let snapshot = options
         .get::<Option<String>>("snapshot")
         .map_err(|error| broke(id, &format!("snapshot: {error}")))?;
+    // A snapshot name is written into a file path, so it holds only the
+    // letters, digits and dashes a name is made of. A `/` or a `..` in
+    // one would read and write a snapshot outside the directory the
+    // suite keeps them in.
+    if let Some(name) = &snapshot
+        && (name.is_empty()
+            || !name
+                .chars()
+                .all(|held| held.is_ascii_lowercase() || held.is_ascii_digit() || held == '-'))
+    {
+        return Err(broke(
+            id,
+            &format!("the snapshot name \"{name}\" is not lower-case letters, digits and dashes"),
+        ));
+    }
     let deadline = match options
         .get::<Option<String>>("deadline")
         .map_err(|error| broke(id, &format!("deadline: {error}")))?

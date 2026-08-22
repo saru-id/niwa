@@ -437,13 +437,24 @@ pub mod drive {
         /// prompt. Everything after it is `BatchMode=yes` and this
         /// key: a run that could still fall back to a password would
         /// hang on a prompt nobody is there to answer.
+        ///
+        /// The same one-shot closes the password window behind it: the
+        /// image ships a known password, so once the key is in, password
+        /// authentication is turned off. It is best effort, gated on the
+        /// account's own passwordless sudo, and never fails the key
+        /// install: the key is what a run depends on, and the window is
+        /// on the private network tart put the guest on.
         fn key(&self, pin: &Pin) -> Result<(), String> {
             made(&self.key)?;
             let public = std::fs::read_to_string(self.key.with_extension("pub"))
                 .map_err(|error| format!("the key the guest is given was not read: {error}"))?;
             let told = format!(
                 "mkdir -p ~/.ssh && chmod 700 ~/.ssh && printf '%s\\n' {} >> \
-                 ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && echo {KEYED}",
+                 ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && \
+                 {{ printf 'PasswordAuthentication no\\nKbdInteractiveAuthentication no\\n' | \
+                 sudo -n tee /etc/ssh/sshd_config.d/99-drills-no-password.conf >/dev/null && \
+                 sudo -n launchctl kickstart -k system/com.openssh.sshd; }} 2>/dev/null; \
+                 echo {KEYED}",
                 crate::machine::quoted(public.trim())
             );
             let mut spawned = Command::new("ssh");

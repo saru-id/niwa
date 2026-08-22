@@ -14,11 +14,11 @@
 //! the port is this run's own.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// The release one run serves, standing on a port of its own.
@@ -128,9 +128,24 @@ impl Serving {
     /// Take a port on the gateway's own address and answer on it
     /// until the run ends.
     fn stand(&self, gateway: &str) -> Result<Standing, String> {
+        // The guest names the address, and only a private one is bound.
+        // A guest that answered a public address would put the binary
+        // under test on a port reachable from the person's own network,
+        // and one that answered `0.0.0.0` would put it on every
+        // interface at once.
+        let address: IpAddr = gateway.parse().map_err(|_| {
+            unserved(&format!(
+                "the guest named `{gateway}`, which is no IP address"
+            ))
+        })?;
+        if !servable(address) {
+            return Err(unserved(&format!(
+                "the guest named {address} to reach this computer at, and only a private address is served"
+            )));
+        }
         // Nought is the port the operating system picks.
-        let listener = TcpListener::bind((gateway, 0))
-            .map_err(|error| unserved(&format!("no port was taken on {gateway}: {error}")))?;
+        let listener = TcpListener::bind((address, 0))
+            .map_err(|error| unserved(&format!("no port was taken on {address}: {error}")))?;
         let port = listener
             .local_addr()
             .map_err(|error| unserved(&format!("the port taken could not be read: {error}")))?
@@ -143,11 +158,22 @@ impl Serving {
         let closed = Arc::new(AtomicBool::new(false));
         let held = self.held.clone();
         let ending = Arc::clone(&closed);
+        let live = Arc::new(AtomicUsize::new(0));
         std::thread::spawn(move || {
             while !ending.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        // A neighbour that opened connections without
+                        // number would spend one runner thread each. The
+                        // guests of one run fetch a handful at a time, so
+                        // a connection past the cap is dropped rather
+                        // than answered.
+                        if live.load(Ordering::Relaxed) >= LIVE {
+                            continue;
+                        }
+                        live.fetch_add(1, Ordering::Relaxed);
                         let held = held.clone();
+                        let mine = Arc::clone(&live);
                         // One connection per thread. A fetch that
                         // stalls is one scenario's to fail on, and it
                         // must not hold the guest beside it.
@@ -165,6 +191,7 @@ impl Serving {
                             // fetch that failed, which is the
                             // scenario's to report.
                             let _ = answer(&held, &stream);
+                            mine.fetch_sub(1, Ordering::Relaxed);
                         });
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -212,6 +239,28 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// keeps a loop that is waiting for nothing off the processor.
 const LOOKING: Duration = Duration::from_millis(100);
 
+/// How many bytes of a request line are read before it is cut off. A
+/// GET for the longest release name is a few hundred bytes; eight
+/// kilobytes is far past it and bounds a client that sends no newline.
+const REQUEST_LIMIT: u64 = 8 * 1024;
+
+/// How many connections may be answered at once. Two guests run at a
+/// time and each fetches an archive and a checksum, so a handful is the
+/// most a run needs; the cap is what a flood of connections meets
+/// instead of one runner thread each.
+const LIVE: usize = 16;
+
+/// Is this an address a drill may bind and serve on? Only a private,
+/// link-local or loopback one: a public address would put the binary
+/// under test on the person's own network, and the unspecified address
+/// would put it on every interface at once.
+const fn servable(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback(),
+    }
+}
+
 /// One request, answered from the directory the release stands in.
 ///
 /// It speaks the little of HTTP that `curl -fsSL` needs: a request
@@ -220,7 +269,10 @@ const LOOKING: Duration = Duration::from_millis(100);
 /// of it.
 fn answer(held: &Path, stream: &TcpStream) -> std::io::Result<()> {
     let mut asked = String::new();
-    BufReader::new(stream).read_line(&mut asked)?;
+    // The request line is read under a cap. A client that sent an
+    // endless line with no newline would otherwise be read into memory
+    // without end, and the only line this speaks is a short GET.
+    BufReader::new(stream.take(REQUEST_LIMIT)).read_line(&mut asked)?;
     let mut spoken = stream;
     let Some(name) = asked
         .split_whitespace()
@@ -347,7 +399,6 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
 
     use super::*;
-    use std::io::Read as _;
 
     /// The release a run serves is the binary under test, in the
     /// archive the installer unpacks, with the checksum it verifies
@@ -407,6 +458,24 @@ mod tests {
                 String::from_utf8_lossy(&answered).starts_with("HTTP/1.1 4"),
                 "{path} was answered with something"
             );
+        }
+    }
+
+    /// A guest names the address this computer is reached at, so the
+    /// address it names is bound. Only a private one is: a public or
+    /// unspecified answer is refused before any port is taken.
+    #[test]
+    fn only_a_private_address_is_served() {
+        let under = tempfile::tempdir().unwrap();
+        let niwa = Path::new(crate::REPO).join("target/debug/niwa");
+        let serving = Serving::open(under.path(), &niwa).unwrap();
+        // Loopback is bound; a private address like a tart gateway
+        // passes the same gate but is not an address this test machine
+        // holds, so only its acceptance is asserted, through `servable`.
+        assert!(serving.reached("127.0.0.1").is_ok());
+        assert!(servable("192.168.64.1".parse().unwrap()));
+        for public in ["8.8.8.8", "0.0.0.0", "224.0.0.1", "not-an-address"] {
+            assert!(serving.reached(public).is_err(), "{public} was served");
         }
     }
 

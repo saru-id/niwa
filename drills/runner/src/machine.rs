@@ -1074,6 +1074,14 @@ fn dial(host: &str, key: &Path) -> Command {
 /// keys out of it. Without them ssh offers every identity the agent
 /// holds before it reaches the one named here, and a guest that
 /// refuses six of them closes the connection before the seventh.
+///
+/// The boundary this draws: `StrictHostKeyChecking=no` and a null
+/// `known_hosts` mean the connection is not proof against a machine in
+/// the middle. It is a connection on the private network tart put the
+/// guest on, to a clone this run made and will delete, and no drill
+/// signs in with a real Apple ID or carries a real secret over it, so
+/// there is nothing on the wire a machine in the middle could take. A
+/// drill that reached a real remote would not use this.
 pub const DIALED: [&str; 15] = [
     "-o",
     "BatchMode=yes",
@@ -1165,7 +1173,14 @@ fn planting<'a>(
         quoted(&share.display().to_string()),
     );
     for tool in tools {
-        let _ = writeln!(script, "ln -sf {shim} {bin}/{tool}");
+        // The tool name is quoted with the rest of its path: a contract
+        // file names its own tool, and a name carrying a shell character
+        // would otherwise reach the shell that plants the machine.
+        let _ = writeln!(
+            script,
+            "ln -sf {shim} {}",
+            quoted(&places.tools.join(tool).display().to_string())
+        );
     }
     script
 }
