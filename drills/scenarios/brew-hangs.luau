@@ -8,7 +8,7 @@ return scenario {
 	base = "lived-in",
 	only = "stub",
 
-	world = stub {
+	wounds = stub {
 		brew = on_install { behavior.hang(), during = step(2) },
 	},
 

@@ -156,7 +156,7 @@ export type Header = {
 	only: ("stub" | "real")?,
 	needs: { Need }?,
 	knobs: Knobs?,
-	world: World?,
+	wounds: World?,
 	retires: { string }?,
 	residue: { Residue }?,
 	steps: { Step },
@@ -166,7 +166,7 @@ export type Header = {
 -- rows, `base` is the machine the scenario starts from, `only` is the
 -- one world it runs in when it runs in one, `knobs` are the clocks
 -- this machine shortens,
--- `world` is how that machine misbehaves. `retires` names the
+-- `wounds` is how that machine misbehaves. `retires` names the
 -- shell-drill checks this scenario takes over, one check each and
 -- never a range; `residue` names the ones it cannot.
 --

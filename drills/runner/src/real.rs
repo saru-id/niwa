@@ -266,7 +266,7 @@ impl Run {
     /// names no world runs here and in the other world too, and each
     /// world writes its own line for it.
     pub fn elsewhere(&self, scenario: &Scenario) -> Option<String> {
-        if scenario.only.holds(self.world) {
+        if scenario.worlds.holds(self.world) {
             return None;
         }
         Some(match self.world {
@@ -812,8 +812,8 @@ mod tests {
         let mut scenario = Scenario {
             id: "four-answers".to_string(),
             base: "lived-in".to_string(),
-            only: crate::machine::Worlds::Stub,
-            world: Vec::new(),
+            worlds: crate::machine::Worlds::Stub,
+            wounds: Vec::new(),
             cites: Vec::new(),
             needs: Vec::new(),
             knobs: Vec::new(),
@@ -827,14 +827,14 @@ mod tests {
                 .unwrap()
                 .contains("the stub world's")
         );
-        scenario.only = crate::machine::Worlds::Real;
+        scenario.worlds = crate::machine::Worlds::Real;
         assert!(real.elsewhere(&scenario).is_none());
         assert!(
             stub.elsewhere(&scenario)
                 .unwrap()
                 .contains("the real world's")
         );
-        scenario.only = crate::machine::Worlds::Both;
+        scenario.worlds = crate::machine::Worlds::Both;
         assert!(stub.elsewhere(&scenario).is_none());
         assert!(real.elsewhere(&scenario).is_none());
     }

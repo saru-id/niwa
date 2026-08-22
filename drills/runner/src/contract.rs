@@ -16,7 +16,7 @@ use crate::inventory::{
     Respond, Tool, Word,
 };
 use crate::luau;
-use crate::scenario::Binding;
+use crate::scenario::Wound;
 
 /// The facts every template may name, whatever the tool. `{home}` is
 /// the machine's home directory, `{uid}` the user id that owns it, and
@@ -88,20 +88,20 @@ impl Contracts {
     /// Resolve a scenario's world against the contracts: which entries
     /// each binding covers, and whether the tool can say what the
     /// behavior needs it to say.
-    pub fn behaviors(&self, world: &[Binding]) -> Result<Vec<Behaving>, String> {
+    pub fn behaviors(&self, wounds: &[Wound]) -> Result<Vec<Behaving>, String> {
         let mut behaviors = Vec::new();
-        for binding in world {
-            let Some(tool) = self.tools.iter().find(|held| held.name == binding.tool) else {
+        for wound in wounds {
+            let Some(tool) = self.tools.iter().find(|held| held.name == wound.tool) else {
                 return Err(format!(
                     "the world wounds {}, and drills/contracts holds no such tool",
-                    binding.tool
+                    wound.tool
                 ));
             };
             let entries: Vec<String> =
                 tool.entries
                     .iter()
                     .filter(|entry| {
-                        binding.verb.as_ref().is_none_or(|asked| {
+                        wound.verb.as_ref().is_none_or(|asked| {
                             verb(entry).is_some_and(|held| same_verb(held, asked))
                         })
                     })
@@ -110,24 +110,24 @@ impl Contracts {
             if entries.is_empty() {
                 return Err(format!(
                     "the world wounds {} {}, and no entry of that tool starts with it",
-                    binding.tool,
-                    binding.verb.as_deref().unwrap_or("any")
+                    wound.tool,
+                    wound.verb.as_deref().unwrap_or("any")
                 ));
             }
-            if let Some(refusal) = binding.behavior.refusal()
+            if let Some(refusal) = wound.behavior.refusal()
                 && !tool.refusals.contains_key(refusal)
             {
                 return Err(format!(
                     "the world asks {} to {}, and its contract holds no {refusal} refusal",
-                    binding.tool,
-                    binding.behavior.spelled()
+                    wound.tool,
+                    wound.behavior.spelled()
                 ));
             }
             behaviors.push(Behaving {
-                tool: binding.tool.clone(),
+                tool: wound.tool.clone(),
                 entries,
-                behavior: binding.behavior,
-                step: binding.step,
+                behavior: wound.behavior,
+                step: wound.step,
             });
         }
         Ok(behaviors)
@@ -965,7 +965,7 @@ mod tests {
 
     fn wound(tool: &str, verb: Option<&str>, behavior: Behavior) -> String {
         shipped()
-            .behaviors(&[Binding {
+            .behaviors(&[Wound {
                 tool: tool.to_string(),
                 verb: verb.map(ToString::to_string),
                 behavior,
@@ -1010,7 +1010,7 @@ mod tests {
     #[test]
     fn a_verb_reads_the_same_with_dashes_and_underscores() {
         let bound = shipped()
-            .behaviors(&[Binding {
+            .behaviors(&[Wound {
                 tool: "security".to_string(),
                 verb: Some("find_generic_password".to_string()),
                 behavior: Behavior::Deny,

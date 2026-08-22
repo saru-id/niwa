@@ -12,7 +12,7 @@ return scenario {
 	base = "lived-in",
 	only = "stub",
 
-	world = stub {
+	wounds = stub {
 		-- Formulae and casks are two invocations, so the run settles
 		-- in two steps and the estimate has something to divide.
 		brew = on_install { behavior.slow("2800ms"), during = step(2) },

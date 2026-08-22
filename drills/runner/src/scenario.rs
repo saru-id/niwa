@@ -18,9 +18,9 @@ pub struct Scenario {
     /// `drills/images.luau` pins it.
     pub base: String,
     /// The worlds this scenario runs in.
-    pub only: Worlds,
+    pub worlds: Worlds,
     /// How this scenario's machine misbehaves, and when.
-    pub world: Vec<Binding>,
+    pub wounds: Vec<Wound>,
     /// The claims matrix rows this scenario answers for by itself.
     pub cites: Vec<String>,
     /// What this scenario needs of the machine it runs on. A scenario
@@ -53,7 +53,7 @@ pub struct Residue {
 /// One tool wounded for one step. The runner resolves the verb
 /// against that tool's contract, because only the contracts know
 /// which entries a verb covers.
-pub struct Binding {
+pub struct Wound {
     pub tool: String,
     /// The verb `on_<verb>` named, or nothing for `on_any`.
     pub verb: Option<String>,
@@ -536,7 +536,7 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     only(
         header,
         &[
-            "name", "cites", "base", "only", "needs", "knobs", "retires", "residue", "world",
+            "name", "cites", "base", "only", "needs", "knobs", "retires", "residue", "wounds",
             "steps",
         ],
         "the scenario",
@@ -558,7 +558,7 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     if let Some(refusal) = unpinned(&base) {
         return Err(broke(id, &refusal));
     }
-    let only = only_of(header, id)?;
+    let worlds = only_of(header, id)?;
 
     let cites = cites(header, id)?;
     let needs = needs_of(header, id)?;
@@ -587,16 +587,16 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
             windowed(*window, count, "a calls window", id)?;
         }
     }
-    let world = world_of(header, steps.len(), id)?;
+    let wounds = wounds_of(header, steps.len(), id)?;
     // A hung tool waits past every deadline the stub world allows, and
     // no further: a hang scenario proves niwa stops waiting at its own
     // clock, which is a claim only the stub world can hold. A real
     // machine's deadlines are longer than the wait, so the same
     // scenario there would never see the hang.
-    if only.holds(crate::machine::World::Real)
-        && world
+    if worlds.holds(crate::machine::World::Real)
+        && wounds
             .iter()
-            .any(|binding| matches!(binding.behavior, Behavior::Hang))
+            .any(|wound| matches!(wound.behavior, Behavior::Hang))
     {
         return Err(broke(
             id,
@@ -606,8 +606,8 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     Ok(Scenario {
         id: id.to_string(),
         base,
-        only,
-        world,
+        worlds,
+        wounds,
         cites,
         needs,
         knobs: knobs_of(header, id)?,
@@ -688,59 +688,59 @@ fn knobs_of(header: &Table, id: &str) -> Result<Vec<(String, String)>, String> {
     Ok(knobs)
 }
 
-/// `world = stub { brew = on_install { behavior.hold_lock(), during =
+/// `wounds = stub { brew = on_install { behavior.hold_lock(), during =
 /// step(3) } }`. One tool, one behavior, one step.
-fn world_of(header: &Table, steps: usize, id: &str) -> Result<Vec<Binding>, String> {
+fn wounds_of(header: &Table, steps: usize, id: &str) -> Result<Vec<Wound>, String> {
     let Some(held) = header
-        .get::<Option<Table>>("world")
-        .map_err(|error| broke(id, &format!("world: {error}")))?
+        .get::<Option<Table>>("wounds")
+        .map_err(|error| broke(id, &format!("wounds: {error}")))?
     else {
         return Ok(Vec::new());
     };
-    // Naming the stub world is what pins the scenario to it. A later
+    // Naming the stub world is what pins the wounds to it. A later
     // world is a different machine, and says so at the top of the
     // file. The name is read before the keys, so a file that forgot
     // it hears that rather than a complaint about a tool.
     if held.get::<Option<String>>("kind").ok().flatten().as_deref() != Some("stub") {
-        return Err(broke(id, "the world is spelled `world = stub { … }`"));
+        return Err(broke(id, "the wounds are spelled `wounds = stub { … }`"));
     }
-    only(&held, &["kind", "tools"], "the world", id)?;
+    only(&held, &["kind", "tools"], "the wounds", id)?;
     let stub: Table = held
         .get("tools")
-        .map_err(|error| broke(id, &format!("world: {error}")))?;
-    let mut world = Vec::new();
+        .map_err(|error| broke(id, &format!("wounds: {error}")))?;
+    let mut wounds = Vec::new();
     for pair in stub.pairs::<String, Table>() {
-        let (tool, held) = pair.map_err(|error| broke(id, &format!("world: {error}")))?;
-        only_named(&held, &["verb", "during"], "a world binding", id)?;
+        let (tool, held) = pair.map_err(|error| broke(id, &format!("wounds: {error}")))?;
+        only_named(&held, &["verb", "during"], "a wound", id)?;
         let verb = held
             .get::<Option<String>>("verb")
-            .map_err(|error| broke(id, &format!("world: {tool}: {error}")))?
+            .map_err(|error| broke(id, &format!("wounds: {tool}: {error}")))?
             .ok_or_else(|| {
                 broke(
                     id,
-                    &format!("world: {tool} is wounded through on_<verb> or on_any"),
+                    &format!("wounds: {tool} is wounded through on_<verb> or on_any"),
                 )
             })?;
         if held.raw_len() != 1 {
             return Err(broke(
                 id,
                 &format!(
-                    "world: {tool} names {} behaviors, and takes one",
+                    "wounds: {tool} names {} behaviors, and takes one",
                     held.raw_len()
                 ),
             ));
         }
         let behavior: Table = held
             .get(1)
-            .map_err(|error| broke(id, &format!("world: {tool}: {error}")))?;
-        world.push(Binding {
+            .map_err(|error| broke(id, &format!("wounds: {tool}: {error}")))?;
+        wounds.push(Wound {
             tool,
             verb: (verb != "any").then_some(verb),
             behavior: behavior_of(&behavior, id)?,
             step: during_of(&held, steps, id)?,
         });
     }
-    Ok(world)
+    Ok(wounds)
 }
 
 fn behavior_of(held: &Table, id: &str) -> Result<Behavior, String> {
@@ -1733,7 +1733,7 @@ mod tests {
              \tbase = \"lived-in\",\n\
              \tsteps = { run \"niwa plan\" {} },\n\
              }\n";
-        let both = evaluate(source, "x").unwrap().only;
+        let both = evaluate(source, "x").unwrap().worlds;
         assert!(both == Worlds::Both);
         assert!(both.holds(crate::machine::World::Stub));
         assert!(both.holds(crate::machine::World::Real));
@@ -1741,7 +1741,7 @@ mod tests {
             "base = \"lived-in\",",
             "base = \"lived-in\",\n\tonly = \"real\",",
         );
-        let real = evaluate(&named, "x").unwrap().only;
+        let real = evaluate(&named, "x").unwrap().worlds;
         assert!(real == Worlds::Real);
         assert!(!real.holds(crate::machine::World::Stub));
         let otherwise = source.replace(
@@ -1785,11 +1785,11 @@ mod tests {
     #[test]
     fn a_world_says_which_world_it_is() {
         let source = header(
-            "\tworld = { brew = on_install { behavior.hold_lock(), during = step(1) } },\n\
+            "\twounds = { brew = on_install { behavior.hold_lock(), during = step(1) } },\n\
              \tsteps = { run \"niwa check\" },",
         );
         assert!(
-            refusal(&source).contains("the world is spelled `world = stub { \u{2026} }`"),
+            refusal(&source).contains("the wounds are spelled `wounds = stub { \u{2026} }`"),
             "{}",
             refusal(&source)
         );
@@ -1798,16 +1798,16 @@ mod tests {
     #[test]
     fn a_wound_reads_into_a_tool_a_verb_and_a_step() {
         let source = header(
-            "\tworld = stub { brew = on_install { behavior.slow(\"250ms\"), during = step(1) } },\n\
+            "\twounds = stub { brew = on_install { behavior.slow(\"250ms\"), during = step(1) } },\n\
              \tsteps = { run \"niwa check\" },",
         );
         let scenario = evaluate(&source, "walk").ok().unwrap();
-        assert_eq!(scenario.world.len(), 1);
-        assert_eq!(scenario.world[0].tool, "brew");
-        assert_eq!(scenario.world[0].verb.as_deref(), Some("install"));
-        assert_eq!(scenario.world[0].step, 1);
+        assert_eq!(scenario.wounds.len(), 1);
+        assert_eq!(scenario.wounds[0].tool, "brew");
+        assert_eq!(scenario.wounds[0].verb.as_deref(), Some("install"));
+        assert_eq!(scenario.wounds[0].step, 1);
         assert!(matches!(
-            scenario.world[0].behavior,
+            scenario.wounds[0].behavior,
             Behavior::Slow { ms: 250 }
         ));
     }
@@ -1817,7 +1817,7 @@ mod tests {
     #[test]
     fn a_wound_needs_a_window() {
         let source = header(
-            "\tworld = stub { brew = on_install { behavior.hold_lock() } },\n\
+            "\twounds = stub { brew = on_install { behavior.hold_lock() } },\n\
              \tsteps = { run \"niwa check\" },",
         );
         assert!(
@@ -1830,7 +1830,7 @@ mod tests {
     #[test]
     fn a_window_names_a_step_the_scenario_reaches() {
         let source = header(
-            "\tworld = stub { brew = on_install { behavior.hold_lock(), during = step(9) } },\n\
+            "\twounds = stub { brew = on_install { behavior.hold_lock(), during = step(9) } },\n\
              \tsteps = { run \"niwa check\" },",
         );
         assert!(
@@ -1843,7 +1843,7 @@ mod tests {
     #[test]
     fn a_tool_is_wounded_through_a_verb() {
         let source = header(
-            "\tworld = stub { brew = { behavior.hold_lock(), during = step(1) } },\n\
+            "\twounds = stub { brew = { behavior.hold_lock(), during = step(1) } },\n\
              \tsteps = { run \"niwa check\" },",
         );
         assert!(

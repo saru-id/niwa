@@ -305,7 +305,7 @@ fn window(
     }
     for path in crate::discover(&Path::new(crate::REPO).join("drills/scenarios"), None)? {
         let scenario = crate::scenario::load(&path)?;
-        if !scenario.only.holds(crate::machine::World::Real) {
+        if !scenario.worlds.holds(crate::machine::World::Real) {
             continue;
         }
         let standing = standing(&scenario.id);

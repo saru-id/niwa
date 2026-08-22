@@ -11,7 +11,7 @@ return scenario {
 
 	retires = { "07.1", "07.2", "07.3", "07.4" },
 
-	world = stub {
+	wounds = stub {
 		security = on_find_generic_password { behavior.deny(), during = step(2) },
 	},
 

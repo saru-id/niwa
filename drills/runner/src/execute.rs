@@ -98,7 +98,7 @@ pub fn scenario(
             .render(),
         );
     }
-    let behaviors = match contracts.behaviors(&scenario.world) {
+    let behaviors = match contracts.behaviors(&scenario.wounds) {
         Ok(behaviors) => behaviors,
         Err(happened) => {
             return Verdict::judged(unbuilt(

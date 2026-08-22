@@ -21,7 +21,7 @@ return scenario {
 
 	knobs = { NIWA_SCRIPT_CAP = "800ms" },
 
-	world = stub {
+	wounds = stub {
 		brew = on_install { behavior.slow("1500ms"), during = step(2) },
 	},
 

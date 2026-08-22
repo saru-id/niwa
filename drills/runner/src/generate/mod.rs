@@ -262,7 +262,7 @@ mod tests {
                 assert_eq!(scenario.id, stem);
                 assert!(scenario.cites.is_empty(), "{stem} cites something");
                 assert!(scenario.retires.is_empty(), "{stem} retires something");
-                assert!(scenario.world.is_empty(), "{stem} declares a world");
+                assert!(scenario.wounds.is_empty(), "{stem} declares a world");
                 let mut applies = 0;
                 let mut config = None;
                 for step in &scenario.steps {
