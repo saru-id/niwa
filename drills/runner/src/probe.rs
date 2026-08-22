@@ -129,7 +129,7 @@ pub fn answer(request: &Request) -> Response {
         Request::Stat { path } => Response::Stat(stat(Path::new(path))),
         Request::Text { path } => Response::Text(text(Path::new(path))),
         Request::Holder { path, needle } => {
-            Response::Holder(holder(Path::new(path), needle.as_str()))
+            Response::Holder(holder(Path::new(path), needle.as_str(), 0))
         }
         Request::Ledger { control } => Response::Ledger(ledger(Path::new(control))),
     }
@@ -150,10 +150,20 @@ fn mark(roots: &[Root]) -> Result<Mark, String> {
             }
             continue;
         }
-        walk(place, &root.shown, root.depth, &root.apart, &mut mark)?;
+        walk(place, &root.shown, root.depth, &root.apart, 0, &mut mark)?;
     }
     Ok(mark)
 }
+
+/// The deepest a walk or a holder search recurses below a root before
+/// it stops and says so. A depth-bounded root stops itself; the `~`
+/// root walks with no depth, and a real home reaches nowhere near this
+/// far down. A tree deeper than this is a scenario that built one by
+/// mistake or an adversary reaching for a stack overflow — either way a
+/// red gate naming the path, never a mark taken by letting the stack
+/// give out and abort the whole runner with every parallel verdict on
+/// it.
+const MAX_FRAMES: usize = 64;
 
 /// One directory and what stands under it, down to the depth the root
 /// allows. A symlink is recorded by its target and never followed,
@@ -163,12 +173,21 @@ fn walk(
     shown: &str,
     depth: Option<usize>,
     apart: &[String],
+    frames: usize,
     mark: &mut Mark,
 ) -> Result<(), String> {
     // A depth counts levels of names, so nought is a root nothing
     // under it is recorded from.
     if depth == Some(0) {
         return Ok(());
+    }
+    // The hard floor a depth-less root would otherwise fall through.
+    if frames >= MAX_FRAMES {
+        return Err(format!(
+            "{} is more than {MAX_FRAMES} levels deep, past what a real home holds; \
+             the walk stops here rather than recurse to a stack overflow",
+            place.display()
+        ));
     }
     let below = depth.map(|held| held - 1);
     let listed = match std::fs::read_dir(place) {
@@ -209,7 +228,7 @@ fn walk(
             continue;
         };
         if matches!(held.held, Held::Dir) {
-            walk(&path, &name, below, apart, mark)?;
+            walk(&path, &name, below, apart, frames + 1, mark)?;
         }
         mark.insert(name, held);
     }
@@ -329,7 +348,17 @@ fn text(path: &Path) -> Result<Option<String>, String> {
 /// A directory that is not there holds nothing, which is the honest
 /// answer for a machine that archived nothing yet. Bytes that are not
 /// UTF-8 are read lossily: the needle is text.
-fn holder(place: &Path, needle: &str) -> Result<Option<String>, String> {
+fn holder(place: &Path, needle: &str, frames: usize) -> Result<Option<String>, String> {
+    // The same hard floor the mark walk keeps: an archive tree deeper
+    // than a real one is a scenario bug or an attack, and the search
+    // says so rather than recurse to a stack overflow.
+    if frames >= MAX_FRAMES {
+        return Err(format!(
+            "{} is more than {MAX_FRAMES} levels deep, past what an archive holds; \
+             the search stops here rather than recurse to a stack overflow",
+            place.display()
+        ));
+    }
     let listed = match std::fs::read_dir(place) {
         Ok(listed) => listed,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -342,7 +371,7 @@ fn holder(place: &Path, needle: &str) -> Result<Option<String>, String> {
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
         if meta.is_dir() {
-            if let Some(held) = holder(&path, needle)? {
+            if let Some(held) = holder(&path, needle, frames + 1)? {
                 return Ok(Some(held));
             }
         } else if meta.is_file() {
@@ -656,6 +685,33 @@ mod tests {
         );
     }
 
+    /// A depth-less root walking a tree past the frame cap stops with a
+    /// Trouble naming the path, not a stack-overflow abort that would
+    /// take every parallel verdict with it.
+    #[test]
+    fn a_tree_past_the_frame_cap_is_a_trouble_not_an_abort() {
+        let root = tempfile::tempdir().unwrap();
+        // One level past the cap is enough to trip it and cheap to lay
+        // down; a real overflow needs thousands.
+        let mut here = root.path().to_path_buf();
+        for level in 0..=MAX_FRAMES {
+            here = here.join(format!("d{level}"));
+        }
+        std::fs::create_dir_all(&here).unwrap();
+        let error = mark(&[Root {
+            place: root.path().display().to_string(),
+            shown: "~".to_string(),
+            depth: None,
+            apart: Vec::new(),
+        }])
+        .err()
+        .expect("the walk stops with a Trouble");
+        assert!(
+            error.contains("levels deep") && error.contains("stack overflow"),
+            "{error}"
+        );
+    }
+
     /// A root that names one file is that file. `/etc/hosts` is one
     /// because the directory around it is the system's and only the
     /// one file is niwa's to change.
@@ -682,10 +738,10 @@ mod tests {
         let machine = machine();
         let archive = machine.path().join("home/.local/state/niwa/archive");
         assert_eq!(
-            holder(&archive, "the plaintext").unwrap(),
+            holder(&archive, "the plaintext", 0).unwrap(),
             Some(archive.join("2026/a1b2c3").display().to_string())
         );
-        assert_eq!(holder(&archive, "nothing wrote this").unwrap(), None);
+        assert_eq!(holder(&archive, "nothing wrote this", 0).unwrap(), None);
     }
 
     #[test]

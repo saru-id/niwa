@@ -52,9 +52,21 @@ const LINE_LIMIT: usize = 4096;
 const HANG: Duration = Duration::from_secs(90);
 
 fn main() -> ExitCode {
-    let mut given = std::env::args();
-    let program = given.next().unwrap_or_default();
-    let args: Vec<String> = given.collect();
+    // `args()` panics on a non-UTF-8 argv, and a shim that panics
+    // leaves the ledger without the line for the call it was made to
+    // record — the call would then read as one niwa never made. So the
+    // argv is read as `OsString` and spelled lossily: a call the
+    // machine cannot spell cleanly is still recorded, or refused, but
+    // never dropped in a panic.
+    let mut given = std::env::args_os();
+    let program = given
+        .next()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let args: Vec<String> = given
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     let tool = Path::new(&program)
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());

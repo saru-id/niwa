@@ -82,7 +82,7 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Resu
         std::fs::copy(niwa, root.path().join("niwa"))
             .map_err(|error| refusal(&format!("the binary was not copied: {error}")))?;
         let code = walk(&drill, &wrapper, &control)?;
-        let calls = read(&trace);
+        let calls = read(&trace)?;
         println!("  {named} · {} calls · exit {code}", calls.len());
         if code != 0 {
             failed.push(format!("{named} (exit {code})"));
@@ -580,15 +580,33 @@ fn walk(drill: &Path, wrapper: &Path, control: &Path) -> Result<i32, String> {
 
 /// What the drill's niwa asked for. A trace file that is not there is
 /// a drill that asked for nothing, which the caller reports.
-fn read(trace: &Path) -> Vec<Traced> {
-    std::fs::read_to_string(trace).map_or_else(
-        |_| Vec::new(),
-        |held| {
-            held.lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
-                .collect()
-        },
-    )
+///
+/// A line that will not read back is a red gate, not a call dropped in
+/// silence: the trace is the runner's own wrapper writing, so a line it
+/// cannot parse is a bug in the harness, and a harvest that passed over
+/// it would call a drill clean on a trace it only partly read. This is
+/// the stance `calls::read` takes over the call ledger.
+fn read(trace: &Path) -> Result<Vec<Traced>, String> {
+    let held = match std::fs::read_to_string(trace) {
+        Ok(held) => held,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(refusal(&format!(
+                "{} could not be read: {error}",
+                trace.display()
+            )));
+        }
+    };
+    let mut traced = Vec::new();
+    for line in held.lines() {
+        traced.push(serde_json::from_str::<Traced>(line).map_err(|error| {
+            refusal(&format!(
+                "{} holds a line that is not a traced call: {error}",
+                trace.display()
+            ))
+        })?);
+    }
+    Ok(traced)
 }
 
 /// The shapes one machine's own call ledger holds, as the check above
@@ -880,6 +898,25 @@ mod tests {
             generalized("gui/501/id.saru.niwa", &[]),
             "gui/501/id.saru.niwa"
         );
+    }
+
+    /// A trace that is not there is a drill that asked for nothing; a
+    /// trace holding a line that will not read back is a red gate, not a
+    /// call passed over in silence.
+    #[test]
+    fn a_trace_is_absent_or_strict_never_partly_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("no-trace.jsonl");
+        assert!(read(&absent).unwrap().is_empty());
+
+        let good = dir.path().join("good.jsonl");
+        std::fs::write(&good, "{\"tool\":\"brew\",\"argv\":[\"install\"]}\n").unwrap();
+        assert_eq!(read(&good).unwrap().len(), 1);
+
+        let bad = dir.path().join("bad.jsonl");
+        std::fs::write(&bad, "not a traced call\n").unwrap();
+        let refusal = read(&bad).err().expect("a malformed trace is a Trouble");
+        assert!(refusal.contains("not a traced call"), "{refusal}");
     }
 
     /// The repository root, as `main.rs` fixes it.

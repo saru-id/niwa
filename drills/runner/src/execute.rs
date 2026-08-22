@@ -591,11 +591,23 @@ fn unfired(held: &str, declared: &[Behaving]) -> Option<Trouble> {
     if declared.is_empty() {
         return None;
     }
-    let fired: Vec<Call> = held
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Call>(line).ok())
-        .filter(|call| call.behavior.is_some())
-        .collect();
+    let mut fired: Vec<Call> = Vec::new();
+    for line in held.lines() {
+        // A ledger line the runner's own shim wrote that will not read
+        // back is a red gate, not a firing dropped in silence: dropping
+        // it could green a behavior that never fired. `calls::read`
+        // takes the same stance.
+        match serde_json::from_str::<Call>(line) {
+            Ok(call) if call.behavior.is_some() => fired.push(call),
+            Ok(_) => {}
+            Err(error) => {
+                return Some(Trouble::plain(
+                    format!("the call ledger holds a line that is not a call: {error}"),
+                    "every shim writes one whole line per call".to_string(),
+                ));
+            }
+        }
+    }
     let missing: Vec<String> = declared
         .iter()
         .filter(|held| {
@@ -699,9 +711,22 @@ fn violated(machine: &Machine) -> Option<Trouble> {
             ));
         }
     };
-    let mut refused = held
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Violation>(line).ok());
+    let mut refused = Vec::new();
+    for line in held.lines() {
+        // A violations line the shim wrote that will not read back is a
+        // Trouble, not a refusal dropped in silence: a step passing over
+        // one would call a refused call clean.
+        match serde_json::from_str::<Violation>(line) {
+            Ok(violation) => refused.push(violation),
+            Err(error) => {
+                return Some(Trouble::plain(
+                    format!("the violations log holds a line that is not a violation: {error}"),
+                    "the shim writes one whole line per refused call".to_string(),
+                ));
+            }
+        }
+    }
+    let mut refused = refused.into_iter();
     let first = refused.next()?;
     let more = refused.count();
     let asked = std::iter::once(first.tool.clone())
@@ -1643,6 +1668,23 @@ mod tests {
     #[test]
     fn a_scenario_that_declared_no_world_is_held_to_nothing() {
         assert!(unfired("", &[]).is_none());
+    }
+
+    /// A ledger line the shim wrote that will not read back is a red
+    /// gate, not a firing dropped in silence that could green a
+    /// behavior nothing reached.
+    #[test]
+    fn a_ledger_line_that_is_not_a_call_is_a_trouble() {
+        let trouble = unfired(
+            "this is not a call\n",
+            &[wound(Behavior::Hang, "install-formulae", 3)],
+        )
+        .unwrap();
+        assert!(
+            trouble.happened.contains("not a call"),
+            "{}",
+            trouble.happened
+        );
     }
 
     #[test]

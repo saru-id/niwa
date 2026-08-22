@@ -955,6 +955,30 @@ fn residue_of(header: &Table, id: &str) -> Result<Vec<Residue>, String> {
     Ok(left)
 }
 
+/// A boolean step field that must be spelled, read as `Option<bool>`
+/// so a missing one is caught rather than read as `false`.
+///
+/// `held` and `present` each choose between an assertion and its
+/// opposite: `false` reads `:lacks()` / `:absent()`. Deserialized as a
+/// bare `bool`, a step table that never set the field would take the
+/// `false` branch in silence and pass for the wrong reason. So the four
+/// questions: the step asserts about a place, the field says which way
+/// it must fall, none was found, and the fix is to write the assertion
+/// through its dialect verb so the field is set.
+fn flag(step: &Table, key: &str, whose: &str, id: &str) -> Result<bool, String> {
+    match step.get::<Option<bool>>(key) {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => Err(broke(
+            id,
+            &format!(
+                "{whose} sets no {key}, so which way it must fall is unsaid; \
+                 write it through its dialect verb rather than let {key} default to false"
+            ),
+        )),
+        Err(error) => Err(broke(id, &format!("{whose}: {key}: {error}"))),
+    }
+}
+
 fn step_of(step: &Table, id: &str) -> Result<Step, String> {
     let kind = text(step, "kind", "a step", id)?;
     match kind.as_str() {
@@ -963,16 +987,12 @@ fn step_of(step: &Table, id: &str) -> Result<Step, String> {
         "text" => Ok(Step::Text {
             path: text(step, "path", "a text assertion", id)?,
             needle: text(step, "needle", "a text assertion", id)?,
-            held: step
-                .get("held")
-                .map_err(|error| broke(id, &format!("a text assertion: {error}")))?,
+            held: flag(step, "held", "a text assertion", id)?,
         }),
         "tree" => Ok(Step::Tree {
             path: text(step, "path", "a tree assertion", id)?,
             needle: text(step, "needle", "a tree assertion", id)?,
-            held: step
-                .get("held")
-                .map_err(|error| broke(id, &format!("a tree assertion: {error}")))?,
+            held: flag(step, "held", "a tree assertion", id)?,
         }),
         "mode" => Ok(Step::Mode {
             path: text(step, "path", "a mode assertion", id)?,
@@ -980,9 +1000,7 @@ fn step_of(step: &Table, id: &str) -> Result<Step, String> {
         }),
         "file" => Ok(Step::File {
             path: text(step, "path", "a file assertion", id)?,
-            present: step
-                .get("present")
-                .map_err(|error| broke(id, &format!("a file assertion: {error}")))?,
+            present: flag(step, "present", "a file assertion", id)?,
         }),
         "dir" => Ok(Step::Dir {
             path: text(step, "path", "a directory assertion", id)?,
@@ -1411,6 +1429,25 @@ mod tests {
         };
         assert_eq!(path, "~/.hushlogin");
         assert!(!present);
+    }
+
+    /// A file step that never set `present` is refused, not read as
+    /// `:absent()`. A bare `bool` would take the false branch in
+    /// silence and pass the assertion for the wrong reason.
+    #[test]
+    fn a_file_step_missing_present_is_refused() {
+        let source = header("\tsteps = { { kind = \"file\", path = \"~/x\" } },");
+        let refused = refusal(&source);
+        assert!(refused.contains("no present"), "{refused}");
+    }
+
+    /// The same floor under a text assertion: a step that never said
+    /// which way `held` falls is refused, not read as `:lacks()`.
+    #[test]
+    fn a_text_step_missing_held_is_refused() {
+        let source = header("\tsteps = { { kind = \"text\", path = \"~/x\", needle = \"y\" } },");
+        let refused = refusal(&source);
+        assert!(refused.contains("no held"), "{refused}");
     }
 
     /// The scenario's own hand on the machine, in the file and in the
