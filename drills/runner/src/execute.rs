@@ -86,19 +86,6 @@ pub fn scenario(
     world: World,
     standing: crate::machine::Standing,
 ) -> Verdict {
-    let unbuilt = |happened: String| {
-        Failure {
-            id: scenario.id.clone(),
-            doing: "building the machine".to_string(),
-            trouble: Trouble::plain(
-                happened,
-                "every scenario runs on a machine of its own that it may throw away".to_string(),
-            ),
-            source: source.to_path_buf(),
-            machine: None,
-        }
-        .render()
-    };
     if let Some((doing, trouble)) = unrunnable(scenario, contracts, world) {
         return Verdict::judged(
             Failure {
@@ -113,7 +100,14 @@ pub fn scenario(
     }
     let behaviors = match contracts.behaviors(&scenario.world) {
         Ok(behaviors) => behaviors,
-        Err(happened) => return Verdict::judged(unbuilt(happened)),
+        Err(happened) => {
+            return Verdict::judged(unbuilt(
+                &scenario.id,
+                source,
+                "building the machine",
+                happened,
+            ));
+        }
     };
     let declared = behaviors.clone();
     let machine = match Machine::new(
@@ -126,9 +120,34 @@ pub fn scenario(
         standing,
     ) {
         Ok(machine) => machine,
-        Err(happened) => return Verdict::red(unbuilt(happened)),
+        Err(happened) => {
+            return Verdict::red(unbuilt(
+                &scenario.id,
+                source,
+                "building the machine",
+                happened,
+            ));
+        }
     };
     walk(scenario, source, machine, &declared, contracts)
+}
+
+/// One failure that stopped a scenario before or between its steps,
+/// rendered. `doing` is what the runner was at when it stopped: a
+/// machine that would not build, or one already built that would not
+/// answer.
+fn unbuilt(id: &str, source: &Path, doing: &str, happened: String) -> String {
+    Failure {
+        id: id.to_string(),
+        doing: doing.to_string(),
+        trouble: Trouble::plain(
+            happened,
+            "every scenario runs on a machine of its own that it may throw away".to_string(),
+        ),
+        source: source.to_path_buf(),
+        machine: None,
+    }
+    .render()
 }
 
 /// Every step in order, then the ledger, then the laws.
@@ -139,25 +158,21 @@ fn walk(
     declared: &[Behaving],
     contracts: &Contracts,
 ) -> Verdict {
-    let unbuilt = |happened: String| {
-        Failure {
-            id: scenario.id.clone(),
-            doing: "building the machine".to_string(),
-            trouble: Trouble::plain(
-                happened,
-                "every scenario runs on a machine of its own that it may throw away".to_string(),
-            ),
-            source: source.to_path_buf(),
-            machine: None,
-        }
-        .render()
-    };
     // One mark per step, and one before the first. Every law is a
     // diff between two of them, and `marks[n]` is the machine as step
     // n left it.
     let opening = match machine.mark() {
         Ok(mark) => mark,
-        Err(happened) => return Verdict::red(unbuilt(happened)),
+        // The machine is built by now; this mark is the runner reading
+        // it, so a failure here is a read and not a build.
+        Err(happened) => {
+            return Verdict::red(unbuilt(
+                &scenario.id,
+                source,
+                "reading the machine",
+                happened,
+            ));
+        }
     };
     let mut marks = vec![opening.held];
     // The operating system's own side of the mark taken last. A step
@@ -259,8 +274,22 @@ fn unproved(
     id: &str,
 ) -> Option<(String, Trouble)> {
     // A world that wounded nothing is a scenario proving whatever it
-    // would have proved anyway, and saying so on a green line.
-    if let Some(trouble) = unfired(&machine.ledger().unwrap_or_default(), declared) {
+    // would have proved anyway, and saying so on a green line. A ledger
+    // that could not be read is a Trouble, not an empty one that reads
+    // as a world where every wound stayed quiet.
+    let held = match machine.ledger() {
+        Ok(held) => held,
+        Err(happened) => {
+            return Some((
+                "reading the call ledger".to_string(),
+                Trouble::plain(
+                    happened,
+                    "the machine answers for the calls niwa made on it".to_string(),
+                ),
+            ));
+        }
+    };
+    if let Some(trouble) = unfired(&held, declared) {
         return Some(("the world this scenario declared".to_string(), trouble));
     }
     unheld(machine, contracts, id).map(|trouble| {
@@ -650,9 +679,19 @@ fn unheld(machine: &Machine, contracts: &Contracts, id: &str) -> Option<Trouble>
 /// it cannot fail the scenario itself; reading the file after every
 /// step is what pins a refusal to the step that caused it.
 fn violated(machine: &Machine) -> Option<Trouble> {
-    let held = machine
-        .text(&machine.control().join("violations.log"))
-        .ok()?;
+    let held = match machine.text(&machine.control().join("violations.log")) {
+        // No file is no violation. A read that failed for any other
+        // reason is a Trouble of its own: a step passing over an
+        // unreadable violations log would call a refused call clean.
+        Ok(None) => return None,
+        Ok(Some(held)) => held,
+        Err(happened) => {
+            return Some(Trouble::plain(
+                happened,
+                "a step is clean only once its violations log has been read".to_string(),
+            ));
+        }
+    };
     let mut refused = held
         .lines()
         .filter_map(|line| serde_json::from_str::<Violation>(line).ok());
@@ -884,12 +923,13 @@ fn run(
     let deadline = options.deadline.unwrap_or_else(|| machine.deadlines().run);
     if let Some(allowed) = options.kill {
         let printed = spawn::wounded(spawned, deadline, &machine.control())?;
-        wounded_where_it_says(
-            &machine.ledger().unwrap_or_default(),
-            &machine.control(),
-            at,
-            allowed,
-        )?;
+        let held = machine.ledger().map_err(|happened| {
+            Trouble::plain(
+                happened,
+                "a wounded run is judged on the calls its ledger holds".to_string(),
+            )
+        })?;
+        wounded_where_it_says(&held, &machine.control(), at, allowed)?;
         return Ok(printed);
     }
     let transcript = match &options.screen {
@@ -1151,12 +1191,20 @@ fn assert_dir(machine: &Machine, path: &str) -> Result<(), Trouble> {
 fn assert_text(machine: &Machine, path: &str, spelled: &str, held: bool) -> Result<(), Trouble> {
     let resolved = resolve(machine.home(), path)?;
     let needle = &needle(machine, spelled);
-    let text = machine.text(&resolved).map_err(|error| {
-        Trouble::plain(
-            format!("{path} could not be read: {error}"),
-            "the scenario asks what that file holds".to_string(),
-        )
-    })?;
+    let text = machine
+        .text(&resolved)
+        .map_err(|error| {
+            Trouble::plain(
+                format!("{path} could not be read: {error}"),
+                "the scenario asks what that file holds".to_string(),
+            )
+        })?
+        .ok_or_else(|| {
+            Trouble::plain(
+                format!("{path} is not there"),
+                "the scenario asks what that file holds".to_string(),
+            )
+        })?;
     if text.contains(needle.as_str()) == held {
         return Ok(());
     }

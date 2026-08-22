@@ -783,8 +783,10 @@ impl Machine {
         }
     }
 
-    /// What one file on the machine holds, as text.
-    pub fn text(&self, path: &Path) -> Result<String, String> {
+    /// What one file on the machine holds, or `None` when nothing
+    /// stands there. A read that failed for any other reason is the
+    /// error.
+    pub fn text(&self, path: &Path) -> Result<Option<String>, String> {
         match self.ask(&Request::Text {
             path: spelled(path),
         }) {
@@ -810,7 +812,7 @@ impl Machine {
         match self.ask(&Request::Ledger {
             control: spelled(&self.control()),
         }) {
-            Response::Ledger(held) => Ok(held),
+            Response::Ledger(held) => held,
             otherwise => Err(unanswered(&otherwise)),
         }
     }

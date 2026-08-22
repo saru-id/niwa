@@ -44,9 +44,15 @@ pub enum Request {
 pub enum Response {
     Mark(Result<Mark, String>),
     Stat(Result<Stat, String>),
-    Text(Result<String, String>),
+    /// The file's text, or `None` when nothing stands there. A read that
+    /// failed for any other reason is the error, not an empty answer.
+    Text(Result<Option<String>, String>),
     Holder(Result<Option<String>, String>),
-    Ledger(String),
+    /// The ledger, or the empty string when no shim has written one. A
+    /// read that failed for any other reason is the error, so a machine
+    /// that could not be read is never mistaken for one that stayed
+    /// quiet.
+    Ledger(Result<String, String>),
     /// The machine could not be asked at all. It is the transport's
     /// own answer, and never one this function gives.
     Unanswered(String),
@@ -291,10 +297,15 @@ const MODE: u32 = 0o7777;
 /// What a file holds. Bytes that are not UTF-8 are read lossily: the
 /// needles a scenario asks about are text, and text is what they are
 /// held against.
-fn text(path: &Path) -> Result<String, String> {
-    std::fs::read(path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .map_err(|error| error.to_string())
+fn text(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        // A file that is not there is not a read that failed: the caller
+        // reads its own meaning into an absent file, and a real read
+        // error must never reach it wearing that same answer.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{} could not be read: {error}", path.display())),
+    }
 }
 
 /// The first file under this directory holding the needle.
@@ -329,10 +340,16 @@ fn holder(place: &Path, needle: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-/// What niwa asked the machine for, as the shims wrote it. A ledger
-/// no shim has written yet is a machine that was asked for nothing.
-fn ledger(control: &Path) -> String {
-    std::fs::read_to_string(control.join("calls.log")).unwrap_or_default()
+/// What niwa asked the machine for, as the shims wrote it. A ledger no
+/// shim has written yet is a machine that was asked for nothing; a
+/// ledger that could not be read is the error, not that same quiet.
+fn ledger(control: &Path) -> Result<String, String> {
+    let path = control.join("calls.log");
+    match std::fs::read_to_string(&path) {
+        Ok(held) => Ok(held),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("{} could not be read: {error}", path.display())),
+    }
 }
 
 /// sha256, hex, the same digest niwa's own acknowledgements use.
@@ -633,6 +650,9 @@ mod tests {
         let machine = machine();
         let missing = machine.path().join("home/nothing-is-here");
         assert!(stat(&missing).is_err());
-        assert!(text(&missing).is_err());
+        // A file that is not there is not a read that failed: text
+        // tells the two apart so a caller reading its own meaning into
+        // an absent file never reads it into an unreadable one.
+        assert_eq!(text(&missing), Ok(None));
     }
 }
