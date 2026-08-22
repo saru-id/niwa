@@ -152,10 +152,36 @@ pub fn edit_domain(
     store: &std::path::Path,
     edit: impl FnOnce(&mut plist::Dictionary),
 ) -> Result<(), crate::error::Error> {
-    let mut root = plist::Value::from_file(store)
-        .ok()
-        .and_then(plist::Value::into_dictionary)
-        .unwrap_or_default();
+    // Three cases, kept apart on purpose. A read error, a parse
+    // error, and a non-dictionary plist must never collapse to an
+    // empty dictionary: `is_empty()` would then be true and the file
+    // below would be removed — deleting a domain niwa could not read.
+    // Only an absent file is an empty dictionary, because a write to a
+    // domain that does not exist yet is the legitimate first write.
+    let mut root = match plist::Value::from_file(store) {
+        Ok(value) => match value.into_dictionary() {
+            Some(dict) => dict,
+            None => {
+                return Err(crate::error::Error::apply(
+                    "reading the preference file",
+                    "the file is a plist but not a dictionary; refusing to touch it",
+                ));
+            }
+        },
+        Err(error)
+            if error
+                .as_io()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            plist::Dictionary::new()
+        }
+        Err(error) => {
+            return Err(crate::error::Error::apply(
+                "reading the preference file",
+                error,
+            ));
+        }
+    };
     edit(&mut root);
     if root.is_empty() {
         return match std::fs::remove_file(store) {
@@ -235,5 +261,58 @@ mod tests {
         })
         .unwrap();
         assert!(!store.exists());
+    }
+
+    /// An absent file is an empty dictionary, so a write that adds a
+    /// key stands up the file — the legitimate first write.
+    #[test]
+    fn an_edit_of_an_absent_domain_that_adds_a_key_writes_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("dev.drill.fresh.plist");
+        edit_domain(&store, |root| {
+            root.insert("size".to_string(), plist::Value::Integer(12.into()));
+        })
+        .unwrap();
+        let root = plist::Value::from_file(&store)
+            .unwrap()
+            .into_dictionary()
+            .unwrap();
+        assert_eq!(root.len(), 1);
+        assert!(root.contains_key("size"));
+    }
+
+    /// The blocker: a file niwa cannot parse is not an empty domain.
+    /// The edit is refused and the bytes are left exactly as found,
+    /// never removed.
+    #[test]
+    fn a_corrupt_plist_is_refused_and_left_standing() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("dev.drill.corrupt.plist");
+        std::fs::write(&store, b"this is not a plist at all").unwrap();
+        let result = edit_domain(&store, |root| {
+            root.clear();
+        });
+        assert!(result.is_err());
+        assert!(store.exists());
+        assert_eq!(
+            std::fs::read(&store).unwrap(),
+            b"this is not a plist at all"
+        );
+    }
+
+    /// A plist whose root is not a dictionary is not a preference
+    /// domain we know how to edit; it is refused and left standing.
+    #[test]
+    fn a_non_dictionary_plist_is_refused_and_left_standing() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = directory.path().join("dev.drill.array.plist");
+        plist::Value::Array(vec![plist::Value::Integer(1.into())])
+            .to_file_binary(&store)
+            .unwrap();
+        let result = edit_domain(&store, |root| {
+            root.clear();
+        });
+        assert!(result.is_err());
+        assert!(store.exists());
     }
 }
