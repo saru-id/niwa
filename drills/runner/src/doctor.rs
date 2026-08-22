@@ -707,6 +707,7 @@ fn reap(repo: &Path) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let mut failed = 0usize;
+    let mut swept = 0usize;
     for held in left {
         let mut taken = Vec::new();
         if held.running {
@@ -725,6 +726,7 @@ fn reap(repo: &Path) -> ExitCode {
                 let keys = repo.join(crate::real::UNDER).join("keys");
                 let _ = std::fs::remove_file(keys.join(&held.name));
                 let _ = std::fs::remove_file(keys.join(format!("{}.pub", held.name)));
+                swept += 1;
                 println!(
                     "\u{2713} {} \u{b7} taken away ({} GB freed)",
                     held.name, held.size
@@ -732,13 +734,27 @@ fn reap(repo: &Path) -> ExitCode {
             }
             Some(happened) => {
                 failed += 1;
-                println!(
-                    "{}",
-                    refusal(
-                        &format!("taking away {}", held.name),
-                        &happened,
-                        "run tart delete <name> by hand and fix what it says",
+                // A reap acts, so it never says nothing was touched. It
+                // says what it left: this clone stopped but standing,
+                // and the ones swept before it gone.
+                let left_behind = if held.running {
+                    format!("{} is stopped but still there", held.name)
+                } else {
+                    format!("{} is still there", held.name)
+                };
+                let swept_so_far = if swept == 0 {
+                    String::new()
+                } else {
+                    format!(
+                        ", and {swept} clone{} before it were taken away",
+                        if swept == 1 { "" } else { "s" }
                     )
+                };
+                println!(
+                    "\u{2717} taking away {}\n  {happened}\n  \
+                     run tart delete <name> by hand and fix what it says\n  \
+                     {left_behind}{swept_so_far}",
+                    held.name
                 );
             }
         }
@@ -751,8 +767,10 @@ fn reap(repo: &Path) -> ExitCode {
 }
 
 fn ran(argv: &[String]) -> Result<(), String> {
-    let transcript =
-        crate::spawn::piped(vm::tart(argv), None, ASK).map_err(|trouble| trouble.happened)?;
+    // A reap runs the same stop and delete a run's own teardown does,
+    // and is held to the same deadline: it is one operation.
+    let transcript = crate::spawn::piped(vm::tart(argv), None, vm::drive::TART)
+        .map_err(|trouble| trouble.happened)?;
     if transcript.code == 0 {
         return Ok(());
     }

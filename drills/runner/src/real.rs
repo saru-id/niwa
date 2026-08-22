@@ -17,7 +17,7 @@ use crate::execute::Verdict;
 use crate::images::Images;
 use crate::machine::{Guest, World};
 use crate::scenario::Scenario;
-use crate::vm::drive::{Permits, Pin, Running, keeps, named};
+use crate::vm::drive::{Permits, Pin, Running, keeps_machine, named};
 
 /// What the person asked for on the command line.
 pub struct Tier {
@@ -448,7 +448,7 @@ impl Run {
     ) -> Verdict {
         let unbooted = |happened: String| Verdict::unbooted(&scenario.id, source, &happened);
         if self.marked.is_some() {
-            return self.slotted(scenario, source, niwa, contracts);
+            return self.slotted(scenario, source, niwa, contracts, may_retry);
         }
         let Some(images) = &self.images else {
             return unbooted("the run read no images at all".to_string());
@@ -557,6 +557,7 @@ impl Run {
         source: &Path,
         niwa: &Path,
         contracts: &Contracts,
+        is_first_attempt: bool,
     ) -> Verdict {
         let unbuilt = |happened: String| Verdict::unbooted(&scenario.id, source, &happened);
         let (Some(marked), Some(churn)) = (self.marked.as_ref(), self.churn.as_ref()) else {
@@ -599,7 +600,13 @@ impl Run {
             self.world,
             crate::machine::Standing::Slot(slot),
         );
-        if matches!(verdict, Verdict::Red(_))
+        // A first attempt a fresh home is about to answer for leaves
+        // nothing behind. Copying its artifacts would overwrite the
+        // ones the retry leaves, and the report a person reads after a
+        // retry is the second home's.
+        let retrying = is_first_attempt && matches!(&verdict, Verdict::Red(red) if red.may_retry);
+        if !retrying
+            && matches!(verdict, Verdict::Red(_))
             && let Err(happened) = copied(
                 &places,
                 &Path::new(crate::REPO).join(UNDER).join(&scenario.id),
@@ -615,7 +622,7 @@ impl Run {
     /// is about to be judged again on a fresh one does not: the report
     /// a person reads after a retry is the second machine's, so the
     /// second machine is the one that has to be standing.
-    fn keeps(&self, green: bool, may_retry: bool) -> bool {
+    fn keeps(&self, green: bool, is_first_attempt: bool) -> bool {
         let mut kept = self
             .kept
             .lock()
@@ -623,7 +630,7 @@ impl Run {
         let first = !*kept;
         // A machine a fresh one is about to be judged in place of
         // keeps nothing, whatever else is true of it.
-        let keeping = !may_retry && keeps(green, first, self.keep);
+        let keeping = !is_first_attempt && keeps_machine(green, first, self.keep);
         if keeping {
             *kept = true;
         }

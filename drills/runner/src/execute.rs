@@ -662,7 +662,14 @@ fn unheld(machine: &Machine, contracts: &Contracts, id: &str) -> Option<Trouble>
         Ok(exempt) => exempt,
         Err(happened) => return unread(happened),
     };
-    let shapes = crate::harvest::folded(&ledger, contracts, id);
+    // The machine's own root and home are a fresh path each run, so a
+    // ledger word holding one is generalized against it the way a
+    // sandbox path is.
+    let varying = [
+        machine.root().display().to_string(),
+        machine.home().display().to_string(),
+    ];
+    let shapes = crate::harvest::folded(&ledger, contracts, id, &varying);
     crate::harvest::unaccounted(&shapes, &exempt).map(|stray| Trouble {
         origin: Origin::Judged,
         happened: stray.happened(),
@@ -1059,10 +1066,36 @@ fn wounded_where_it_says(
 /// it is the publication claim itself. A scenario that installs the
 /// artifact a person downloads holds what came down against it.
 fn needle(machine: &Machine, text: &str) -> String {
-    let held = text.replace("~/", &format!("{}/", machine.home().display()));
+    homed(machine, text, machine.home())
+}
+
+/// This needle with `~/` expanded to a home spelled the given way, and
+/// `[version]` to the release under test.
+fn homed(machine: &Machine, text: &str, home: &Path) -> String {
+    let held = text.replace("~/", &format!("{}/", home.display()));
     match machine.release() {
         Some(release) => held.replace(VERSION, &release.version),
         None => held,
+    }
+}
+
+/// Does this text hold what the scenario spelled?
+///
+/// niwa writes a path under the home the way `~` expanded, and on macOS
+/// a temporary home stands under the `/var` that resolves to
+/// `/private/var`. Which spelling niwa wrote is niwa's, so the text is
+/// searched for both: the raw home and, where it differs, the
+/// canonicalized one `scrubbed` reads back.
+fn holds_needle(machine: &Machine, text: &str, spelled: &str) -> bool {
+    let raw = needle(machine, spelled);
+    if text.contains(raw.as_str()) {
+        return true;
+    }
+    match machine.home().canonicalize() {
+        Ok(canonical) if canonical != machine.home() => {
+            text.contains(homed(machine, spelled, &canonical).as_str())
+        }
+        _ => false,
     }
 }
 
@@ -1084,7 +1117,7 @@ fn showed(
     for (needles, wanted) in [(contains, true), (lacks, false)] {
         for spelled in needles {
             let needle = &needle(machine, spelled);
-            if text.contains(needle.as_str()) == wanted {
+            if holds_needle(machine, text, spelled) == wanted {
                 continue;
             }
             let (happened, expected) = if wanted {
@@ -1216,7 +1249,7 @@ fn assert_text(machine: &Machine, path: &str, spelled: &str, held: bool) -> Resu
                 "the scenario asks what that file holds".to_string(),
             )
         })?;
-    if text.contains(needle.as_str()) == held {
+    if holds_needle(machine, &text, spelled) == held {
         return Ok(());
     }
     Err(Trouble {
@@ -1414,6 +1447,21 @@ mod tests {
             needle(&machine, "~/.local/bin/sync-notes"),
             format!("{home}/.local/bin/sync-notes")
         );
+        // The text is searched for the home as niwa may write it: the
+        // raw spelling, and the canonicalized one macOS resolves `/var`
+        // to under `/private/var`.
+        let canonical = machine.home().canonicalize().unwrap();
+        assert!(holds_needle(
+            &machine,
+            &format!("{}/.local/bin/x", canonical.display()),
+            "~/.local/bin/x"
+        ));
+        assert!(holds_needle(
+            &machine,
+            &format!("{home}/.local/bin/x"),
+            "~/.local/bin/x"
+        ));
+        assert!(!holds_needle(&machine, "/elsewhere/x", "~/.local/bin/x"));
         assert_eq!(
             needle(&machine, "<integer>900</integer>"),
             "<integer>900</integer>"

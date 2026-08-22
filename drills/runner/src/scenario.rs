@@ -585,11 +585,27 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
             windowed(*window, count, "a calls window", id)?;
         }
     }
+    let world = world_of(header, steps.len(), id)?;
+    // A hung tool waits past every deadline the stub world allows, and
+    // no further: a hang scenario proves niwa stops waiting at its own
+    // clock, which is a claim only the stub world can hold. A real
+    // machine's deadlines are longer than the wait, so the same
+    // scenario there would never see the hang.
+    if only.holds(crate::machine::World::Real)
+        && world
+            .iter()
+            .any(|binding| matches!(binding.behavior, Behavior::Hang))
+    {
+        return Err(broke(
+            id,
+            "a hang behavior is the stub world's; the scenario needs only = \"stub\"",
+        ));
+    }
     Ok(Scenario {
         id: id.to_string(),
         base,
         only,
-        world: world_of(header, steps.len(), id)?,
+        world,
         cites,
         needs,
         knobs: knobs_of(header, id)?,
@@ -1290,11 +1306,25 @@ fn duration_of(spelled: &str, id: &str) -> Result<Duration, String> {
             &format!("the deadline \"{spelled}\" is not <n>s or <n>ms"),
         )
     };
+    // A deadline is added to a clock, and a clock plus a duration near
+    // the top of its range panics. No real deadline is longer than a
+    // day, so one that is has miscounted, and it is refused here rather
+    // than left to overflow the first `Instant` it reaches.
+    let measured = |held: Duration| {
+        if held > LONGEST {
+            return Err(broke(
+                id,
+                &format!("the deadline \"{spelled}\" is longer than a day"),
+            ));
+        }
+        Ok(held)
+    };
     if let Some(number) = spelled.strip_suffix("ms") {
         return number
             .parse()
             .map(Duration::from_millis)
-            .map_err(|_| unmeasured());
+            .map_err(|_| unmeasured())
+            .and_then(measured);
     }
     spelled
         .strip_suffix('s')
@@ -1302,7 +1332,13 @@ fn duration_of(spelled: &str, id: &str) -> Result<Duration, String> {
         .parse()
         .map(Duration::from_secs)
         .map_err(|_| unmeasured())
+        .and_then(measured)
 }
+
+/// Past any real deadline a drill names and far below where a clock
+/// plus a duration overflows. The installer's own longest wait is an
+/// hour; a day is past every deadline and short of a panic.
+const LONGEST: Duration = Duration::from_hours(24);
 
 #[cfg(test)]
 mod tests {

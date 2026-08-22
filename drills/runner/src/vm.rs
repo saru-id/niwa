@@ -255,7 +255,7 @@ pub mod drive {
     /// A machine another one is about to answer for is `real.rs`'s
     /// own case, and it keeps nothing: the report a person reads
     /// after a retry is the second machine's.
-    pub const fn keeps(green: bool, first: bool, all: bool) -> bool {
+    pub const fn keeps_machine(green: bool, first: bool, all: bool) -> bool {
         !green && (first || all)
     }
 
@@ -275,8 +275,10 @@ pub mod drive {
 
     /// How long one `tart` invocation that is not a boot may take. A
     /// clone is copy on write and a delete unlinks; a minute is far
-    /// past either and ends a tart that has wedged.
-    const TART: Duration = Duration::from_mins(1);
+    /// past either and ends a tart that has wedged. `doctor --reap`
+    /// runs the same stop and delete and holds them to the same number:
+    /// it is one operation whoever runs it.
+    pub const TART: Duration = Duration::from_mins(1);
 
     /// How often the runner knocks on the guest's ssh port. A boot is
     /// minutes long, so a second between knocks costs nothing and
@@ -865,10 +867,10 @@ pub mod drive {
         /// keeps every machine.
         #[test]
         fn the_first_failure_of_a_run_is_the_one_that_is_kept() {
-            assert!(keeps(false, true, false));
-            assert!(!keeps(false, false, false));
-            assert!(keeps(false, false, true));
-            assert!(!keeps(true, true, true));
+            assert!(keeps_machine(false, true, false));
+            assert!(!keeps_machine(false, false, false));
+            assert!(keeps_machine(false, false, true));
+            assert!(!keeps_machine(true, true, true));
         }
 
         /// What a failure leaves is archived by the guest's own login

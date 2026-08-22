@@ -45,10 +45,11 @@ const REFUSED: u8 = 121;
 /// and a write this size lands whole.
 const LINE_LIMIT: usize = 4096;
 
-/// How long a hanging tool waits. It is longer than any deadline a
-/// drill machine allows, so a hang ends at niwa's own clock and never
-/// at the shim running out of patience.
-const HANG: Duration = Duration::from_mins(1);
+/// How long a hanging tool waits. A hang scenario is the stub world's,
+/// so this is past every deadline the stub world allows: its longest is
+/// the one-minute install, and ninety seconds is past it. A hang ends
+/// at niwa's own clock, never at the shim running out of patience.
+const HANG: Duration = Duration::from_secs(90);
 
 fn main() -> ExitCode {
     let mut given = std::env::args();

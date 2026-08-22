@@ -63,6 +63,9 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Resu
     let mut shapes: Vec<Shape> = Vec::new();
     let mut silent: Vec<String> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
+    // The harvest machine's own root is a fresh temporary path each run,
+    // the same as the sandbox paths inside it.
+    let varying = [root.path().display().to_string()];
     for drill in drills()? {
         let named = drill
             .file_stem()
@@ -87,7 +90,7 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Resu
             silent.push(named.clone());
         }
         for call in calls {
-            fold(&mut shapes, call, &named);
+            fold(&mut shapes, call, &named, &varying);
         }
     }
     for shape in &mut shapes {
@@ -589,7 +592,12 @@ fn read(trace: &Path) -> Vec<Traced> {
 /// A call the scenario's own hand made is left out by `calls::read`
 /// before this sees it: what the scenario did to the machine around
 /// niwa is the scenario's, and no contract answers for it.
-pub fn folded(ledger: &[crate::inventory::Call], contracts: &Contracts, from: &str) -> Vec<Shape> {
+pub fn folded(
+    ledger: &[crate::inventory::Call],
+    contracts: &Contracts,
+    from: &str,
+    varying: &[String],
+) -> Vec<Shape> {
     let mut shapes = Vec::new();
     for call in ledger {
         fold(
@@ -599,6 +607,7 @@ pub fn folded(ledger: &[crate::inventory::Call], contracts: &Contracts, from: &s
                 argv: call.argv.clone(),
             },
             from,
+            varying,
         );
     }
     for shape in &mut shapes {
@@ -607,8 +616,12 @@ pub fn folded(ledger: &[crate::inventory::Call], contracts: &Contracts, from: &s
     shapes
 }
 
-fn fold(shapes: &mut Vec<Shape>, call: Traced, drill: &str) {
-    let argv: Vec<String> = call.argv.iter().map(|word| generalized(word)).collect();
+fn fold(shapes: &mut Vec<Shape>, call: Traced, drill: &str, varying: &[String]) {
+    let argv: Vec<String> = call
+        .argv
+        .iter()
+        .map(|word| generalized(word, varying))
+        .collect();
     if let Some(held) = shapes
         .iter_mut()
         .find(|held| held.tool == call.tool && held.argv == argv)
@@ -633,7 +646,12 @@ fn fold(shapes: &mut Vec<Shape>, call: Traced, drill: &str) {
 /// different on the next run. Everything else is left as it was read:
 /// which words are placeholders is a judgment, made once, in the
 /// review that turns a proposal into a contract.
-fn generalized(word: &str) -> String {
+///
+/// `varying` is the machine's own root and home, which are a fresh path
+/// on every run the way a sandbox is. On a runner the home is
+/// `/Users/runner`, which no temporary prefix covers, so a word holding
+/// it is generalized against it too.
+fn generalized(word: &str, varying: &[String]) -> String {
     for temporary in [
         "/private/var/folders/",
         "/var/folders/",
@@ -641,6 +659,13 @@ fn generalized(word: &str) -> String {
         "/tmp/",
     ] {
         if let Some(at) = word.find(temporary) {
+            return format!("{}{{path}}", &word[..at]);
+        }
+    }
+    for place in varying {
+        if !place.is_empty()
+            && let Some(at) = word.find(place.as_str())
+        {
             return format!("{}{{path}}", &word[..at]);
         }
     }
@@ -823,17 +848,32 @@ mod tests {
 
     #[test]
     fn a_sandbox_path_is_proposed_as_a_placeholder() {
-        assert_eq!(generalized("/var/folders/ab/cd/T/tmp.9/home"), "{path}");
         assert_eq!(
-            generalized("--prefix=/private/var/folders/ab/brew"),
+            generalized("/var/folders/ab/cd/T/tmp.9/home", &[]),
+            "{path}"
+        );
+        assert_eq!(
+            generalized("--prefix=/private/var/folders/ab/brew", &[]),
+            "--prefix={path}"
+        );
+        // The machine's own home is generalized against too: on a
+        // runner it is `/Users/runner`, which no temporary prefix holds.
+        assert_eq!(
+            generalized(
+                "--prefix=/Users/runner/work/niwa/root",
+                &["/Users/runner/work/niwa".to_string()]
+            ),
             "--prefix={path}"
         );
     }
 
     #[test]
     fn every_other_word_is_left_for_a_person_to_judge() {
-        assert_eq!(generalized("install"), "install");
-        assert_eq!(generalized("gui/501/id.saru.niwa"), "gui/501/id.saru.niwa");
+        assert_eq!(generalized("install", &[]), "install");
+        assert_eq!(
+            generalized("gui/501/id.saru.niwa", &[]),
+            "gui/501/id.saru.niwa"
+        );
     }
 
     /// The repository root, as `main.rs` fixes it.
@@ -936,7 +976,7 @@ mod tests {
     #[test]
     fn a_ledger_naming_a_tool_nothing_holds_is_unaccounted() {
         let ledger = [asked("uname", &["-m"]), asked("notarytool", &["submit"])];
-        let shapes = folded(&ledger, &contracts(), "a-scenario");
+        let shapes = folded(&ledger, &contracts(), "a-scenario", &[]);
         let stray = unaccounted(&shapes, &[]).unwrap();
         let happened = stray.happened();
         assert!(
@@ -953,7 +993,7 @@ mod tests {
     #[test]
     fn a_ledger_holding_only_written_down_shapes_is_accounted_for() {
         let ledger = [asked("rustup", &["component", "list", "--installed"])];
-        let shapes = folded(&ledger, &contracts(), "a-scenario");
+        let shapes = folded(&ledger, &contracts(), "a-scenario", &[]);
         let exempt = crate::exempt::load(&Path::new(REPO).join(crate::exempt::LIST)).unwrap();
         assert!(unaccounted(&shapes, &exempt).is_none());
         assert!(unaccounted(&shapes, &[]).is_some());
