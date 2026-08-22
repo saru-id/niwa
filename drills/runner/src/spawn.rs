@@ -23,6 +23,12 @@ pub struct Transcript {
     pub code: i32,
 }
 
+/// How long a local command the runner questions may take. A `tart
+/// list`, a `df`, an account-database read, a version print: each runs
+/// on this computer and answers in well under a second, so thirty
+/// seconds is far past any of them and ends one that has wedged.
+pub const ASKING: Duration = Duration::from_secs(30);
+
 /// A command that ended badly, in the two ways it can.
 ///
 /// Either it never ran — `happened` says why, and there is no code or

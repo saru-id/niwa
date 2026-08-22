@@ -727,10 +727,6 @@ const SHIM: &str = "niwa-drill-shim";
 /// rather than as a document to parse whole.
 pub const RAN: &str = "ran.json";
 
-/// How long `tart --version` may take. It prints a word and exits, so
-/// thirty seconds is far past that and ends a tart that has wedged.
-const ASKING: Duration = Duration::from_secs(30);
-
 /// The version tart answered with.
 ///
 /// `doctor` holds it against the pin. A run records what it was
@@ -747,15 +743,19 @@ fn tart() -> Result<String, String> {
             ),
         )
     };
-    crate::spawn::ran(crate::vm::tart(&crate::vm::version()), None, ASKING)
-        .map(|text| crate::vm::spoken(&text))
-        .map_err(|failed| {
-            if failed.happened.is_empty() {
-                unread(&format!("tart exited {}", failed.code))
-            } else {
-                unread(&failed.happened)
-            }
-        })
+    crate::spawn::ran(
+        crate::vm::tart(&crate::vm::version()),
+        None,
+        crate::spawn::ASKING,
+    )
+    .map(|text| crate::vm::spoken(&text))
+    .map_err(|failed| {
+        if failed.happened.is_empty() {
+            unread(&format!("tart exited {}", failed.code))
+        } else {
+            unread(&failed.happened)
+        }
+    })
 }
 
 fn unlaid(detail: &str) -> String {

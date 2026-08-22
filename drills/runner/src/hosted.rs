@@ -19,7 +19,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The environment, as the marker reads it.
 pub type Facts = BTreeMap<String, String>;
@@ -70,11 +69,6 @@ pub fn environment() -> Facts {
     std::env::vars().collect()
 }
 
-/// How long the account database may take to answer. Two commands
-/// that read a local database and print one line each; ten seconds is
-/// far past either and ends one that wedged.
-const ASKING: Duration = Duration::from_secs(10);
-
 /// The home this machine's account database holds for the account this
 /// process runs as.
 ///
@@ -103,7 +97,7 @@ pub fn passwd() -> Result<PathBuf, String> {
 fn asked(program: &str, args: &[&str]) -> Result<String, String> {
     let mut command = std::process::Command::new(program);
     command.args(args);
-    crate::spawn::ran(command, None, ASKING)
+    crate::spawn::ran(command, None, crate::spawn::ASKING)
         .map(|text| text.trim().to_string())
         .map_err(|failed| {
             if failed.happened.is_empty() {

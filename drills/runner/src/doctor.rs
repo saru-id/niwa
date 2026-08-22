@@ -15,17 +15,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
 
 use crate::images::{FILE, Images, STAMP};
 use crate::report::refusal;
 use crate::vm;
 use crate::vm::drive::Unbooted;
-
-/// How long one reading of this computer may take. `tart list` walks
-/// the image store and `df` asks the kernel; thirty seconds is far
-/// past either and ends a tart that has wedged.
-pub const ASK: Duration = Duration::from_secs(30);
 
 /// What one check found.
 enum Found {
@@ -153,7 +147,8 @@ pub fn stamp(repo: &Path, state: &str) -> ExitCode {
 /// argv was written against.
 fn version() -> Found {
     let doing = "checking the version of tart";
-    let Ok(transcript) = crate::spawn::piped(vm::tart(&vm::version()), None, ASK) else {
+    let Ok(transcript) = crate::spawn::piped(vm::tart(&vm::version()), None, crate::spawn::ASKING)
+    else {
         return Found::Ill(refusal(
             doing,
             "tart did not run; nothing on the PATH answers to that name",
@@ -243,7 +238,7 @@ fn present(images: &Images, repo: &Path, machines: &[vm::Listed]) -> Vec<Found> 
 fn room() -> Found {
     let doing = "checking the disk against the real-world budget";
     let store = store();
-    let Ok(transcript) = crate::spawn::piped(df(&store), None, ASK) else {
+    let Ok(transcript) = crate::spawn::piped(df(&store), None, crate::spawn::ASKING) else {
         return Found::Ill(refusal(
             doing,
             "df did not run",
@@ -680,7 +675,7 @@ fn responsible() -> Option<String> {
     // bound of a dozen is far past any real one and ends a loop a
     // reused pid could otherwise make.
     for _ in 0..12 {
-        let transcript = crate::spawn::piped(ps(pid), None, ASK).ok()?;
+        let transcript = crate::spawn::piped(ps(pid), None, crate::spawn::ASKING).ok()?;
         let held = transcript.text.trim();
         let (parent, command) = held.split_once(char::is_whitespace)?;
         if let Some((bundle, _)) = command.split_once(".app/") {
@@ -710,21 +705,22 @@ fn ps(pid: u32) -> std::process::Command {
 /// Every machine this computer holds, image and clone alike.
 fn machines() -> Result<Vec<vm::Listed>, String> {
     let doing = "reading the machines on this computer";
-    let printed = crate::spawn::ran(vm::tart(&vm::list()), None, ASK).map_err(|failed| {
-        if failed.happened.is_empty() {
-            refusal(
-                doing,
-                &format!("tart list exited {}", failed.code),
-                "run tart list by hand and fix what it says",
-            )
-        } else {
-            refusal(
-                doing,
-                "tart did not run; nothing on the PATH answers to that name",
-                "install it with brew install cirruslabs/cli/tart",
-            )
-        }
-    })?;
+    let printed =
+        crate::spawn::ran(vm::tart(&vm::list()), None, crate::spawn::ASKING).map_err(|failed| {
+            if failed.happened.is_empty() {
+                refusal(
+                    doing,
+                    &format!("tart list exited {}", failed.code),
+                    "run tart list by hand and fix what it says",
+                )
+            } else {
+                refusal(
+                    doing,
+                    "tart did not run; nothing on the PATH answers to that name",
+                    "install it with brew install cirruslabs/cli/tart",
+                )
+            }
+        })?;
     vm::listed(&printed)
         .map_err(|happened| refusal(doing, &happened, "run tart list --format json by hand"))
 }

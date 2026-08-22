@@ -192,7 +192,7 @@ fn spoken(moved: &[crate::laws::snapshot::Change], attributed: &Attributed) -> V
 fn shell() -> Result<(), String> {
     let mut command = std::process::Command::new("/bin/zsh");
     command.args(["-lc", "true"]);
-    crate::spawn::piped(command, None, crate::doctor::ASK)
+    crate::spawn::piped(command, None, crate::spawn::ASKING)
         .map(|_| ())
         .map_err(|trouble| {
             refusal(
