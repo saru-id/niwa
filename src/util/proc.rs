@@ -112,13 +112,42 @@ impl Drain {
 /// grandchild forfeits the tail instead of the run.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
+/// Shorten a deadline by the testing-tier cap, but only in a debug
+/// build. `debug_build` is the whole of the difference between the two
+/// paths, split out from the environment read so a test can prove the
+/// released path ignores the variable without rebuilding in release
+/// mode. A released niwa passes `false` and the caller's deadline
+/// stands.
+fn capped_when(
+    deadline: Duration,
+    spelled: Option<&std::ffi::OsStr>,
+    debug_build: bool,
+) -> Duration {
+    if debug_build {
+        crate::util::cap(deadline, spelled)
+    } else {
+        deadline
+    }
+}
+
 /// The one deadline a test may shorten. A batch install is allowed
 /// thirty minutes and an editor session a day, so a test that proves
 /// niwa survives a wedged tool cannot wait the real clock out. The
 /// variable belongs to the testing tiers; `docs/testing.md` names it.
-/// Every child waits under it but one, and `bounded_tty` says why.
+///
+/// A released niwa never applies it: a short cap turns `niwa check`
+/// into a rubber stamp (a killed `luau-analyze` reads as "not
+/// installed" and the run exits 0) and downgrades secret resolution
+/// from the keychain to a repo file. The drills run the debug binary
+/// (`target/debug/niwa`), so the testing tiers keep the knob.
+///
+/// Every child waits under it but one, and `interactive` says why.
 fn capped(deadline: Duration) -> Duration {
-    crate::util::cap(deadline, std::env::var_os("NIWA_DEADLINE_CAP").as_deref())
+    capped_when(
+        deadline,
+        std::env::var_os("NIWA_DEADLINE_CAP").as_deref(),
+        cfg!(debug_assertions),
+    )
 }
 
 /// Poll one child to completion under its deadline, with the cap a
@@ -209,13 +238,19 @@ pub fn bounded_tty(program: &str, args: &[&str], deadline: Duration) -> Option<i
 /// Run a program that owns the terminal — the one shape an $EDITOR
 /// session can take. The deadline exists because every child gets
 /// one; a day covers any editing session that is still a session.
+///
+/// The cap does not reach here, `wait_until` in place of
+/// `wait_deadline`. A person editing their config is not a wedged
+/// tool: a cap short enough to prove niwa survives a hang would kill
+/// the editor out from under them, and that is damage to their work
+/// rather than a timeout to walk away from.
 pub fn interactive(program: &str, args: &[&str]) -> Option<i32> {
     let mut child = Command::new(resolve(program)?)
         .args(args)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .spawn()
         .ok()?;
-    wait_deadline(
+    wait_until(
         &mut child,
         Duration::from_hours(24),
         Duration::from_millis(50),
@@ -361,6 +396,23 @@ mod tests {
             half_hour
         );
         assert_eq!(crate::util::cap(half_hour, Some(OsStr::new(""))), half_hour);
+    }
+
+    #[test]
+    fn a_release_build_ignores_the_deadline_cap() {
+        use std::ffi::OsStr;
+        let half_hour = Duration::from_mins(30);
+        // A released niwa (debug_build = false): the variable is inert,
+        // the caller's own deadline stands however short the cap names.
+        assert_eq!(
+            capped_when(half_hour, Some(OsStr::new("5s")), false),
+            half_hour
+        );
+        // The testing tiers (debug_build = true): the cap shortens.
+        assert_eq!(
+            capped_when(half_hour, Some(OsStr::new("5s")), true),
+            Duration::from_secs(5)
+        );
     }
 
     #[test]

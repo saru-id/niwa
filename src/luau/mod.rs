@@ -30,9 +30,29 @@ impl Default for Limits {
     /// The one place that reads `NIWA_SCRIPT_CAP`. What the value does
     /// is all in `within`, where a test hands one in without touching
     /// the environment every other test runs under.
+    ///
+    /// A released niwa ignores the variable: a short cap downgrades
+    /// secret resolution from the keychain to a repo file and turns the
+    /// plan pass into a rubber stamp, and that knob must not exist in a
+    /// shipped binary. The drills run the debug binary, so the testing
+    /// tiers keep it.
     fn default() -> Self {
-        Self::within(std::env::var_os("NIWA_SCRIPT_CAP").as_deref())
+        Self::within(cap_in_build(
+            std::env::var_os("NIWA_SCRIPT_CAP").as_deref(),
+            cfg!(debug_assertions),
+        ))
     }
+}
+
+/// The cap the environment names, but only in a debug build.
+/// `debug_build` is the whole of the difference, split from the
+/// environment read so a test can prove a released niwa returns
+/// nothing here whatever the variable holds.
+const fn cap_in_build(
+    spelled: Option<&std::ffi::OsStr>,
+    debug_build: bool,
+) -> Option<&std::ffi::OsStr> {
+    if debug_build { spelled } else { None }
 }
 
 impl Limits {
@@ -199,6 +219,18 @@ mod tests {
             Duration::from_millis(800)
         );
         assert_eq!(Limits::within(None).time, Duration::from_secs(10));
+    }
+
+    /// A released niwa ignores `NIWA_SCRIPT_CAP` however it is spelled;
+    /// the testing tiers, built with debug assertions, read it.
+    #[test]
+    fn a_release_build_ignores_the_script_cap() {
+        use std::ffi::OsStr;
+        assert_eq!(cap_in_build(Some(OsStr::new("800ms")), false), None);
+        assert_eq!(
+            cap_in_build(Some(OsStr::new("800ms")), true),
+            Some(OsStr::new("800ms"))
+        );
     }
 
     #[test]
