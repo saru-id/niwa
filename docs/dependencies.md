@@ -87,8 +87,8 @@ pinned in place of what it weighs. For the crates in the dependency graph,
   yourself is the mistake. age is a small, audited format built for
   exactly this shape of problem.
 - Maintenance: the reference Rust implementation, actively maintained.
-- Weight: the largest tree here (curve and AEAD crates, BSD-3-Clause
-  dalek crates among them), all pure Rust.
+- Weight: the largest tree here (curve, AEAD and post-quantum key
+  exchange crates, BSD-3-Clause dalek crates among them), all pure Rust.
 - License: MIT OR Apache-2.0; curve25519-dalek and friends BSD-3-Clause.
 
 ### jiff

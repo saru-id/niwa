@@ -7,6 +7,12 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+ignore = [
+    # basic-toml reads age's translation config inside age's build-time
+    # macros. It is not linked into niwa and reads nothing a person
+    # supplies. The latest age release still depends on it.
+    { id = "RUSTSEC-2026-0374", reason = "unmaintained, build-time only, under age's translation macros" },
+]
 
 [licenses]
 allow = [

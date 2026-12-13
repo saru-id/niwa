@@ -149,6 +149,13 @@ pub fn identity(paths: &Paths) -> Result<age::x25519::Identity, Error> {
             });
         }
     }
+    // The sealing key stays X25519. A key of another kind is a
+    // different key file and a different recipient in every sealed
+    // archive, which is a change to the design and not to this call.
+    #[allow(
+        deprecated,
+        reason = "age deprecates new X25519 keys in favor of post-quantum ones; the design names X25519"
+    )]
     let identity = age::x25519::Identity::generate();
     std::fs::create_dir_all(&paths.state)
         .map_err(|error| Error::apply("creating the state directory", error))?;
