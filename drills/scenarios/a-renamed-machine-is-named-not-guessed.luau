@@ -58,12 +58,14 @@ return scenario {
 
 		-- 6 · the note is on stdout. The pseudo-terminal merges the two
 		--     streams, so this step runs the same niwa on pipes and
-		--     reads stdout alone. Its file lives outside the home,
-		--     where no law reads it. The old stamp still carries this
-		--     machine's id, so this apply says it again.
-		sh [[niwa apply --yes >"$TMPDIR/rename" 2>/dev/null
+		--     reads stdout alone. The stamp step 5 wrote under the new
+		--     name goes first, so this apply starts where that one
+		--     did: one stamp, under the old name, carrying this
+		--     machine's id. Its file lives outside the home, where no
+		--     law reads it.
+		sh [[rm "$HOME/.config/niwa/state/drillhost.toml" || exit 1
+			niwa apply --yes >"$TMPDIR/rename" 2>/dev/null
 			test "$?" -eq 0 || exit 1
-			grep -q 'oldbox' "$TMPDIR/rename" || exit 1
-			grep -q 'drillhost' "$TMPDIR/rename"]],
+			grep -qF 'this machine was "oldbox", now "drillhost"' "$TMPDIR/rename"]],
 	},
 }
