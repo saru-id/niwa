@@ -15,11 +15,15 @@
 -- directory.
 --
 -- What /Library holds is the developer's own disk, so the plan after
--- the apply reads the real /Library/Preferences. The firewall domain
--- is pending wherever its plist does not already say 1. The rosetta
--- run is pending only where rosetta is absent. The plan read is never
--- held to the rosetta line either way. --no-privileged leaves both as
--- they are, and the run never reaches softwareupdate.
+-- the apply reads the real /Library/Preferences. A domain there is
+-- pending wherever its plist does not already hold the module's value:
+-- the firewall's is, on a disk with no firewall plist. The rosetta run
+-- is pending only where rosetta is absent. The plan read is never held
+-- to the rosetta line either way. --no-privileged leaves all of them
+-- as they are, and the run never reaches softwareupdate. On a disk
+-- where every /Library value already holds and rosetta stands, nothing
+-- is pending, the plan exits 0, and step 9 is red, as the shell drill
+-- was.
 --
 -- The release asset this world serves is a bare binary. The unpack of
 -- a tarball is held by the cargo test
@@ -129,12 +133,11 @@ return scenario {
 		run "niwa apply --yes --no-privileged",
 
 		-- 9 · 10.4a, 10.4b, 10.4c · the plan on pipes, read on stdout
-		--     alone. Pending work remains, the firewall domain under
-		--     /Library is part of it, and nothing the apply could do is
-		--     left.
+		--     alone. Pending work remains, a /Library domain is part of
+		--     it, and nothing the apply could do is left.
 		sh [[niwa plan >"$TMPDIR/pending" 2>"$TMPDIR/pending-err"
 			test "$?" -eq 2 || exit 1
-			grep -qF '/Library/Preferences/com.apple.alf globalstate' "$TMPDIR/pending" || exit 1
+			grep -qF '/Library/Preferences/' "$TMPDIR/pending" || exit 1
 			! grep -Eq 'zshrc|starship|ghostty|netrc|brew\.formula|brew\.cask|npm:|mise:|service:|lazygit|com\.apple\.dock|com\.apple\.finder|nvim' "$TMPDIR/pending"]],
 
 		-- 10 · 10.5 · both shell files are the repository's bytes
