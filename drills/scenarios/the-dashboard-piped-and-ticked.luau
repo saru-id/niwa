@@ -29,15 +29,14 @@ return scenario {
 		--     stdin is no terminal, and niwa prints no key line. The
 		--     screen goes to stdout. The drill read only stdout for the
 		--     key line, but the key line is a prompt and prompts go to
-		--     stderr, so both streams are read for it. The stderr file
-		--     must exist, or the grep would read nothing and pass.
+		--     stderr, so both streams are read for it. stderr is empty,
+		--     so it holds no key line and no other prompt either.
 		sh [[niwa >"$TMPDIR/piped" 2>"$TMPDIR/piped-err"
 			test "$?" -eq 0 || exit 1
 			grep -q "niwa · drillhost · .* resources" "$TMPDIR/piped" || exit 1
 			grep -q "would change" "$TMPDIR/piped" || exit 1
 			! grep -qF '[q]uit' "$TMPDIR/piped" || exit 1
-			test -f "$TMPDIR/piped-err" || exit 1
-			! grep -qF '[q]uit' "$TMPDIR/piped-err"]],
+			test ! -s "$TMPDIR/piped-err"]],
 
 		-- 3
 		run "niwa apply --yes",

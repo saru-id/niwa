@@ -1,11 +1,12 @@
 --!strict
--- A config that names what only upstream can say is not planned until
--- `update` pins it. A release, a mise toolchain and a shared module
--- each wait on a pin, and the plan refuses with the fix named. update
--- resolves all three into the lock: the release by version and digest,
--- the toolchain by the version mise answered, and the module by its
--- ref and commit. A second update has nothing to move. apply then
--- installs exactly what the lock says, and the machine reads
+-- A config that names what only upstream can say waits on `update` to
+-- pin it. A release and a mise toolchain with no pin plan as pending.
+-- A shared module with no pin cannot be planned at all, because its
+-- declarations are upstream, so the plan refuses with the fix named.
+-- update resolves all three into the lock: the release by version and
+-- digest, the toolchain by the version mise answered, and the module
+-- by its ref and commit. A second update has nothing to move. apply
+-- then installs exactly what the lock says, and the machine reads
 -- converged.
 --
 -- The drill read the refusal on stderr and the second update on
@@ -13,7 +14,7 @@
 -- home, where no law reads them.
 return scenario {
 	name = "an-unlocked-config-refuses-until-update",
-	cites = { "C05-10", "C05-11", "C10-01", "C10-02", "C10-03", "C10-11" },
+	cites = { "C05-10", "C05-11", "C10-01", "C10-03", "C10-11" },
 	base = "lived-in",
 	only = "stub",
 

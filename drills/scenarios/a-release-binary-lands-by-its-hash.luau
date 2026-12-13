@@ -52,7 +52,7 @@ return scenario {
 
 		-- 10, 11 · 09.13, 09.14 · a pin naming a digest those bytes do
 		--          not have is refused, and the refusal names the
-		--          digest on stderr. The drill read stderr alone, so
+		--          algorithm, sha256, on stderr. The drill read stderr alone, so
 		--          the apply runs on pipes by hand. Its files live
 		--          outside the home, where no law reads them.
 		sh [[rm -f $HOME/.local/bin/fd &&

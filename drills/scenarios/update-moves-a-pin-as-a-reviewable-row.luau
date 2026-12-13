@@ -1,10 +1,10 @@
 --!strict
--- A pin moves only when a person asks. The machine holds the release
--- the lock pinned. Undo takes the binary away, and the next apply puts
--- it back. Then upstream publishes a newer release. `update fd` moves
--- the pin and shows the move as one row, old version to new. The
--- apply after it replaces the binary, because a binary that is present
--- is not a binary that matches the pin.
+-- The machine holds the release the lock pinned. Undo takes the
+-- binary away, and the next apply puts it back. Then upstream
+-- publishes a newer release. `update fd` moves the pin and shows the
+-- move as one row, old version to new. The apply after it replaces
+-- the binary, because a binary that is present is not a binary that
+-- matches the pin.
 --
 -- Upstream serves the release before the newest while the marker in
 -- the remotes directory stands, and the newest once a hand step takes
@@ -15,7 +15,7 @@
 -- hand. Its file lives outside the home, where no law reads it.
 return scenario {
 	name = "update-moves-a-pin-as-a-reviewable-row",
-	cites = { "C05-11", "C09-04", "C10-02", "C10-03" },
+	cites = { "C05-11", "C09-04", "C10-03" },
 	base = "lived-in",
 	only = "stub",
 
@@ -54,7 +54,8 @@ return scenario {
 		--      stdout
 		sh [[niwa update fd >"$TMPDIR/moved" 2>/dev/null
 			test "$?" -eq 0 || exit 1
-			grep -qF '9.9.8 → 9.9.9' "$TMPDIR/moved"]],
+			grep -qF '9.9.8 → 9.9.9' "$TMPDIR/moved" || exit 1
+			test "$(grep -c '→' "$TMPDIR/moved")" -eq 1]],
 
 		-- 13, 14
 		expect.file("~/.config/niwa/niwa.lock"):contains('version = "9.9.9"'),

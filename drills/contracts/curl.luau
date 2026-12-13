@@ -10,11 +10,11 @@
 -- stands in the remotes directory. Taking the marker away is upstream
 -- publishing the newer release.
 --
--- The release this world serves is one asset per architecture and one
--- constant string of bytes. niwa hashes what it downloaded and pins
--- that digest, then downloads again and refuses anything whose digest
--- is not the pinned one, so the bytes only have to be the same bytes
--- every time. They are not a tarball: a release asset is a tarball or
+-- Each release this world serves is one asset per architecture and
+-- one constant string of bytes, and the two releases' bytes differ.
+-- niwa hashes what it downloaded and pins that digest, then downloads
+-- again and refuses anything whose digest is not the pinned one, so a
+-- release's bytes only have to be the same bytes every time. They are not a tarball: a release asset is a tarball or
 -- a bare binary, and a contract's answer is text, which gzip is not.
 return contract {
 	tool = "curl",
@@ -23,9 +23,9 @@ return contract {
 		-- Repositories that answer 404. The whole URL is the word,
 		-- because that is what niwa hands curl.
 		gone = { "https://api.github.com/repos/dead/repo" },
-		-- The one release this world serves, for every repository
-		-- that has one. Which version it is only has to differ from
-		-- what a lockfile pins.
+		-- The newest release this world serves, for every repository
+		-- that has one. Scenarios spell it and the one before it by
+		-- number, so a lock reads as the release it pinned.
 		release = "9.9.9",
 		-- What the download lays. niwa reads the first two bytes to
 		-- tell a tarball from a bare binary, and these are neither
