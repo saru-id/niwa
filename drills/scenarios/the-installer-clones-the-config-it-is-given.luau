@@ -71,8 +71,8 @@ return scenario {
 
 		-- 4 · 12.11c, 12.20 · the same install from nothing, by hand: it
 		--     exits 0, the steps that come next are on stdout, and the
-		--     binary it laid never ran
-		sh [[rm -rf "$HOME/.config/niwa" "$TMPDIR/walk" || exit 1
+		--     binary neither install laid ever ran
+		sh [[rm -rf "$HOME/.config/niwa" || exit 1
 			/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or die "setsid: $!\n"; exec @ARGV or die "exec: $!\n"' \
 				/bin/sh payload/install.sh --config "$HOME/seed" </dev/null >"$TMPDIR/printed" 2>"$TMPDIR/printed-err" || exit 1
 			grep -qF 'next, in a new shell:' "$TMPDIR/printed" || exit 1
