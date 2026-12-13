@@ -209,10 +209,12 @@ that is a list stands for its words one per line, which is what a
 tool answering with a list prints, and `fixture_holds` asks whether
 such a list holds a word. `laid(path)` asks whether a path leads to
 something when the call comes. A link counts only when what it points
-at stands, so a dangling link answers no. A hand step lays a marker
-there to put the machine in a state the tool answers for differently. `ioreg` answers
-with no platform UUID that way, so a scenario can hold the id niwa
-keeps in its own state directory.
+at stands, so a dangling link answers no. The path may be one an
+earlier call laid, so a tool answers for what niwa already did. It
+may also be a marker a hand step lays, to put the machine in a state
+the tool answers for differently. `ioreg` is one such tool: with its
+marker laid it answers with no platform UUID, so a scenario can hold
+the id niwa keeps in its own state directory.
 
 An entry may also hand its call on. A contract that names a `forward`
 program answers each `forwarded` entry with that program, and git is
