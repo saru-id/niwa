@@ -1540,29 +1540,71 @@ mod tests {
     /// A machine's root is a temporary directory, and the directory it
     /// stands in may sit inside somebody's repository. The forwarded
     /// git looks for a repository no higher than the machine's root,
-    /// so a call from a home that is no repository says so rather
-    /// than answering for the repository outside.
+    /// so a call from the root, where a hand step stands, or from
+    /// below it says so rather than answering for the repository
+    /// outside. A repository inside the machine still answers.
+    ///
+    /// The root is spelled two ways, once through a link: a temporary
+    /// directory on macOS is reached through one, and git resolves a
+    /// ceiling's links before it compares the ceiling with where the
+    /// call stands.
     #[test]
     fn the_forwarded_git_sees_no_repository_above_the_machine() {
         let scratch = tempfile::tempdir().unwrap();
-        let outside = scratch.path().display().to_string();
-        let root = scratch.path().join("machine");
-        let home = root.join("home");
-        let remotes = root.join("remotes");
-        std::fs::create_dir_all(&home).unwrap();
-        let made = git(&home, &remotes, &["-C", &outside, "init", "-q"]);
-        assert_eq!(made.code, 0, "{}", made.text);
-        let asked = git(
+        let outside = scratch.path().join("outside");
+        let link = scratch.path().join("link");
+        let home = outside.join("machine/home");
+        let config = home.join(".config/niwa");
+        std::fs::create_dir_all(&config).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let made = git(
             &home,
-            &remotes,
-            &["-C", &home.display().to_string(), "rev-parse", "--git-dir"],
+            &outside.join("machine/remotes"),
+            &["-C", &outside.display().to_string(), "init", "-q"],
         );
-        assert_eq!(asked.code, 128, "{}", asked.text);
-        assert!(
-            asked.text.contains("not a git repository"),
-            "{}",
-            asked.text
+        assert_eq!(made.code, 0, "{}", made.text);
+        let made = git(
+            &home,
+            &outside.join("machine/remotes"),
+            &["-C", &config.display().to_string(), "init", "-q"],
         );
+        assert_eq!(made.code, 0, "{}", made.text);
+        for spelled in [outside.join("machine"), link.join("machine")] {
+            let remotes = spelled.join("remotes");
+            for from in [spelled.clone(), spelled.join("home")] {
+                let asked = git(
+                    &home,
+                    &remotes,
+                    &["-C", &from.display().to_string(), "rev-parse", "--git-dir"],
+                );
+                assert_eq!(asked.code, 128, "{}: {}", from.display(), asked.text);
+                assert!(
+                    asked.text.contains("not a git repository"),
+                    "{}: {}",
+                    from.display(),
+                    asked.text
+                );
+            }
+            let inside = git(
+                &home,
+                &remotes,
+                &[
+                    "-C",
+                    &spelled.join("home/.config/niwa").display().to_string(),
+                    "rev-parse",
+                    "--show-toplevel",
+                ],
+            );
+            assert_eq!(inside.code, 0, "{}", inside.text);
+            assert!(
+                inside
+                    .text
+                    .trim_end()
+                    .ends_with("/outside/machine/home/.config/niwa"),
+                "{}",
+                inside.text
+            );
+        }
     }
 
     /// Neither the person's global config nor the system's is read:

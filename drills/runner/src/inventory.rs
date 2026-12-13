@@ -219,9 +219,11 @@ pub enum Predicate {
     Otherwise,
     /// Is this word in that fixture's list?
     FixtureHolds { fixture: String, value: String },
-    /// Does anything stand at this path? A hand step lays a marker
-    /// there to put the machine in a state the tool answers for
-    /// differently, and the answer reads the disk at the call.
+    /// Does this path lead to something? A link counts only when what
+    /// it points at stands, so a dangling link answers no. A hand step
+    /// lays a marker there to put the machine in a state the tool
+    /// answers for differently, and the answer reads the disk at the
+    /// call.
     Laid { path: String },
 }
 

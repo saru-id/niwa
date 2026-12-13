@@ -207,9 +207,10 @@ bound, and every fixture the tool names. `{root}` is the directory the
 whole machine stands in. A fixture that is one word stands for that word. One
 that is a list stands for its words one per line, which is what a
 tool answering with a list prints, and `fixture_holds` asks whether
-such a list holds a word. `laid(path)` asks whether anything stands at
-a path when the call comes. A hand step lays a marker there to put the
-machine in a state the tool answers for differently. `ioreg` answers
+such a list holds a word. `laid(path)` asks whether a path leads to
+something when the call comes. A link counts only when what it points
+at stands, so a dangling link answers no. A hand step lays a marker
+there to put the machine in a state the tool answers for differently. `ioreg` answers
 with no platform UUID that way, so a scenario can hold the id niwa
 keeps in its own state directory.
 
@@ -223,17 +224,17 @@ closed and cited. While a hand step runs, the hand marker stands, and
 every git call is handed on with any argv and no entry read. That
 includes every call of a niwa the hand step starts.
 
-The contract's environment takes away four things. Neither the
-system's git config nor the person's is read. Every transport but a
-local file is refused: a local path and a `file://` URL are allowed,
-and https, ssh and the rest are refused in git's own words, before any
-connection. git looks for a repository no higher than the machine's
-root, so it never answers for a repository the root happens to stand
-in. `https://github.com/` is rewritten to the machine's remotes
-directory, `{remotes}`, so a repository exists upstream when a hand
-step laid it there, and any other https URL is refused. The identity
-and the dates are pinned too, so a commit of the same bytes has the
-same hash on every run. `drills/contracts/README.md` sets the
+The contract's environment does five things. Neither the system's git
+config nor the person's is read. Every transport but a local file is
+refused: a local path and a `file://` URL are allowed, and https, ssh
+and the rest are refused in git's own words, before any connection. A
+call made from the machine's root or from under it looks for a
+repository no higher than the root, so it never answers for a
+repository the root happens to stand in. `https://github.com/` is
+rewritten to the machine's remotes directory, `{remotes}`, so a
+repository exists upstream when a hand step laid it there, and any
+other https URL is refused. The identity and the dates are pinned, so
+a commit of the same bytes has the same hash on every run. `drills/contracts/README.md` sets the
 environment out in full.
 
 A `sh` step reaches the same git by the name `git`, with any argv,

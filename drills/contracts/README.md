@@ -61,7 +61,7 @@ shim directory off the PATH, the way it does on a real machine.
 A config repository is files, and the stub world reads it with the
 program the real world uses. A canned git could not say that a tree an
 edit dirtied is dirty, or count the commits a stamp trails the head
-by. The environment in the contract takes away these:
+by. The environment in the contract sets these:
 
 - `GIT_CONFIG_NOSYSTEM` and `GIT_CONFIG_GLOBAL=/dev/null`, so neither
   the system's config nor the person's is read.
@@ -74,11 +74,16 @@ by. The environment in the contract takes away these:
   remotes directory. `{remotes}` is that directory. It stands beside
   the home, outside every root a mark walks, and a hand step finds it
   as `$NIWA_DRILL_REMOTES`. Any other https URL is refused.
-- `GIT_CEILING_DIRECTORIES={root}`, so git looks for a repository no
-  higher than the machine's root. The root is a temporary directory,
-  and the directory it stands in may sit inside a repository. A call
-  from a directory that is no repository fails rather than answering
-  for the one outside.
+- `GIT_CEILING_DIRECTORIES={root}/..`, so a call from the machine's
+  root or under it looks for a repository no higher than the root.
+  git always reads the directory a call stands in and never climbs
+  into a ceiling, so the ceiling is the root's parent: a hand step
+  stands in the root itself. The root is a temporary directory, and
+  the directory it stands in may sit inside a repository. A call from
+  the root or under it that is in no repository fails rather than
+  answering for the one outside. git resolves the ceiling's links and
+  its `..` before it compares, so `/tmp` and `/private/tmp` name one
+  place.
 - A pinned identity and pinned dates, with signing off, so a commit of
   the same bytes has the same hash on every run.
 

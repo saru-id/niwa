@@ -5,16 +5,16 @@
 -- Each one is answered by the machine's own git. A config repository
 -- is files, and the stub world reads it with the program the real
 -- world uses, so a dirty tree, a commit count and a clone are git's
--- own answers. The environment below takes away four things. The
+-- own answers. The environment below does five things. The
 -- developer's global and system config are never read. Every
 -- transport but a local file is refused: a local path and a file://
 -- URL are allowed, and https, ssh and the rest fail in git's own
--- words. git looks for a repository no higher than the machine's
--- root. https://github.com/ is rewritten to the machine's remotes
--- directory, so a repository exists upstream when a hand step laid it
--- there, and any other https URL is refused. The dates and the
--- identity are pinned too, so a commit of the same bytes has the same
--- hash on every run.
+-- words. A call from the machine's root or under it looks for a
+-- repository no higher than the root. https://github.com/ is
+-- rewritten to the machine's remotes directory, so a repository
+-- exists upstream when a hand step laid it there, and any other https
+-- URL is refused. The dates and the identity are pinned, so a commit
+-- of the same bytes has the same hash on every run.
 --
 -- A hand step reaches the same git by the name `git`, with any argv,
 -- and so does every call of a niwa the hand step starts. None of this
@@ -32,10 +32,15 @@ return contract {
 			GIT_TERMINAL_PROMPT = "0",
 			-- A machine's root is a temporary directory, and the
 			-- directory it stands in may sit inside somebody's
-			-- repository. git looks for a repository no higher than
-			-- the root, so a call from a directory that is no
-			-- repository fails rather than answering for one outside.
-			GIT_CEILING_DIRECTORIES = "{root}",
+			-- repository. git never climbs into a ceiling, and it
+			-- always reads the directory a call stands in, so the
+			-- ceiling is the root's parent. A call from the root or
+			-- below it reads no higher than the root, so one in no
+			-- repository fails rather than answering for one
+			-- outside. git resolves the ceiling's links and its `..`
+			-- before it compares, so how the root is spelled does
+			-- not matter.
+			GIT_CEILING_DIRECTORIES = "{root}/..",
 			GIT_AUTHOR_DATE = "2026-01-01T00:00:00+0000",
 			GIT_COMMITTER_DATE = "2026-01-01T00:00:00+0000",
 			-- git reads these pairs as config given on its own command
