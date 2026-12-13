@@ -2,8 +2,10 @@
 -- `uninstall --purge` is the one way to ask for the undo history too.
 -- The journal and its archives go with the tool, and the machine
 -- stays as it stands: the file the config laid down is the machine's.
--- L6 holds the binary, the watcher and the shared data to being gone,
--- and everything else the scenario put there to staying.
+-- L6 holds the binary and the journal to being gone, and everything
+-- else the scenario put there to staying. No watcher and no shared
+-- data ever stood on this machine, so L6 holds nothing about them
+-- here.
 --
 -- The drill purged a machine it had already uninstalled once, so its
 -- watcher and shared data were gone before the purge. Neither moves

@@ -1,15 +1,15 @@
 --!strict
--- Plain `niwa` answers in one screen. Piped, it is the screen alone:
--- the headline, what would change, and no keys, because nobody is
--- there to press one. On a terminal a key is read in either case, so
+-- Plain `niwa` answers in one screen. With no terminal on stdin, it
+-- is the screen alone: the headline, what would change, and no keys,
+-- because nobody is there to press one. On a terminal a key is read in either case, so
 -- an uppercase H still opens history, and a ticked manual step leaves
 -- the waiting line.
 --
 -- The drill ran these on the starter config init wrote. The screen is
 -- the same plan, survey and status pass whatever wrote the config, so
--- the config here is written by hand. A config init wrote leaves the
--- watcher's plist, which the stub world's launchd never answers for,
--- and the doctor the laws inject would call that unhealthy.
+-- the config here is written by hand. init also leaves the watcher's
+-- plist, which the stub world's launchd never answers for, and the
+-- doctor the laws inject would call that unhealthy.
 return scenario {
 	name = "the-dashboard-piped-and-ticked",
 	cites = { "C12-13" },
@@ -27,17 +27,19 @@ return scenario {
 			niwa.file("~/.dashboard-too", { content = "two\n" })
 		]],
 
-		-- 2 · 11.12, 11.13, 11.14, 11.15 · piped, the screen is on
-		--     stdout and carries no key hints. The step reads no input,
-		--     so stdin is no terminal either. The drill read only stdout
-		--     for the hints, but the key line is a prompt and prompts go
-		--     to stderr, so both streams are read for it.
+		-- 2 · 11.12, 11.13, 11.14, 11.15 · the step reads no input, so
+		--     stdin is no terminal, and niwa prints no key line. The
+		--     screen goes to stdout. The drill read only stdout for the
+		--     key line, but the key line is a prompt and prompts go to
+		--     stderr, so both streams are read for it. The stderr file
+		--     must exist, or the grep would read nothing and pass.
 		sh [[niwa >"$TMPDIR/piped" 2>"$TMPDIR/piped-err"
 			test "$?" -eq 0 || exit 1
 			grep -q "niwa · drillhost · .* resources" "$TMPDIR/piped" || exit 1
 			grep -q "would change" "$TMPDIR/piped" || exit 1
-			! grep -q quit "$TMPDIR/piped" || exit 1
-			! grep -q quit "$TMPDIR/piped-err"]],
+			! grep -qF '[q]uit' "$TMPDIR/piped" || exit 1
+			test -f "$TMPDIR/piped-err" || exit 1
+			! grep -qF '[q]uit' "$TMPDIR/piped-err"]],
 
 		-- 3
 		run "niwa apply --yes",

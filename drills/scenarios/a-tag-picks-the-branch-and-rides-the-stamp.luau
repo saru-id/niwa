@@ -6,8 +6,10 @@
 -- the two applies apart and names the one undo reaches.
 --
 -- The drill kept its config in git. An apply writes the stamp and its
--- tags whether or not the config is a repository; only the commit in
--- the stamp needs one, and no check here reads it.
+-- tags whether or not the config is a repository. Only the stamp's
+-- commit and its dirty flag read the repository. Without one the
+-- stamp names no commit and calls the tree clean, and no check here
+-- reads either.
 --
 -- The drill read these verbs' stdout, so the verbs whose words it read
 -- run on pipes by hand and read stdout alone. Their files live outside

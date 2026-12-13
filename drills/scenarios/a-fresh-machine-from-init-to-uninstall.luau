@@ -129,54 +129,57 @@ return scenario {
 		-- 22 · 11.20
 		run "niwa apply --yes",
 
-		-- 23 · beyond the drill · the starter applied a second time, with
-		--      nothing between, which L1 holds to changing nothing (C13-15)
-		run "niwa apply --yes",
-
-		-- 24, 25 · 11.21, the one formula the starter adds. The receipt
-		--          lies in the brew prefix, outside the home.
+		-- 23, 24 · 11.21, the one formula the starter adds, read after
+		--          the first apply. The receipt lies in the brew prefix,
+		--          outside the home.
 		expect.calls("brew install luau-lsp"):count(1),
 		sh [[test -d "$HOMEBREW_PREFIX/Cellar/luau-lsp"]],
 
-		-- 26 · 11.23 · the starter settles, read on stdout
+		-- 25 · 11.23 · the first apply settled the starter, read on stdout
 		sh [[niwa >"$TMPDIR/settled" 2>/dev/null
 			test "$?" -eq 0 || exit 1
 			grep -q "in sync" "$TMPDIR/settled"]],
 
-		-- 27 · 11.29
+		-- 26, 27 · beyond the drill · the starter applied twice more, with
+		--          nothing between, which L1 holds to changing almost
+		--          nothing (C01-01)
+		run "niwa apply --yes",
+		run "niwa apply --yes",
+
+		-- 28 · 11.29
 		sh [[niwa export >/dev/null 2>&1
 			test "$?" -eq 1]],
 
-		-- 28 · 11.30, 11.31 · the document is on stdout
+		-- 29 · 11.30, 11.31 · the document is on stdout
 		sh [[niwa export --markdown >"$TMPDIR/export" 2>/dev/null
 			test "$?" -eq 0 || exit 1
 			grep -q '^# drillhost' "$TMPDIR/export" || exit 1
 			grep -q '^## cli' "$TMPDIR/export" || exit 1
 			grep -q 'brew.formula:jq' "$TMPDIR/export"]],
 
-		-- 29 · 11.32
+		-- 30 · 11.32
 		sh [[niwa migrate >"$TMPDIR/migrate" 2>/dev/null
 			test "$?" -eq 0 || exit 1
 			grep -q 'nothing to migrate' "$TMPDIR/migrate"]],
 
-		-- 30 · 11.33
+		-- 31 · 11.33
 		sh [[niwa self update >"$TMPDIR/self-update" 2>/dev/null
 			test "$?" -eq 1 || exit 1
 			grep -q 'no release channel' "$TMPDIR/self-update"]],
 
-		-- 31 · 11.34
+		-- 32 · 11.34
 		run "niwa uninstall",
 
-		-- 32 · 11.35 · the binary is gone. The machine's PATH holds its
+		-- 33 · 11.35 · the binary is gone. The machine's PATH holds its
 		--      own bin and the two system directories, and the binary
 		--      stood in that bin. L6 holds the same path.
 		sh [[! command -v niwa >/dev/null]],
 
-		-- 33, 34 · 11.35 · the watcher and the shared data are gone
+		-- 34, 35 · 11.35 · the watcher and the shared data are gone
 		expect.file("~/Library/LaunchAgents/rs.niwa.watcher.plist"):absent(),
 		expect.file("~/.local/share/niwa"):absent(),
 
-		-- 35, 36 · 11.36 · the journal and the applied file stay
+		-- 36, 37 · 11.36 · the journal and the applied file stay
 		expect.file("~/.local/state/niwa/journal.json"):contains("brew.formula:luau-lsp"),
 		sh [[grep -qx yes "$HOME/.applied"]],
 	},
