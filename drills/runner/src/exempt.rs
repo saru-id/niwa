@@ -21,13 +21,17 @@
 //! An interior contract is the other way in. It inventories a tool a
 //! config asked for and niwa never spawns, so a shim answers it and
 //! the ledger holds what the config's command asked. A user command
-//! may name such a tool: no call niwa makes could be mistaken for it.
+//! may name such a tool by its bare name: no call niwa makes could be
+//! mistaken for it. Only the bare name resolves to the shim, so a path
+//! to the tool is refused, and so is a command that names PATH.
 //!
 //! The guard is not a sandbox. It does not read a command that a shell
 //! launcher inside the command runs: `sh -c`, `eval`, or the body of a
-//! loop. It does not read a separator that a Luau escape hides, and it
-//! says nothing about a tool nothing inventories. A scenario file is
-//! code a maintainer reviews, and these limits are left to that review.
+//! loop. It does not read a separator that a Luau escape hides. It
+//! does not see a wrapper that searches a PATH of its own, such as
+//! `env -i` or `command -p`, and it says nothing about a tool nothing
+//! inventories. A scenario file is code a maintainer reviews, and these
+//! limits are left to that review.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -111,21 +115,20 @@ const SUBSTITUTIONS: [&str; 4] = ["$(", "`", "<(", ">("];
 
 /// The first refusal this scenario's configs earn, if any.
 ///
-/// `tools` names every tool niwa spawns itself: every tool the machine
-/// plants a shim for but the interior ones. A contract file that holds
-/// only knobs plants nothing, so nothing a user command names can be
-/// mistaken for a call niwa made through it.
-pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Option<Trouble> {
-    let tools: Vec<&str> = tools.collect();
+/// `spawned` names every tool niwa spawns itself, and `interior` every
+/// tool a machine plants a shim for that a config asks for instead. A
+/// contract file that holds only knobs plants nothing, so nothing a
+/// user command names can be mistaken for a call niwa made through it.
+pub fn unsound(steps: &[Step], spawned: &[&str], interior: &[&str]) -> Option<Trouble> {
     steps.iter().find_map(|step| match step {
-        Step::Config(source) => refused(source, &tools),
+        Step::Config(source) => refused(source, spawned, interior),
         // A fixture is a whole config tree, and niwa reads every module
         // in it, so every `.luau` file in it is read here.
         Step::Fixture(name) => match crate::scenario::fixture(name) {
             Ok(files) => files
                 .iter()
                 .filter(|(path, _)| path.extension().is_some_and(|held| held == "luau"))
-                .find_map(|(_, source)| refused(source, &tools)),
+                .find_map(|(_, source)| refused(source, spawned, interior)),
             Err(happened) => Some(Trouble::plain(
                 happened,
                 format!(
@@ -138,7 +141,7 @@ pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Opti
     })
 }
 
-pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
+pub fn refused(source: &str, spawned: &[&str], interior: &[&str]) -> Option<Trouble> {
     for reached in reaches(source) {
         let (written, command) = match reached {
             Reached::Command { written, read } => (written, read),
@@ -166,6 +169,23 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
                 ),
             });
         }
+        // A command that sets PATH, or takes it away, finds its tools
+        // somewhere other than the machine's PATH, which leads with the
+        // shims. Every word is read, so an assignment behind a wrapper
+        // or after `export` is read as well as one in front.
+        if split_commands(&command)
+            .into_iter()
+            .flat_map(str::split_ascii_whitespace)
+            .any(|word| word == "PATH" || word.starts_with("PATH="))
+        {
+            return Some(Trouble {
+                origin: Origin::Niwa,
+                happened: format!("the command `{written}` sets PATH"),
+                expected: "a command finds its tools on the machine's PATH, which leads with the shims; another PATH reaches the real tools behind them".to_string(),
+                seen: None,
+                next: Some("write the command without naming PATH".to_string()),
+            });
+        }
         for position in programs(&command) {
             let Some(word) = position else {
                 continue;
@@ -174,15 +194,28 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
             // expansion ahead of it holds, so a named tool is caught
             // before the word is judged unreadable.
             let named = crate::shell::resolved(word);
-            if tools.contains(&named) {
+            if spawned.contains(&named) {
                 return Some(Trouble {
                     origin: Origin::Niwa,
                     happened: format!("the command `{written}` names {named}"),
-                    expected: "a user command may not name an inventoried tool; the ledger cannot tell that call from niwa's".to_string(),
+                    expected: "a user command may not name a tool niwa spawns; the ledger cannot tell that call from niwa's".to_string(),
                     seen: None,
                     next: Some(format!(
-                        "give {named} a PATH segment of its own on the machine, or write the command with a tool nothing inventories"
+                        "give {named} a PATH segment of its own on the machine, or write the command with a tool niwa does not spawn"
                     )),
+                });
+            }
+            // Only the bare name resolves on PATH, and so to the shim.
+            // A path runs the real tool, which no contract answers for.
+            if interior.contains(&named) && word != named {
+                return Some(Trouble {
+                    origin: Origin::Niwa,
+                    happened: format!("the command `{written}` runs {named} as `{word}`"),
+                    expected: format!(
+                        "a config reaches {named} by its bare name, which resolves to the shim; a path reaches the real one"
+                    ),
+                    seen: None,
+                    next: Some(format!("write {named} as its bare name")),
                 });
             }
             if !bare(named) {
@@ -562,7 +595,9 @@ mod tests {
     /// The repository root, as `main.rs` fixes it.
     const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
-    const TOOLS: [&str; 2] = ["brew", "git"];
+    const SPAWNED: [&str; 2] = ["brew", "git"];
+
+    const INTERIOR: [&str; 3] = ["nvim", "ssh-keygen", "rustup"];
 
     /// Freeze: every shape written down here names a drill still in
     /// the tree. A shape no drill produces any more would excuse
@@ -590,12 +625,114 @@ mod tests {
         }
     }
 
+    /// A command's words the way a shell splits them: on blanks
+    /// outside quotes, with the quotes taken off. `""` is a word of
+    /// its own, and an empty one.
+    fn shell_words(piece: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word: Option<String> = None;
+        let mut quote: Option<char> = None;
+        let mut characters = piece.chars();
+        while let Some(character) = characters.next() {
+            match quote {
+                Some(open) if character == open => quote = None,
+                Some(_) => word.get_or_insert_default().push(character),
+                None => match character {
+                    '\'' | '"' => {
+                        quote = Some(character);
+                        word.get_or_insert_default();
+                    }
+                    '\\' => word.get_or_insert_default().extend(characters.next()),
+                    blank if blank.is_ascii_whitespace() => words.extend(word.take()),
+                    _ => word.get_or_insert_default().push(character),
+                },
+            }
+        }
+        words.extend(word);
+        words
+    }
+
+    /// Freeze, the interior half of `every_cite_resolves`: an interior
+    /// entry cites a config the drills carry, and the line it names is
+    /// a command running that tool by its bare name with words the
+    /// entry holds. A line that stopped asking for the tool, or asks it
+    /// for something else, leaves an entry nothing reaches.
+    #[test]
+    fn every_interior_cite_is_a_command_its_entry_holds() {
+        let root = std::path::Path::new(REPO);
+        let contracts = crate::contract::Contracts::load(
+            &root.join("drills/contracts"),
+            std::path::PathBuf::new(),
+        )
+        .unwrap();
+        let interior: Vec<_> = contracts
+            .tools()
+            .iter()
+            .filter(|tool| tool.interior)
+            .collect();
+        assert!(!interior.is_empty());
+        for tool in interior {
+            for entry in &tool.entries {
+                let (path, line) = entry.cite.split_once(':').unwrap();
+                assert!(
+                    path.starts_with("tests/fixtures/"),
+                    "{}: {} cites {path}, which is no config the drills carry",
+                    tool.name,
+                    entry.name
+                );
+                let source = std::fs::read_to_string(root.join(path)).unwrap();
+                let held = source
+                    .lines()
+                    .nth(line.parse::<usize>().unwrap() - 1)
+                    .unwrap_or_default();
+                let asked: Vec<Vec<String>> = reaches(held)
+                    .into_iter()
+                    .filter_map(|reached| match reached {
+                        Reached::Command { read, .. } => Some(read.into_owned()),
+                        Reached::Unread => None,
+                    })
+                    .flat_map(|read| {
+                        split_commands(&read)
+                            .into_iter()
+                            .map(shell_words)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter_map(|words| {
+                        let at = words.iter().position(|word| *word == tool.name)?;
+                        Some(words[at + 1..].to_vec())
+                    })
+                    .collect();
+                assert!(
+                    asked.iter().any(|args| entry.binds(args).is_some()),
+                    "{}: {} cites {}, and that line asks {} for none of what the entry holds",
+                    tool.name,
+                    entry.name,
+                    entry.cite,
+                    tool.name
+                );
+            }
+        }
+    }
+
+    /// The splitter the freeze test reads a cited line with.
+    #[test]
+    fn a_cited_command_splits_the_way_a_shell_splits_it() {
+        assert_eq!(
+            shell_words(r#"ssh-keygen -N "" -f x"#),
+            ["ssh-keygen", "-N", "", "-f", "x"]
+        );
+        assert_eq!(
+            shell_words("nvim --headless '+Lazy! sync' +qa"),
+            ["nvim", "--headless", "+Lazy! sync", "+qa"]
+        );
+    }
+
     fn refusal(source: &str) -> Trouble {
-        unsound(&[Step::Config(source.to_string())], TOOLS.iter().copied()).unwrap()
+        unsound(&[Step::Config(source.to_string())], &SPAWNED, &INTERIOR).unwrap()
     }
 
     fn sound(source: &str) -> bool {
-        unsound(&[Step::Config(source.to_string())], TOOLS.iter().copied()).is_none()
+        unsound(&[Step::Config(source.to_string())], &SPAWNED, &INTERIOR).is_none()
     }
 
     /// The interior tools a custom kind's handlers reach. None is
@@ -666,6 +803,60 @@ mod tests {
                 format!("the command `{command}` names brew"),
             );
         }
+    }
+
+    /// An interior tool reaches its shim only by its bare name. Every
+    /// other spelling resolves past the shims to the real tool, so it
+    /// is refused, behind a wrapper as much as in front.
+    #[test]
+    fn an_interior_tool_by_any_name_but_its_own_is_refused() {
+        assert!(sound(r#"niwa.run("ssh-keygen -t ed25519")"#));
+        assert!(sound(r#"niwa.run("env ssh-keygen -t ed25519")"#));
+        for (command, word) in [
+            ("/usr/bin/ssh-keygen -t ed25519", "/usr/bin/ssh-keygen"),
+            ("./ssh-keygen -t ed25519", "./ssh-keygen"),
+            ("$HOME/bin/nvim --headless", "$HOME/bin/nvim"),
+            ("sudo /usr/bin/ssh-keygen -t ed25519", "/usr/bin/ssh-keygen"),
+            (
+                "echo hi && /opt/rustup/bin/rustup show",
+                "/opt/rustup/bin/rustup",
+            ),
+        ] {
+            let source = format!("niwa.run(\"{command}\")");
+            let trouble = refusal(&source);
+            let named = crate::shell::resolved(word);
+            assert_eq!(
+                trouble.happened,
+                format!("the command `{command}` runs {named} as `{word}`"),
+            );
+            assert_eq!(
+                trouble.next.as_deref(),
+                Some(format!("write {named} as its bare name").as_str())
+            );
+        }
+        let probe = "niwa.run(`/usr/bin/ssh-keygen -q -t ed25519 -N \"\" -f {niwa.home}/probe-key`, { unless = false })";
+        assert!(refusal(probe).happened.contains("runs ssh-keygen as"));
+    }
+
+    /// A command that names PATH finds its tools somewhere other than
+    /// the machine's PATH, wherever the word stands.
+    #[test]
+    fn a_command_that_names_path_is_refused() {
+        for command in [
+            "PATH=/usr/bin:/bin ssh-keygen -t ed25519",
+            "env PATH=/usr/bin ssh-keygen -t ed25519",
+            "export PATH=/usr/bin; ssh-keygen -t ed25519",
+            "PATH=/usr/bin; echo hi",
+            "unset PATH; nvim --headless",
+        ] {
+            let source = format!("niwa.run(\"{command}\")");
+            assert_eq!(
+                refusal(&source).happened,
+                format!("the command `{command}` sets PATH"),
+            );
+        }
+        assert!(sound(r#"niwa.run("echo $PATH >$HOME/path")"#));
+        assert!(sound(r#"niwa.run("MANPATH=/x man ls")"#));
     }
 
     /// A substitution holds a second command, and this guard reads the
@@ -799,19 +990,16 @@ mod tests {
     #[test]
     fn every_module_of_a_fixture_is_read() {
         let steps = [Step::Fixture("example".to_string())];
-        assert!(unsound(&steps, TOOLS.iter().copied()).is_none());
+        assert!(unsound(&steps, &SPAWNED, &INTERIOR).is_none());
         assert_eq!(
-            unsound(&steps, ["nvim"].into_iter()).unwrap().happened,
+            unsound(&steps, &["nvim"], &[]).unwrap().happened,
             "the command `nvim --headless '+Lazy! sync' +qa` names nvim"
         );
         assert!(
-            unsound(
-                &[Step::Fixture("absent".to_string())],
-                TOOLS.iter().copied()
-            )
-            .unwrap()
-            .happened
-            .contains("absent")
+            unsound(&[Step::Fixture("absent".to_string())], &SPAWNED, &INTERIOR)
+                .unwrap()
+                .happened
+                .contains("absent")
         );
     }
 
@@ -822,7 +1010,8 @@ mod tests {
         assert!(
             unsound(
                 &[Step::Sh("brew install jq".to_string())],
-                TOOLS.iter().copied()
+                &SPAWNED,
+                &INTERIOR
             )
             .is_none()
         );

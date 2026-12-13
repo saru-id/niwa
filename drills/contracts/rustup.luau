@@ -1,7 +1,9 @@
 --!strict
--- Every invocation a config the drills carry makes of rustup. niwa
--- never spawns it itself. The example config defines a custom kind
--- whose check and apply run rustup through `exec`.
+-- The invocations of rustup that the example config's custom kind
+-- makes in its check and its apply, through `exec`. niwa never spawns
+-- rustup itself. The kind's reverse runs `rustup component remove`,
+-- and no entry holds it: no scenario undoes the example, and an undo
+-- that reached it would be refused by the shim.
 --
 -- The kind is stateful the way the real tool is: the check reads the
 -- installed list, and the apply moves it. An add lays a file under

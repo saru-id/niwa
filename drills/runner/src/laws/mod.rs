@@ -716,10 +716,11 @@ fn inert(step: &Step) -> bool {
     if let Step::Run { command, .. } = step {
         return matches!(command.get(1).map(String::as_str), Some("plan" | "check"));
     }
-    // A config or a fixture rewrites what is declared, and an `sh`
-    // step exists to move the machine, so two verbs any of them stands
-    // between are two verbs with a change in between. Every other kind
-    // only asks.
+    // A config or a fixture rewrites what is declared, an `sh` step
+    // exists to move the machine, and an install step lays a binary
+    // and wires a profile, so two verbs any of them stands between
+    // are two verbs with a change in between. Every other kind only
+    // asks.
     step.asks()
 }
 

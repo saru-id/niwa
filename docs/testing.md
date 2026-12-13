@@ -135,6 +135,14 @@ as a copy pasted into one `init.luau`. The guard below reads every
 module of the tree when the scenario loads, as it reads a
 `given.config`.
 
+The tree is laid over what stands. A file of the fixture replaces the
+file at its path, and a file already under `~/.config/niwa` that the
+fixture does not hold stays where it is. File modes do not travel:
+every file lands with the mode a new file gets on the machine, whatever
+its mode in the repository. A fixture holds neither a link nor a file
+that is not UTF-8 text, and a scenario laying one is refused when it
+loads.
+
 `expect.file(path)` answers five questions: `exists`, `absent`,
 `mode(bits)`, `contains(text)` and `lacks(text)`. The last two read the
 file's own bytes, so a scenario can hold a preference file to the value
@@ -614,21 +622,31 @@ earns a `PATH` segment of its own on the machine.
 A tool a config asks for and niwa never spawns gets a contract of its
 own, marked `interior = true`. The example config runs `nvim`,
 `ssh-keygen` and `rustup` this way. A machine plants a shim for each
-like any other, so no stub scenario reaches the real one, and the
-ledger holds what the config's command asked. The guard lets a user
-command name an interior tool: niwa makes no call of its own to it, so
-no line in the ledger can be mistaken for one. Each entry cites the
-config line that reaches it, as `path.luau:line`, and the freeze test
-holds that line to a command the guard reads as running the tool. An
-entry of any other tool cites niwa's own code and never a config.
+like any other, and the ledger holds what the config's command asked.
+The guard lets a user command name an interior tool by its bare name:
+niwa makes no call of its own to it, so no line in the ledger can be
+mistaken for one. Only the bare name resolves to the shim. A path to
+the tool reaches the real one, so the guard refuses any other spelling
+of an interior tool, such as `/usr/bin/ssh-keygen` or `./nvim`. It
+also refuses a command in which any word is `PATH` or starts with
+`PATH=`, such as `PATH=/usr/bin ssh-keygen`, `env PATH=… ssh-keygen`,
+`export PATH=…` or `unset PATH`. Another PATH reaches the real tools
+behind the shims.
+
+Each interior entry cites the config line that reaches it, as
+`path.luau:line`. The freeze test holds that line to a command that
+runs the tool by its bare name with words the entry holds, so two
+entries that swapped their cites go red. An entry of any other tool
+cites niwa's own code, and never a config or any other file under
+`tests/fixtures/`.
 
 The guard reads a command the way a shell does. It steps over the
 variables a command sets for itself and over a wrapper such as `env`
 or `sudo`, and it compares the last component of the path it lands on,
-so `brew` and `/opt/homebrew/bin/brew` are one name. It refuses a
-command holding `$(` or a backquote outright. That is a second command
-inside the first, and refusing costs less than a reader that could be
-wrong.
+so `brew` and `/opt/homebrew/bin/brew` are one name. A tool niwa
+spawns is refused by any spelling. It refuses a command holding `$(`
+or a backquote outright. That is a second command inside the first,
+and refusing costs less than a reader that could be wrong.
 
 It reads a `niwa.run` command the way it reads an `exec` command,
 because both reach the same shell. A `niwa.once` runs no command of
@@ -656,10 +674,14 @@ reviews. Some commands it does not read at all. A shell launcher
 inside a command, such as `sh -c`, `eval` or the body of a loop, runs
 words the guard never sees. A Luau escape such as `\n` can hide a
 separator from it. A call written `niwa["run"]` is never reached,
-because the scan passes over strings. Its job is narrower. A command
-a config spells out cannot name an inventoried tool, and a call the
-scan reaches but cannot read is refused rather than passed over. What
-it never reads is left to that review.
+because the scan passes over strings. A wrapper that searches a PATH
+of its own, such as `env -i` or `command -p`, reaches the real tool
+by a bare name the guard allows. A tool nothing inventories resolves
+to the real one, which is the exemption above. Its job is narrower. A
+command a config spells out cannot name a tool niwa spawns, reaches
+an interior tool by its bare name or not at all, and does not name
+PATH. A call the scan reaches but cannot read is refused rather than
+passed over. What it never reads is left to that review.
 
 ## Retiring a shell drill
 

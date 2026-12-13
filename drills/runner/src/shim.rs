@@ -840,7 +840,9 @@ fn filled(text: &str, facts: &BTreeMap<String, String>) -> Result<String, String
 /// what the runner reads between steps.
 fn refuse(tool: &str, args: &[String], happened: &str, control: Option<&Path>) -> ExitCode {
     let asked = asked(tool, args);
-    eprintln!("✗ niwa asked for: {asked}");
+    // The caller may be niwa, the installer, or a config's own
+    // command reaching an interior tool, and a shim cannot tell which.
+    eprintln!("✗ the machine was asked for: {asked}");
     eprintln!("  {happened}");
     eprintln!(
         "  run cargo run -q -p drills-runner --bin drills -- harvest to propose the entry, then name and cite it"

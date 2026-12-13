@@ -113,8 +113,10 @@ runs them through `niwa.run` and a custom kind's `exec`, and the shell
 those start finds the shim on the machine's PATH. Each entry cites the
 config line that reaches it, `tests/fixtures/example/modules/dev.luau`
 and a line number, and the freeze test holds that line to a command
-running the tool. A user command may name an interior tool; the guard
-refuses only a tool niwa spawns itself.
+running the tool by its bare name with words the entry holds. A user
+command may name an interior tool by its bare name, which resolves to
+the shim. The guard refuses any other spelling of it, and any spelling
+of a tool niwa spawns itself.
 
 `rustup` answers for state. An add lays a file under
 `~/.rustup/drill`, and the list answers by whether that file stands,

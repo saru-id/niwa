@@ -325,14 +325,13 @@ fn walk(
     // screen. `screens[n]` belongs to step n + 1, and a step that
     // printed nothing holds nothing.
     let mut screens: Vec<Option<String>> = Vec::new();
-    let spawned: Vec<&str> = contracts.spawned().collect();
     for (index, (step, &at)) in scenario.steps.iter().zip(&scenario.on).enumerate() {
         let seat = &seats[at];
         let machine = &seat.machine;
         let outcome = machine
             .at_step(index + 1, killed_after(step), step.is_hand())
             .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
-            .and_then(|()| perform(step, machine, &scenario.id, &spawned, index + 1));
+            .and_then(|()| perform(step, machine, &scenario.id, contracts, index + 1));
         let taken = machine.mark();
         let (printed, refused) = match outcome {
             Ok(printed) => (printed, None),
@@ -616,7 +615,9 @@ fn unrunnable(
     }
     // What a config hands to the shell decides whether the ledger can
     // be read at all.
-    if let Some(trouble) = crate::exempt::unsound(&scenario.steps, contracts.spawned()) {
+    let spawned: Vec<&str> = contracts.spawned().collect();
+    let interior: Vec<&str> = contracts.interior().collect();
+    if let Some(trouble) = crate::exempt::unsound(&scenario.steps, &spawned, &interior) {
         return Some((
             "reading the commands this scenario's config runs".to_string(),
             trouble,
@@ -1013,9 +1014,12 @@ fn violated(machine: &Machine) -> Option<Trouble> {
     };
     Some(Trouble {
         origin: Origin::Niwa,
-        happened: format!("niwa asked for `{asked}` · {}{also}", first.happened),
+        happened: format!(
+            "the machine was asked for `{asked}` · {}{also}",
+            first.happened
+        ),
         expected: format!(
-            "every invocation niwa makes of {} is named and cited in that file",
+            "every call of {} a machine answers is named and cited in that file",
             first.tool
         ),
         seen: None,
@@ -1069,13 +1073,13 @@ fn perform(
     step: &Step,
     machine: &Machine,
     id: &str,
-    spawned: &[&str],
+    contracts: &Contracts,
     at: usize,
 ) -> Result<Option<String>, Trouble> {
     match step {
         Step::Config(source) => write_config(machine, source).map(|()| None),
         Step::Fixture(name) => lay_fixture(machine, name).map(|()| None),
-        Step::Sh(command) => hand(machine, command, spawned).map(|()| None),
+        Step::Sh(command) => hand(machine, command, contracts).map(|()| None),
         Step::Install(options) => install(machine, options).map(Some),
         Step::Run { command, options } => run(machine, command, options, id, at).map(Some),
         Step::File { path, present } => assert_file(machine, path, *present).map(|()| None),
@@ -1098,7 +1102,7 @@ fn perform(
 /// It runs on pipes and reads nothing: a command that waited for input
 /// would hold the whole scenario until its deadline, and no step of a
 /// scenario is there to be answered.
-fn hand(machine: &Machine, command: &str, spawned: &[&str]) -> Result<(), Trouble> {
+fn hand(machine: &Machine, command: &str, contracts: &Contracts) -> Result<(), Trouble> {
     let transcript = spawn::piped(machine.shell(command), None, machine.deadlines().hand)?;
     if transcript.code != 0 {
         return Err(Trouble {
@@ -1109,7 +1113,9 @@ fn hand(machine: &Machine, command: &str, spawned: &[&str]) -> Result<(), Troubl
             next: None,
         });
     }
-    rescan(machine, spawned).map_or(Ok(()), Err)
+    let spawned: Vec<&str> = contracts.spawned().collect();
+    let interior: Vec<&str> = contracts.interior().collect();
+    rescan(machine, &spawned, &interior).map_or(Ok(()), Err)
 }
 
 /// The guard again, over the config as the machine now holds it.
@@ -1131,7 +1137,7 @@ fn hand(machine: &Machine, command: &str, spawned: &[&str]) -> Result<(), Troubl
 /// A config file a `run` step's verb writes is read only when a later
 /// hand step brings the guard round again, and never before that verb
 /// reads it.
-fn rescan(machine: &Machine, spawned: &[&str]) -> Option<Trouble> {
+fn rescan(machine: &Machine, spawned: &[&str], interior: &[&str]) -> Option<Trouble> {
     let unread = |happened: String| {
         Some(Trouble::plain(
             happened,
@@ -1149,7 +1155,7 @@ fn rescan(machine: &Machine, spawned: &[&str]) -> Option<Trouble> {
         match machine.text(path) {
             Ok(None) => {}
             Ok(Some(source)) => {
-                if let Some(trouble) = crate::exempt::refused(&source, spawned) {
+                if let Some(trouble) = crate::exempt::refused(&source, spawned, interior) {
                     return Some(trouble);
                 }
             }
@@ -2032,8 +2038,8 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        assert!(rescan(&machine, &["git"]).is_none());
-        let trouble = rescan(&machine, &["brew"]).unwrap();
+        assert!(rescan(&machine, &["git"], &[]).is_none());
+        let trouble = rescan(&machine, &["brew"], &[]).unwrap();
         assert_eq!(
             trouble.happened, "the command `brew --prefix` names brew",
             "{}",
@@ -2049,9 +2055,9 @@ mod tests {
         let module = machine.home().join(".config/niwa/modules/dev.luau");
         std::fs::create_dir_all(module.parent().unwrap()).unwrap();
         std::fs::write(&module, "niwa.run(\"git init\", { creates = \"~/x\" })\n").unwrap();
-        assert!(rescan(&machine, &["brew"]).is_none());
+        assert!(rescan(&machine, &["brew"], &[]).is_none());
         assert_eq!(
-            rescan(&machine, &["git"]).unwrap().happened,
+            rescan(&machine, &["git"], &[]).unwrap().happened,
             "the command `git init` names git"
         );
     }
@@ -2071,7 +2077,7 @@ mod tests {
         )
         .unwrap();
         std::os::unix::fs::symlink(&elsewhere, config.join("init.luau")).unwrap();
-        let trouble = rescan(&machine, &["brew"]).unwrap();
+        let trouble = rescan(&machine, &["brew"], &[]).unwrap();
         assert!(
             trouble.happened.contains("is a link"),
             "{}",
@@ -2084,7 +2090,7 @@ mod tests {
     #[test]
     fn a_machine_with_no_config_yet_is_no_trouble() {
         let (_ground, machine) = built();
-        assert!(rescan(&machine, &["brew"]).is_none());
+        assert!(rescan(&machine, &["brew"], &[]).is_none());
     }
 
     #[test]

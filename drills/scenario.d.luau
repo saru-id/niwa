@@ -269,9 +269,11 @@ declare expect: ((text: string) -> Turn) & {
 declare function on(machine: string): ({ Step }) -> Step
 
 -- Write the config on the machine before the steps that need it.
--- `config` writes one `init.luau`. `fixture` lays a whole config tree
--- from `tests/fixtures/<name>` as `~/.config/niwa`, and the guard reads
--- every module in it when the scenario loads.
+-- `config` writes one `init.luau`. `fixture` lays every file of
+-- `tests/fixtures/<name>` under `~/.config/niwa`, and the guard reads
+-- every module in it when the scenario loads. It lays them over what
+-- stands: a file already there that the fixture does not hold stays.
+-- File modes do not travel; every file lands with a new file's mode.
 declare given: {
 	config: (source: string) -> Step,
 	fixture: (name: string) -> Step,

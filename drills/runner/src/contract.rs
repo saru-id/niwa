@@ -100,6 +100,16 @@ impl Contracts {
             .map(|tool| tool.name.as_str())
     }
 
+    /// Every tool a machine plants a shim for that a config asks for
+    /// and niwa never spawns. A user command reaches one of these by
+    /// its bare name and no other.
+    pub fn interior(&self) -> impl Iterator<Item = &str> {
+        self.tools
+            .iter()
+            .filter(|tool| !tool.entries.is_empty() && tool.interior)
+            .map(|tool| tool.name.as_str())
+    }
+
     /// Every environment variable a machine runs under, from the one
     /// contract file that names knobs instead of invocations.
     pub fn knobs(&self) -> impl Iterator<Item = &Knob> {
@@ -951,8 +961,8 @@ fn cite_of(cite: &str, name: &str, id: &str) -> Result<String, String> {
 /// An interior tool is one a config asked for, so its entries cite
 /// the config line that reaches it, by number. Every other tool is
 /// one niwa or its installer spawns, so its entries cite that code
-/// and never a config: a config line is no evidence of what niwa
-/// does.
+/// and never a config, nor any other file a config tree carries: a
+/// config line is no evidence of what niwa does.
 fn configured(cite: &str, interior: bool, name: &str, id: &str) -> Result<(), String> {
     let (path, symbol) = cite.split_once(':').unwrap_or_default();
     let config = std::path::Path::new(path)
@@ -966,11 +976,11 @@ fn configured(cite: &str, interior: bool, name: &str, id: &str) -> Result<(), St
             ),
         ));
     }
-    if !interior && config {
+    if !interior && (config || path.starts_with(crate::scenario::FIXTURES)) {
         return Err(luau::broke(
             id,
             &format!(
-                "entry {name} cites the config line \"{cite}\", and only an interior tool is reached from a config"
+                "entry {name} cites \"{cite}\", which is part of a config, and only an interior tool is reached from a config"
             ),
         ));
     }
@@ -1103,46 +1113,6 @@ mod tests {
         }
     }
 
-    /// Freeze, the interior half: an interior entry cites a config the
-    /// drills carry, and the line it names is a command the guard reads
-    /// as running that tool. A config line that stopped asking for the
-    /// tool leaves an entry nothing reaches.
-    #[test]
-    fn every_interior_cite_is_a_command_naming_its_tool() {
-        let root = Path::new(REPO);
-        let contracts = shipped();
-        let interior: Vec<&Tool> = contracts
-            .tools
-            .iter()
-            .filter(|tool| tool.interior)
-            .collect();
-        assert!(!interior.is_empty());
-        for tool in interior {
-            for entry in &tool.entries {
-                let (path, line) = entry.cite.split_once(':').unwrap();
-                assert!(
-                    path.starts_with("tests/fixtures/"),
-                    "{}: {} cites {path}, which is no config the drills carry",
-                    tool.name,
-                    entry.name
-                );
-                let source = std::fs::read_to_string(root.join(path)).unwrap();
-                let held = source.lines().nth(line.parse::<usize>().unwrap() - 1);
-                let named = held
-                    .and_then(|held| crate::exempt::refused(held, &[tool.name.as_str()]))
-                    .map(|trouble| trouble.happened);
-                assert!(
-                    named.is_some_and(|happened| happened.ends_with(&format!("names {}", tool.name))),
-                    "{}: {} cites {}, and that line runs no {}",
-                    tool.name,
-                    entry.name,
-                    entry.cite,
-                    tool.name
-                );
-            }
-        }
-    }
-
     /// An interior entry names the config line that reaches it, and
     /// any other entry names niwa's code. Each cite is held to its own
     /// kind when the file is read.
@@ -1174,6 +1144,10 @@ mod tests {
                 "tests/fixtures/example/modules/dev.luau:20"
             )))
             .contains("only an interior tool is reached from a config")
+        );
+        assert!(
+            refusal(&header(&entry("tests/fixtures/example/niwa.lock:15")))
+                .contains("only an interior tool is reached from a config")
         );
     }
 

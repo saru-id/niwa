@@ -72,8 +72,10 @@ pub struct Wound {
 pub enum Step {
     /// Write this `init.luau` on the machine.
     Config(String),
-    /// Lay a whole config tree from `tests/fixtures/<name>` as the
-    /// machine's `~/.config/niwa`.
+    /// Lay every file of `tests/fixtures/<name>` under the machine's
+    /// `~/.config/niwa`, over what stands there: a file the fixture
+    /// does not hold stays. File modes do not travel, so every file
+    /// lands with a new file's mode.
     Fixture(String),
     Run {
         command: Vec<String>,
