@@ -203,7 +203,11 @@ than from anything canned. The facts are `{home}`, `{uid}`,
 every fixture the tool names. A fixture that is one word stands for that word. One
 that is a list stands for its words one per line, which is what a
 tool answering with a list prints, and `fixture_holds` asks whether
-such a list holds a word.
+such a list holds a word. `laid(path)` asks whether anything stands at
+a path when the call comes. A hand step lays a marker there to put the
+machine in a state the tool answers for differently. `ioreg` answers
+with no platform UUID that way, so a scenario can hold the id niwa
+keeps in its own state directory.
 
 An entry may also hand its call on. A contract that names a `forward`
 program answers each `forwarded` entry with that program, and git is

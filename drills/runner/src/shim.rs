@@ -712,6 +712,7 @@ fn holds(when: &Predicate, tool: &Tool, facts: &BTreeMap<String, String>) -> Res
                 matches!(tool.fixtures.get(fixture), Some(Fixture::List(held)) if held.contains(&wanted)),
             )
         }
+        Predicate::Laid { path } => Ok(Path::new(&filled(path, facts)?).exists()),
     }
 }
 
@@ -1068,6 +1069,32 @@ mod tests {
         let facts = facts(&tool, &Bindings::new(), 501);
         assert_eq!(facts["outdated"], "neovim\nripgrep\n");
         assert_eq!(facts["nothing"], "");
+    }
+
+    /// A marker is read when the call comes, so a hand step that lays
+    /// one between two runs changes how the second is answered.
+    #[test]
+    #[allow(
+        clippy::literal_string_with_formatting_args,
+        reason = "`{home}` is a contract fact, which the shim writes in"
+    )]
+    fn a_marker_is_read_at_the_call() {
+        let home = tempfile::tempdir().unwrap();
+        let tool = Tool {
+            name: "ioreg".to_string(),
+            fixtures: BTreeMap::new(),
+            refusals: BTreeMap::new(),
+            entries: Vec::new(),
+            knobs: Vec::new(),
+            forward: None,
+        };
+        let facts = machine(&[("home", &home.path().display().to_string())]);
+        let marker = Predicate::Laid {
+            path: "{home}/.marker".to_string(),
+        };
+        assert!(!holds(&marker, &tool, &facts).unwrap());
+        std::fs::write(home.path().join(".marker"), "").unwrap();
+        assert!(holds(&marker, &tool, &facts).unwrap());
     }
 
     /// Every call takes a number of its own, and the next call takes

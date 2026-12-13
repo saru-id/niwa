@@ -27,13 +27,21 @@ return scenario {
 		-- 3
 		run "niwa apply --yes",
 
-		-- 4 · an edit nobody committed
+		-- 4, 5 · the stamp keys on the id the registry names, so niwa
+		--        keeps no id of its own. The two stamp scenarios hold
+		--        the other path, where the registry names none.
+		expect.file("~/.config/niwa/state/drillhost.toml"):contains(
+			[[machine_id = "00000000-0000-0000-0000-00000000D411"]]
+		),
+		expect.file("~/.local/state/niwa/machine-id"):absent(),
+
+		-- 6 · an edit nobody committed
 		sh [[echo "-- an uncommitted edit" >>"$HOME/.config/niwa/init.luau"]],
 
-		-- 5 · unattended, the apply refuses and names the tree
+		-- 7 · unattended, the apply refuses and names the tree
 		run "niwa apply --yes" { exit = 1, contains = { "uncommitted" } },
 
-		-- 6 · the refusal is on stderr. The pseudo-terminal merges the
+		-- 8 · the refusal is on stderr. The pseudo-terminal merges the
 		--     two streams, so this step runs the same niwa on pipes and
 		--     reads stderr alone. Its file lives outside the home,
 		--     where no law reads it.
@@ -41,7 +49,7 @@ return scenario {
 			test "$?" -eq 1 || exit 1
 			grep -q "uncommitted" "$TMPDIR/dirty-refusal"]],
 
-		-- 7 · --dirty says the person means it
+		-- 9 · --dirty says the person means it
 		run "niwa apply --yes --dirty",
 	},
 }

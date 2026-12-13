@@ -6,6 +6,11 @@
 -- apply. `machines` reads the fleet from the stamps alone: this
 -- machine wears the cursor, and another machine's stamp reads by its
 -- age.
+--
+-- The registry names no platform UUID here, so niwa keys the stamp on
+-- the id it keeps in its own state directory. The cursor is found only
+-- when that id is read back on a later run, so the scenario holds the
+-- id to persisting between runs.
 return scenario {
 	name = "the-stamp-carries-the-commit-and-machines-reads-it",
 	cites = { "C10-06", "C10-07" },
@@ -21,8 +26,10 @@ return scenario {
 			niwa.dock { autohide = true, tilesize = 48 }
 		]],
 
-		-- 2 · the config is committed, the way a person keeps it
-		sh [[cd "$HOME/.config/niwa" || exit 1
+		-- 2 · the registry names no platform UUID, and the config is
+		--     committed, the way a person keeps it
+		sh [[: >"$HOME/.drill-no-platform-uuid" || exit 1
+			cd "$HOME/.config/niwa" || exit 1
 			git init -q || exit 1
 			git add -A || exit 1
 			git commit -qm config]],
@@ -46,9 +53,19 @@ return scenario {
 		--     one to changing nothing the first did not.
 		run "niwa apply --yes",
 
-		-- 9 · another machine's stamp, three weeks behind the clock.
-		--     The age is read when machines runs, which is after this
-		--     step, so it only grows: it reads in weeks for a week.
+		-- 9 · the id the stamp keys on is the one niwa keeps in its
+		--     state directory. It is read here, after the second
+		--     apply, because a hand step between the two applies
+		--     would part them. The first apply wrote the id file the
+		--     second one read.
+		sh [[stamp="$HOME/.config/niwa/state/drillhost.toml"
+			id=$(cat "$HOME/.local/state/niwa/machine-id") || exit 1
+			test -n "$id" || exit 1
+			grep -qx "machine_id = \"$id\"" "$stamp"]],
+
+		-- 10 · another machine's stamp, three weeks behind the clock.
+		--      The age is read when machines runs, which is after this
+		--      step, so it only grows: it reads in weeks for a week.
 		sh [[applied=$(/bin/date -u -v-3w +%Y-%m-%dT%H:%M:%SZ) || exit 1
 			printf '%s\n' \
 				'machine_id = "0000-ANOTHER-MACHINE-0000"' \
@@ -58,7 +75,7 @@ return scenario {
 				'resources = 5' \
 				>"$HOME/.config/niwa/state/workbox.toml"]],
 
-		-- 10 · this machine wears the cursor, and the other one reads
+		-- 11 · this machine wears the cursor, and the other one reads
 		--      by its age
 		run "niwa machines" {
 			contains = {
@@ -67,7 +84,7 @@ return scenario {
 			},
 		},
 
-		-- 11 · the fleet is on stdout. The pseudo-terminal merges the
+		-- 12 · the fleet is on stdout. The pseudo-terminal merges the
 		--      two streams, so this step runs the same niwa on pipes
 		--      and reads stdout alone. Its file lives outside the
 		--      home, where no law reads it.

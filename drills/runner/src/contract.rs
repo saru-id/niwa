@@ -222,6 +222,15 @@ pub fn vocabulary(lua: &mlua::Lua) -> mlua::Result<Table> {
             Ok(held)
         })?,
     )?;
+    words.set(
+        "laid",
+        lua.create_function(|lua, path: String| {
+            let held = lua.create_table()?;
+            held.set("kind", "laid")?;
+            held.set("path", path)?;
+            Ok(held)
+        })?,
+    )?;
     let otherwise = lua.create_table()?;
     otherwise.set("kind", "otherwise")?;
     words.set("otherwise", otherwise)?;
@@ -762,6 +771,9 @@ fn predicate_of(clause: &Table, reading: &Reading) -> Result<Predicate, String> 
                 value: template(&held, "value", facts, &format!("entry {name}"), id)?,
             })
         }
+        "laid" => Ok(Predicate::Laid {
+            path: template(&held, "path", facts, &format!("entry {name}"), id)?,
+        }),
         other => Err(luau::broke(
             id,
             &format!("entry {name}: {other} is no condition"),
@@ -1256,6 +1268,33 @@ mod tests {
             refusal(&source).contains("the last condition is `otherwise`"),
             "{}",
             refusal(&source)
+        );
+    }
+
+    /// A marker's path is a template like an answer's, so a fact
+    /// nothing holds is refused when the contract loads.
+    #[test]
+    fn a_marker_path_names_only_facts_the_machine_holds() {
+        let laid = |path: &str| {
+            header(&format!(
+                "\tentries = {{ entry {{\n\
+                 \t\tname = \"x\", cite = \"src/brew.rs:install\", argv = {{ \"info\" }},\n\
+                 \t\trespond = {{\n\
+                 \t\t\t{{ when = laid(\"{path}\"), exit = 1 }},\n\
+                 \t\t\t{{ when = otherwise, exit = 0 }},\n\
+                 \t\t}},\n\
+                 \t}} }},"
+            ))
+        };
+        let tool = evaluate(&laid("{home}/.marker"), "brew").unwrap();
+        let Answer::Says(clauses) = &tool.entries[0].answer else {
+            panic!("the entry answers with clauses");
+        };
+        assert!(matches!(&clauses[0].when, Predicate::Laid { path } if path == "{home}/.marker"));
+        assert!(
+            refusal(&laid("{hmoe}/.marker")).contains("names {hmoe}"),
+            "{}",
+            refusal(&laid("{hmoe}/.marker"))
         );
     }
 

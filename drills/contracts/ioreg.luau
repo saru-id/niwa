@@ -8,13 +8,24 @@ return contract {
 		-- niwa reads the hardware UUID out of this dump to identify
 		-- the machine. One fixed UUID keeps a stamp the same on every
 		-- run and keeps the developer's real one out of a sandbox.
+		--
+		-- A registry that names no UUID is the other path: niwa then
+		-- keeps an id of its own in its state directory and reads it
+		-- back on every run. A scenario that holds that path lays the
+		-- marker under the home by hand, before the first verb that
+		-- reads the id. A real Mac keeps this fact outside any home,
+		-- and the stub world has no other place a hand step can reach.
 		entry {
 			name = "platform-device",
 			cite = "src/stamp.rs:machine_id",
 			argv = { "-rd1", "-c", "IOPlatformExpertDevice" },
 			respond = {
-				exit = 0,
-				stdout = '    | "IOPlatformUUID" = "00000000-0000-0000-0000-00000000D411"\n',
+				{ when = laid("{home}/.drill-no-platform-uuid"), exit = 0 },
+				{
+					when = otherwise,
+					exit = 0,
+					stdout = '    | "IOPlatformUUID" = "00000000-0000-0000-0000-00000000D411"\n',
+				},
 			},
 		},
 	},

@@ -1,11 +1,15 @@
 --!strict
--- The stub twin of `machine-rename`. A stamp keys on the hardware id,
+-- The stub twin of `machine-rename`. A stamp keys on the machine's id,
 -- and the name beside it is only what the machine is called today.
 -- The stub world answers one name, so the rename is staged from the
 -- other side: the machine's own stamp is filed under an old name,
--- with the id the stub's registry reports. The next apply finds this
--- machine's id under another name and says so, naming both files to
--- rename, rather than quietly writing a second stamp.
+-- with the id niwa keyed it on. The next apply finds this machine's id
+-- under another name and says so, naming both files to rename, rather
+-- than quietly writing a second stamp.
+--
+-- The registry names no platform UUID here, so the id is the one niwa
+-- keeps in its own state directory. The old name is found only when
+-- that id is read back on a later run.
 return scenario {
 	name = "a-renamed-machine-is-named-not-guessed",
 	cites = { "C10-06", "C10-10" },
@@ -21,15 +25,20 @@ return scenario {
 			niwa.dock { autohide = true }
 		]],
 
-		-- 2 · the stamp under the name the machine wears
+		-- 2 · the registry names no platform UUID
+		sh [[: >"$HOME/.drill-no-platform-uuid"]],
+
+		-- 3 · the stamp under the name the machine wears
 		run "niwa apply --yes",
 
-		-- 3 · that stamp, filed under the name the machine wore before.
-		--     The id is read from the stamp niwa wrote, so it is the
-		--     one the registry answers and not one spelled here.
+		-- 4 · that stamp, filed under the name the machine wore before.
+		--     The id is read from the stamp niwa wrote, and it is the
+		--     one niwa keeps in its state directory, not one spelled
+		--     here.
 		sh [[state="$HOME/.config/niwa/state"
 			own=$(grep machine_id "$state/drillhost.toml" | cut -d'"' -f2)
 			test -n "$own" || exit 1
+			test "$own" = "$(cat "$HOME/.local/state/niwa/machine-id")" || exit 1
 			rm "$state/drillhost.toml" || exit 1
 			printf '%s\n' \
 				"machine_id = \"$own\"" \
@@ -39,7 +48,7 @@ return scenario {
 				'resources = 2' \
 				>"$state/oldbox.toml"]],
 
-		-- 4 · the apply still lands, and names the old name, the new
+		-- 5 · the apply still lands, and names the old name, the new
 		--     one and both files to rename
 		run "niwa apply --yes" {
 			contains = {
@@ -47,7 +56,7 @@ return scenario {
 			},
 		},
 
-		-- 5 · the note is on stdout. The pseudo-terminal merges the two
+		-- 6 · the note is on stdout. The pseudo-terminal merges the two
 		--     streams, so this step runs the same niwa on pipes and
 		--     reads stdout alone. Its file lives outside the home,
 		--     where no law reads it. The old stamp still carries this

@@ -10,8 +10,9 @@
 -- is what `dialect.rs` catches, holding the two together on every
 -- `make check`.
 
--- A condition a clause is chosen by. There are two: `otherwise`, and
--- whether a fixture's list holds a word.
+-- A condition a clause is chosen by. There are three: `otherwise`,
+-- whether a fixture's list holds a word, and whether anything stands
+-- at a path on the machine.
 export type Predicate = { kind: string }
 
 -- What answering an entry does to the machine. `fs.write` lays the
@@ -148,6 +149,11 @@ declare function knob(held: Knob): Knob
 
 -- Does that fixture's list hold this word?
 declare function fixture_holds(fixture: string, value: string): Predicate
+
+-- Does anything stand at this path when the call comes? The path may
+-- name the machine's facts. A hand step lays a marker there to put
+-- the machine in a state the tool answers for differently.
+declare function laid(path: string): Predicate
 
 -- Always. Every list of clauses ends here.
 declare otherwise: Predicate

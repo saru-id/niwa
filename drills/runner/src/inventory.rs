@@ -207,7 +207,7 @@ pub struct Item {
     pub effect: Vec<Effect>,
 }
 
-/// The two conditions a contract may test. Growth here is reviewed
+/// The three conditions a contract may test. Growth here is reviewed
 /// the way an interface change is.
 #[derive(Serialize, Deserialize, Clone)]
 pub enum Predicate {
@@ -215,6 +215,10 @@ pub enum Predicate {
     Otherwise,
     /// Is this word in that fixture's list?
     FixtureHolds { fixture: String, value: String },
+    /// Does anything stand at this path? A hand step lays a marker
+    /// there to put the machine in a state the tool answers for
+    /// differently, and the answer reads the disk at the call.
+    Laid { path: String },
 }
 
 /// What answering an entry does to the machine.
