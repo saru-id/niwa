@@ -617,7 +617,7 @@ fn unrunnable(
     // be read at all.
     let spawned: Vec<&str> = contracts.spawned().collect();
     let interior: Vec<&str> = contracts.interior().collect();
-    if let Some(trouble) = crate::exempt::unsound(&scenario.steps, &spawned, &interior) {
+    if let Some(trouble) = crate::guard::unsound(&scenario.steps, &spawned, &interior) {
         return Some((
             "reading the commands this scenario's config runs".to_string(),
             trouble,
@@ -1151,7 +1151,7 @@ fn rescan(machine: &Machine, spawned: &[&str], interior: &[&str]) -> Option<Trou
         match machine.text(path) {
             Ok(None) => {}
             Ok(Some(source)) => {
-                if let Some(trouble) = crate::exempt::refused(&source, spawned, interior) {
+                if let Some(trouble) = crate::guard::refused(&source, spawned, interior) {
                     return Some(trouble);
                 }
             }

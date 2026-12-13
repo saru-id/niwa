@@ -299,7 +299,7 @@ mod tests {
                 // one, and a generated case must never be the one it
                 // refuses.
                 assert!(
-                    crate::exempt::refused(&config, &spawned, &interior).is_none(),
+                    crate::guard::refused(&config, &spawned, &interior).is_none(),
                     "{stem} would be refused before its machine was built"
                 );
                 for line in config

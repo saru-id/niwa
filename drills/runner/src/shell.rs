@@ -2,7 +2,7 @@
 //! behind, the assignments that stand before it, and the walk from a
 //! command's first words to the name it runs.
 //!
-//! `exempt.rs` reads the commands a config hands to `exec`; `harvest.rs`
+//! `guard.rs` reads the commands a config hands to `exec`; `harvest.rs`
 //! reads the commands `install.sh` runs. Both must find the program a
 //! command names past the words a shell reads first, and both resolve a
 //! path to the name a shim answers for. What a shell shares across the
