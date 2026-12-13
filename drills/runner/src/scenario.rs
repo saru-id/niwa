@@ -34,7 +34,15 @@ pub struct Scenario {
     pub retires: Vec<String>,
     /// The checks it deliberately leaves with the drill.
     pub residue: Vec<Residue>,
+    /// The stub machines this scenario stands, by name, each a whole
+    /// machine of its own. A scenario that names none runs on one
+    /// machine with no name.
+    pub machines: Vec<String>,
     pub steps: Vec<Step>,
+    /// The machine each step runs on, as its position in `machines`.
+    /// A scenario that names no machines runs every step at position
+    /// zero.
+    pub on: Vec<usize>,
 }
 
 /// One check a scenario does not take over, and why.
@@ -283,6 +291,7 @@ pub fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
     )?;
 
     words.set("expect", expect_word(lua)?)?;
+    words.set("on", on_word(lua)?)?;
 
     // The stub world's behaviors, planted tool by tool. `stub` is the
     // only world a scenario names here: the real world runs a real
@@ -308,21 +317,7 @@ pub fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
     )?;
     words.set("behavior", behavior_word(lua)?)?;
 
-    // `at.step(n)` counts the run's own progress, not the scenario's.
-    // A wound lands after the nth call the run makes, which is why it
-    // is a word of its own and not the `step(n)` a world binding
-    // takes.
-    let at = lua.create_table()?;
-    at.set(
-        "step",
-        lua.create_function(|lua, number: u32| {
-            let held = lua.create_table()?;
-            held.set("kind", "call")?;
-            held.set("number", number)?;
-            Ok(held)
-        })?,
-    )?;
-    words.set("at", at)?;
+    words.set("at", at_word(lua)?)?;
 
     // `on_<verb>` carries the verb inside the word, so a scenario names
     // it once. Every other unknown word is refused exactly as it is
@@ -343,6 +338,38 @@ pub fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
     )?;
     words.set_metatable(Some(coining))?;
     Ok(words)
+}
+
+/// `at.step(n)` counts the run's own progress, not the scenario's. A
+/// wound lands after the nth call the run makes, which is why it is a
+/// word of its own and not the `step(n)` a world binding takes.
+fn at_word(lua: &Lua) -> mlua::Result<Table> {
+    let at = lua.create_table()?;
+    at.set(
+        "step",
+        lua.create_function(|lua, number: u32| {
+            let held = lua.create_table()?;
+            held.set("kind", "call")?;
+            held.set("number", number)?;
+            Ok(held)
+        })?,
+    )?;
+    Ok(at)
+}
+
+/// `on "beta" { … }`: the steps inside run on one of the machines the
+/// scenario declares. It is installed by name, so the `on_<verb>`
+/// coining never sees it: that answers only a word nothing installed.
+fn on_word(lua: &Lua) -> mlua::Result<mlua::Function> {
+    lua.create_function(|lua, machine: String| {
+        lua.create_function(move |lua, steps: Table| {
+            let held = lua.create_table()?;
+            held.set("kind", "on")?;
+            held.set("machine", machine.clone())?;
+            held.set("steps", steps)?;
+            Ok(held)
+        })
+    })
 }
 
 /// `install { … }`: day one, from the installer a person actually
@@ -558,14 +585,49 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     let needs = needs_of(header, id)?;
     let retires = retires_of(header, id)?;
     let residue = residue_of(header, id)?;
+    let machines = machines_of(header, id)?;
 
     let listed: Table = header
         .get("steps")
         .map_err(|error| broke(id, &format!("the scenario has no steps: {error}")))?;
     let mut steps = Vec::new();
+    let mut on = Vec::new();
     for step in listed.sequence_values::<Table>() {
         let step = step.map_err(|error| broke(id, &format!("a step is not a step: {error}")))?;
-        steps.push(step_of(&step, id)?);
+        let Some((place, held)) = placed(&step, &machines, id)? else {
+            // With two machines a bare step would have to guess which
+            // one it runs on, so it is refused rather than given a
+            // default. One machine is the only machine there is.
+            if machines.len() > 1 {
+                return Err(broke(
+                    id,
+                    &format!(
+                        "step {} stands outside on, and the scenario declares {} machines; \
+                         every step names the machine it runs on",
+                        steps.len() + 1,
+                        machines.len()
+                    ),
+                ));
+            }
+            steps.push(step_of(&step, id)?);
+            on.push(0);
+            continue;
+        };
+        for inner in held.sequence_values::<Table>() {
+            let inner =
+                inner.map_err(|error| broke(id, &format!("a step is not a step: {error}")))?;
+            if placed(&inner, &machines, id)?.is_some() {
+                return Err(broke(
+                    id,
+                    &format!(
+                        "step {} stands in an on inside another on; a step runs on one machine",
+                        steps.len() + 1
+                    ),
+                ));
+            }
+            steps.push(step_of(&inner, id)?);
+            on.push(place);
+        }
     }
     // A calls query counts from a step, and the count of steps is not
     // known until they are all read. A window past the last step reads
@@ -582,6 +644,9 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
         }
     }
     let wounds = wounds_of(header, steps.len(), id)?;
+    if let Some(refusal) = unstood(&machines, worlds, &wounds, &steps) {
+        return Err(broke(id, refusal));
+    }
     // A hung tool waits past every deadline the stub world allows, and
     // no further: a hang scenario proves niwa stops waiting at its own
     // clock, which is a claim only the stub world can hold. A real
@@ -607,8 +672,120 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
         knobs: knobs_of(header, id)?,
         retires,
         residue,
+        machines,
         steps,
+        on,
     })
+}
+
+/// `machines = { "alpha", "beta" }`: the stub machines this scenario
+/// stands, each a whole machine with a root, a home, a ledger and a
+/// journal of its own.
+///
+/// A name becomes the machine's directory, the host name its tools
+/// answer with and the stem of the stamp niwa writes for it, so it is
+/// lower-case letters, digits and dashes, starting with a letter. The
+/// one name it may not be is the remotes directory the machines share.
+fn machines_of(header: &Table, id: &str) -> Result<Vec<String>, String> {
+    let Some(listed) = header
+        .get::<Option<Table>>("machines")
+        .map_err(|error| broke(id, &format!("machines: {error}")))?
+    else {
+        return Ok(Vec::new());
+    };
+    let names = words(&listed, "machines", id, |name| {
+        let shaped = name.starts_with(|held: char| held.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|held| held.is_ascii_lowercase() || held.is_ascii_digit() || held == '-');
+        (!shaped || name == "remotes").then(|| {
+            format!(
+                "machines names \"{name}\", and a machine is named in lower-case letters, \
+                 digits and dashes, and never remotes"
+            )
+        })
+    })?;
+    if names.is_empty() {
+        return Err(broke(
+            id,
+            "machines names no machine; leave it out for a scenario on one machine with no name",
+        ));
+    }
+    if let Some(twice) = names
+        .iter()
+        .enumerate()
+        .find_map(|(at, name)| names[..at].contains(name).then_some(name))
+    {
+        return Err(broke(id, &format!("machines names \"{twice}\" twice")));
+    }
+    Ok(names)
+}
+
+/// The machine an `on` step names, as its position among the
+/// scenario's machines, and the steps it holds. A step that is no
+/// `on` is nothing here.
+fn placed(step: &Table, machines: &[String], id: &str) -> Result<Option<(usize, Table)>, String> {
+    if text(step, "kind", "a step", id)? != "on" {
+        return Ok(None);
+    }
+    let name = text(step, "machine", "an on step", id)?;
+    if machines.is_empty() {
+        return Err(broke(
+            id,
+            &format!("on \"{name}\" names a machine, and the scenario declares no machines"),
+        ));
+    }
+    let place = machines
+        .iter()
+        .position(|held| *held == name)
+        .ok_or_else(|| {
+            broke(
+                id,
+                &format!(
+                    "on \"{name}\" names no machine the scenario declares; it declares {}",
+                    machines.join(", ")
+                ),
+            )
+        })?;
+    let held: Table = step
+        .get("steps")
+        .map_err(|error| broke(id, &format!("on \"{name}\": {error}")))?;
+    Ok(Some((place, held)))
+}
+
+/// Why a scenario that declares machines cannot stand them, if it
+/// cannot.
+///
+/// Each is cut because nothing needs it, and refused rather than
+/// ignored: a real machine is one machine, a wound binds the tools of
+/// one, and a killed run freezes one machine's calls by number. A
+/// scenario that declares one name is held to the same rules, so the
+/// rules do not change with the count.
+fn unstood(
+    machines: &[String],
+    worlds: Worlds,
+    wounds: &[Wound],
+    steps: &[Step],
+) -> Option<&'static str> {
+    if machines.is_empty() {
+        return None;
+    }
+    if worlds != Worlds::Stub {
+        return Some(
+            "machines stands stub machines, and the real world is one machine; \
+             the scenario needs only = \"stub\"",
+        );
+    }
+    if !wounds.is_empty() {
+        return Some("a scenario that declares machines wounds none of them");
+    }
+    if steps
+        .iter()
+        .any(|step| matches!(step, Step::Run { options, .. } if options.kill.is_some()))
+    {
+        return Some("a scenario that declares machines kills no run");
+    }
+    None
 }
 
 /// `only = "real"`: the one world this scenario runs in, when it runs
@@ -2000,5 +2177,110 @@ mod tests {
             "{}",
             refusal(&source)
         );
+    }
+
+    /// Each step runs on the machine its `on` names, and step numbers
+    /// count across every `on`. One declared name needs no `on`: it
+    /// is the only machine there is. `on` is a word of its own, and
+    /// `on_install` still coins a window.
+    #[test]
+    fn a_step_runs_on_the_machine_its_on_names() {
+        let two = header(
+            "\tonly = \"stub\",\n\
+             \tmachines = { \"alpha\", \"beta\" },\n\
+             \tsteps = {\n\
+             \t\ton \"alpha\" { run \"niwa plan\", run \"niwa apply --yes\" },\n\
+             \t\ton \"beta\" { run \"niwa plan\" },\n\
+             \t\ton \"alpha\" { run \"niwa check\" },\n\
+             \t},",
+        );
+        let held = evaluate(&two, "walk").unwrap();
+        assert_eq!(held.machines, ["alpha", "beta"]);
+        assert_eq!(held.steps.len(), 4);
+        assert_eq!(held.on, [0, 0, 1, 0]);
+        let one = header(
+            "\tonly = \"stub\",\n\
+             \tmachines = { \"airborne\" },\n\
+             \tsteps = { run \"niwa plan\", on \"airborne\" { run \"niwa check\" } },",
+        );
+        let held = evaluate(&one, "walk").unwrap();
+        assert_eq!(held.on, [0, 0]);
+        let bare = evaluate(&header("\tsteps = { run \"niwa plan\" },"), "walk").unwrap();
+        assert!(bare.machines.is_empty());
+        assert_eq!(bare.on, [0]);
+        let window = header(
+            "\twounds = stub { brew = on_install { behavior.hold_lock(), during = step(1) } },\n\
+             \tsteps = { run \"niwa apply --yes\" },",
+        );
+        assert!(evaluate(&window, "walk").is_ok());
+    }
+
+    /// A scenario on two machines says where every step runs, names
+    /// only the machines it declares, and stands them only where they
+    /// can stand.
+    #[test]
+    fn machines_refuse_what_they_cannot_stand() {
+        let on = |body: &str| {
+            header(&format!(
+                "\tonly = \"stub\",\n\tmachines = {{ \"alpha\", \"beta\" }},\n{body}"
+            ))
+        };
+        let refused = [
+            (
+                on("\tsteps = { run \"niwa plan\" },"),
+                "step 1 stands outside on, and the scenario declares 2 machines",
+            ),
+            (
+                on("\tsteps = { on \"gamma\" { run \"niwa plan\" } },"),
+                "on \"gamma\" names no machine the scenario declares; it declares alpha, beta",
+            ),
+            (
+                on("\tsteps = { on \"alpha\" { on \"beta\" { run \"niwa plan\" } } },"),
+                "step 1 stands in an on inside another on",
+            ),
+            (
+                header("\tsteps = { on \"alpha\" { run \"niwa plan\" } },"),
+                "on \"alpha\" names a machine, and the scenario declares no machines",
+            ),
+            (
+                header(
+                    "\tmachines = { \"alpha\" },\n\tsteps = { on \"alpha\" { run \"niwa plan\" } },",
+                ),
+                "machines stands stub machines, and the real world is one machine",
+            ),
+            (
+                on(
+                    "\twounds = stub { brew = on_install { behavior.hold_lock(), during = step(1) } },\n\
+                    \tsteps = { on \"alpha\" { run \"niwa plan\" } },",
+                ),
+                "a scenario that declares machines wounds none of them",
+            ),
+            (
+                on(
+                    "\tsteps = { on \"alpha\" { run \"niwa apply --yes\" { kill = at.step(2) } } },",
+                ),
+                "a scenario that declares machines kills no run",
+            ),
+            (
+                header("\tonly = \"stub\",\n\tmachines = { \"remotes\" },\n\tsteps = {},"),
+                "machines names \"remotes\"",
+            ),
+            (
+                header("\tonly = \"stub\",\n\tmachines = { \"Alpha\" },\n\tsteps = {},"),
+                "machines names \"Alpha\"",
+            ),
+            (
+                header("\tonly = \"stub\",\n\tmachines = { \"a\", \"a\" },\n\tsteps = {},"),
+                "machines names \"a\" twice",
+            ),
+            (
+                header("\tonly = \"stub\",\n\tmachines = {},\n\tsteps = {},"),
+                "machines names no machine",
+            ),
+        ];
+        for (source, said) in refused {
+            let refusal = refusal(&source);
+            assert!(refusal.contains(said), "{refusal}");
+        }
     }
 }

@@ -28,9 +28,12 @@ export type Effect = { kind: string }
 -- which is the number niwa itself derives launchd targets from,
 -- `{brew_prefix}` the package prefix the machine's environment points
 -- at, `{remotes}` the directory a hand step lays a repository in for a
--- forwarded git to reach as upstream, and `{root}` the directory the
--- whole machine stands in. Every fixture is a fact too: one that is a single word stands
--- for that word, and a list stands for its words one per line. So is
+-- forwarded git to reach as upstream, `{root}` the directory the
+-- whole machine stands in, `{host}` the name the machine answers to,
+-- and `{hardware}` its hardware id. The machines of one scenario share
+-- `{remotes}` and differ in the rest. Every fixture is a fact too: one
+-- that is a single word stands for that word, and a list stands for
+-- its words one per line. So is
 -- any placeholder that bound one word. A brace pair holding anything
 -- else is text, so a receipt's own JSON needs no escaping.
 export type Respond = {

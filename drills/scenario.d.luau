@@ -162,6 +162,7 @@ export type Header = {
 	wounds: World?,
 	retires: { string }?,
 	residue: { Residue }?,
+	machines: { string }?,
 	steps: { Step },
 }
 
@@ -182,6 +183,15 @@ export type Header = {
 -- `needs` is what the scenario asks of that machine. A scenario that
 -- names nothing runs where every scenario has always run, so putting
 -- one on a machine somebody else has lived on is said out loud too.
+--
+-- `machines` names the stub machines the scenario stands, each a whole
+-- machine with a home, a ledger and a journal of its own. The one
+-- thing they share is the remotes directory, which is upstream to all
+-- of them. Each answers to its own name and hardware id. A scenario
+-- that names none runs on one machine, named `drillhost`. One that
+-- names two or more puts every step inside `on`. Machines stand only
+-- in the stub world, and a scenario that declares them wounds no tool
+-- and kills no run.
 declare function scenario(header: Header): Header
 
 -- The machine the scenarios run against. Naming it is what pins the
@@ -236,6 +246,11 @@ declare expect: ((text: string) -> Turn) & {
 	tree: (path: string) -> TreeAssertion,
 	calls: (pattern: string?) -> CallAssertion,
 }
+
+-- Run the steps inside on one of the machines the header declares.
+-- Step numbers count across every `on`, so a window reads as written,
+-- and `expect.calls` inside one reads that machine's own ledger.
+declare function on(machine: string): ({ Step }) -> Step
 
 -- Write the config on the machine before the steps that need it.
 declare given: {

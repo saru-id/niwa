@@ -575,8 +575,9 @@ fn uid(control: &Path) -> Option<u32> {
 /// computer; these read the same for everybody who runs the drills.
 ///
 /// The root is the directory the control directory stands in, which
-/// is the whole stub machine: its home, its bin, its remotes and its
-/// temporary directory.
+/// is the whole stub machine: its home, its bin and its temporary
+/// directory. The remotes stand beside it, shared with every other
+/// machine of its scenario.
 fn facts(tool: &Tool, bound: &Bindings, uid: u32, control: &Path) -> BTreeMap<String, String> {
     let mut facts = BTreeMap::new();
     facts.insert("uid".to_string(), uid.to_string());
@@ -587,6 +588,8 @@ fn facts(tool: &Tool, bound: &Bindings, uid: u32, control: &Path) -> BTreeMap<St
         ("home", "HOME"),
         ("brew_prefix", "HOMEBREW_PREFIX"),
         ("remotes", "NIWA_DRILL_REMOTES"),
+        ("host", "NIWA_DRILL_HOST"),
+        ("hardware", "NIWA_DRILL_HARDWARE"),
     ] {
         if let Some(held) = std::env::var_os(variable) {
             facts.insert(name.to_string(), held.to_string_lossy().into_owned());

@@ -1,4 +1,4 @@
-//! Walk one scenario's steps against one throwaway machine.
+//! Walk one scenario's steps against its throwaway machines.
 
 use std::path::{Path, PathBuf};
 
@@ -6,7 +6,7 @@ use crate::contract::Contracts;
 use crate::inventory::{Behaving, Call, Violation};
 use crate::laws::snapshot;
 use crate::laws::{Cited, Judgment, Law};
-use crate::machine::{Machine, World};
+use crate::machine::{Ground, Machine, Standing, World};
 use crate::probe::Mark;
 use crate::report::{Failure, Origin, Trouble};
 use crate::scenario::{Installing, RunOptions, Scenario, Screen, Step};
@@ -14,10 +14,17 @@ use crate::spawn;
 
 /// What one scenario came to.
 pub enum Verdict {
-    /// Every law that judged the machine, each with the rows that
-    /// judgment read.
-    Green(Vec<Cited>),
+    /// Every machine of the scenario, with the laws that judged it.
+    Green(Vec<Judged>),
     Red(Red),
+}
+
+/// The laws that judged one machine, each with the rows that judgment
+/// read.
+pub struct Judged {
+    /// The name the scenario gave the machine, when it gave one.
+    pub machine: Option<String>,
+    pub laws: Vec<Cited>,
 }
 
 /// A scenario that failed, and whether a fresh machine may judge it
@@ -75,19 +82,115 @@ impl Verdict {
     }
 }
 
-/// Run every step in order, on a machine of this scenario's own. A
-/// scenario that fails keeps its machine, so the state that produced
-/// the failure is still there to read.
+/// Run every step in order, on the one machine somebody else stood up
+/// for this scenario: a guest or a slot. A scenario that fails keeps
+/// its machine, so the state that produced the failure is still there
+/// to read.
 pub fn scenario(
     scenario: &Scenario,
     source: &Path,
     niwa: &Path,
     contracts: &Contracts,
     world: World,
-    standing: crate::machine::Standing,
+    standing: Standing,
 ) -> Verdict {
+    let behaviors = match prepared(scenario, source, contracts, world) {
+        Ok(behaviors) => behaviors,
+        Err(verdict) => return verdict,
+    };
+    match Machine::new(
+        contracts,
+        behaviors.clone(),
+        niwa,
+        &scenario.knobs,
+        world,
+        standing,
+    ) {
+        Ok(machine) => walk(
+            scenario,
+            source,
+            Stand {
+                ground: None,
+                seats: vec![(None, machine)],
+            },
+            &behaviors,
+            contracts,
+        ),
+        Err(happened) => Verdict::red(unbuilt(
+            &scenario.id,
+            source,
+            "building the machine",
+            happened,
+        )),
+    }
+}
+
+/// Run every step in order, on stub machines of this scenario's own:
+/// one per machine it declares, or one with no name, on a ground made
+/// for it. A scenario that fails keeps the whole ground, so every
+/// machine that produced the failure is still there to read.
+pub fn stub(scenario: &Scenario, source: &Path, niwa: &Path, contracts: &Contracts) -> Verdict {
+    let behaviors = match prepared(scenario, source, contracts, World::Stub) {
+        Ok(behaviors) => behaviors,
+        Err(verdict) => return verdict,
+    };
+    let unmade = |happened| {
+        Verdict::red(unbuilt(
+            &scenario.id,
+            source,
+            "building the machine",
+            happened,
+        ))
+    };
+    let ground = match Ground::new(&scenario.id) {
+        Ok(ground) => ground,
+        Err(happened) => return unmade(happened),
+    };
+    let names: Vec<Option<&str>> = if scenario.machines.is_empty() {
+        vec![None]
+    } else {
+        scenario
+            .machines
+            .iter()
+            .map(|name| Some(name.as_str()))
+            .collect()
+    };
+    let mut seats = Vec::new();
+    for (place, name) in names.into_iter().enumerate() {
+        match Machine::new(
+            contracts,
+            behaviors.clone(),
+            niwa,
+            &scenario.knobs,
+            World::Stub,
+            Standing::Own(ground.plot(name, place)),
+        ) {
+            Ok(machine) => seats.push((name.map(ToString::to_string), machine)),
+            Err(happened) => return unmade(happened),
+        }
+    }
+    walk(
+        scenario,
+        source,
+        Stand {
+            ground: Some(ground),
+            seats,
+        },
+        &behaviors,
+        contracts,
+    )
+}
+
+/// What a scenario's world asks of its machines, or the verdict that
+/// stops it before anything is built.
+fn prepared(
+    scenario: &Scenario,
+    source: &Path,
+    contracts: &Contracts,
+    world: World,
+) -> Result<Vec<Behaving>, Verdict> {
     if let Some((doing, trouble)) = unrunnable(scenario, contracts, world) {
-        return Verdict::judged(
+        return Err(Verdict::judged(
             Failure {
                 id: scenario.id.clone(),
                 doing,
@@ -96,40 +199,16 @@ pub fn scenario(
                 machine: None,
             }
             .render(),
-        );
+        ));
     }
-    let behaviors = match contracts.behaviors(&scenario.wounds) {
-        Ok(behaviors) => behaviors,
-        Err(happened) => {
-            return Verdict::judged(unbuilt(
-                &scenario.id,
-                source,
-                "building the machine",
-                happened,
-            ));
-        }
-    };
-    let declared = behaviors.clone();
-    let machine = match Machine::new(
-        &scenario.id,
-        contracts,
-        behaviors,
-        niwa,
-        &scenario.knobs,
-        world,
-        standing,
-    ) {
-        Ok(machine) => machine,
-        Err(happened) => {
-            return Verdict::red(unbuilt(
-                &scenario.id,
-                source,
-                "building the machine",
-                happened,
-            ));
-        }
-    };
-    walk(scenario, source, machine, &declared, contracts)
+    contracts.behaviors(&scenario.wounds).map_err(|happened| {
+        Verdict::judged(unbuilt(
+            &scenario.id,
+            source,
+            "building the machine",
+            happened,
+        ))
+    })
 }
 
 /// One failure that stopped a scenario before or between its steps,
@@ -150,21 +229,81 @@ fn unbuilt(id: &str, source: &Path, doing: &str, happened: String) -> String {
     .render()
 }
 
-/// Every step in order, then the ledger, then the laws.
+/// A scenario's machines, built and not yet read, and the ground the
+/// stub ones stand on.
+struct Stand {
+    ground: Option<Ground>,
+    /// Each machine, with the name the scenario gave it.
+    seats: Vec<(Option<String>, Machine)>,
+}
+
+/// One machine of a scenario, and what the walk read of it.
+struct Seat {
+    name: Option<String>,
+    machine: Machine,
+    /// `marks[n]` is the machine as step n left it, and `marks[0]` as
+    /// it stood before the first step. Every law is a diff between two
+    /// of them.
+    marks: Vec<Mark>,
+    /// The operating system's own side of the mark taken last. A step
+    /// that only asks the machine questions is held against it: what
+    /// the frozen list names moved because the image moves it, and
+    /// anything else moved for a reason nobody wrote down.
+    churned: Mark,
+}
+
+impl Seat {
+    /// How a report names the machine: by name when the scenario named
+    /// it, and not at all when it is the only one.
+    fn spoken(&self) -> String {
+        self.name
+            .as_ref()
+            .map_or_else(String::new, |name| format!("on {name} · "))
+    }
+}
+
+/// Leave the ground standing, and say where a person finds the machine
+/// a failure is about.
+fn kept(ground: Option<Ground>, seats: Vec<Seat>, at: usize) -> String {
+    if let Some(ground) = ground {
+        ground.keep();
+    }
+    seats
+        .into_iter()
+        .nth(at)
+        .map_or_else(String::new, |seat| seat.machine.keep())
+}
+
+/// Each machine, with the reading taken before the first step.
+fn seated(built: Vec<(Option<String>, Machine)>) -> Result<Vec<Seat>, String> {
+    built
+        .into_iter()
+        .map(|(name, machine)| {
+            let opening = machine.mark()?;
+            Ok(Seat {
+                name,
+                machine,
+                marks: vec![opening.held],
+                churned: opening.churn,
+            })
+        })
+        .collect()
+}
+
+/// Every step in order, each on the machine it names, then the
+/// ledgers, then the laws.
 fn walk(
     scenario: &Scenario,
     source: &Path,
-    machine: Machine,
+    stand: Stand,
     declared: &[Behaving],
     contracts: &Contracts,
 ) -> Verdict {
-    // One mark per step, and one before the first. Every law is a
-    // diff between two of them, and `marks[n]` is the machine as step
-    // n left it.
-    let opening = match machine.mark() {
-        Ok(mark) => mark,
-        // The machine is built by now; this mark is the runner reading
-        // it, so a failure here is a read and not a build.
+    let Stand { ground, seats } = stand;
+    let mut seats = match seated(seats) {
+        Ok(seats) => seats,
+        // The machines are built by now; this mark is the runner
+        // reading them, so a failure here is a read and not a build.
         Err(happened) => {
             return Verdict::red(unbuilt(
                 &scenario.id,
@@ -174,22 +313,18 @@ fn walk(
             ));
         }
     };
-    let mut marks = vec![opening.held];
-    // The operating system's own side of the mark taken last. A step
-    // that only asks the machine questions is held against it: what
-    // the frozen list names moved because the image moves it, and
-    // anything else moved for a reason nobody wrote down.
-    let mut churned = opening.churn;
     // What each step printed, for the laws that read a verb's own
     // screen. `screens[n]` belongs to step n + 1, and a step that
     // printed nothing holds nothing.
     let mut screens: Vec<Option<String>> = Vec::new();
     let inventoried: Vec<&str> = contracts.inventoried().collect();
-    for (index, step) in scenario.steps.iter().enumerate() {
+    for (index, (step, &at)) in scenario.steps.iter().zip(&scenario.on).enumerate() {
+        let seat = &seats[at];
+        let machine = &seat.machine;
         let outcome = machine
             .at_step(index + 1, killed_after(step), step.is_hand())
             .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
-            .and_then(|()| perform(step, &machine, &scenario.id, &inventoried, index + 1));
+            .and_then(|()| perform(step, machine, &scenario.id, &inventoried, index + 1));
         let taken = machine.mark();
         let (printed, refused) = match outcome {
             Ok(printed) => (printed, None),
@@ -198,7 +333,7 @@ fn walk(
         // A refusal comes first: a step that failed because a tool
         // answered nothing would otherwise report the exit code and
         // bury the reason for it.
-        let trouble = violated(&machine)
+        let trouble = violated(machine)
             .or(refused)
             .or_else(|| {
                 taken.as_ref().err().map(|happened| {
@@ -210,55 +345,70 @@ fn walk(
             })
             .or_else(|| {
                 unlisted(
-                    &machine,
+                    machine,
                     step,
-                    marks.last()?,
-                    &churned,
+                    seat.marks.last()?,
+                    &seat.churned,
                     taken.as_ref().ok()?,
                 )
             });
         if let Some(trouble) = trouble {
             let origin = trouble.origin;
             record(
-                &machine,
+                machine,
                 source,
-                &marks,
+                &seat.marks,
                 taken.as_ref().ok().map(|after| &after.held),
                 &[],
                 None,
             );
+            let doing = format!("step {} · {}{}", index + 1, seat.spoken(), spoken(step));
             return Verdict::from(
                 origin,
                 Failure {
                     id: scenario.id.clone(),
-                    doing: format!("step {} · {}", index + 1, spoken(step)),
+                    doing,
                     trouble,
                     source: source.to_path_buf(),
-                    machine: Some(machine.keep()),
+                    machine: Some(kept(ground, seats, at)),
                 }
                 .render(),
             );
         }
         screens.push(printed);
-        if let Ok(after) = taken {
-            marks.push(after.held);
-            churned = after.churn;
+        // A step runs on one machine, and nothing on a ground reaches
+        // another machine's places but through the remotes, which no
+        // mark walks. So every other machine stands where its last
+        // reading left it.
+        let Ok(after) = taken else { continue };
+        for (other, seat) in seats.iter_mut().enumerate() {
+            if other != at {
+                let held = seat.marks.last().cloned().unwrap_or_default();
+                seat.marks.push(held);
+            }
         }
+        seats[at].marks.push(after.held);
+        seats[at].churned = after.churn;
     }
-    if let Some((doing, trouble)) = unproved(&machine, declared, contracts, &scenario.id) {
-        record(&machine, source, &marks, None, &[], None);
+    let unproven = seats.iter().enumerate().find_map(|(at, seat)| {
+        unproved(&seat.machine, declared, contracts, &scenario.id).map(|found| (at, found))
+    });
+    if let Some((at, (doing, trouble))) = unproven {
+        let seat = &seats[at];
+        record(&seat.machine, source, &seat.marks, None, &[], None);
+        let doing = format!("{}{doing}", seat.spoken());
         return Verdict::judged(
             Failure {
                 id: scenario.id.clone(),
                 doing,
                 trouble,
                 source: source.to_path_buf(),
-                machine: Some(machine.keep()),
+                machine: Some(kept(ground, seats, at)),
             }
             .render(),
         );
     }
-    lawful(scenario, source, machine, &marks, &screens)
+    lawful(scenario, source, ground, seats, &screens)
 }
 
 /// What the ledger says about a scenario that got through its steps,
@@ -454,13 +604,18 @@ fn unmatchable(steps: &[Step], contracts: &Contracts) -> Option<String> {
 }
 
 /// The law pass: every scenario that got through its steps is held to
-/// what every machine owes, and the green line names the laws that
-/// judged it.
+/// what every machine owes, machine by machine, and the green line
+/// names the laws that judged each one.
+///
+/// Each machine is judged over its own readings, and the steps another
+/// machine ran stand in its steps as steps elsewhere. A law holds for
+/// the scenario when it held on some machine and was violated on none,
+/// and a violation names the machine it was found on.
 fn lawful(
     scenario: &Scenario,
     source: &Path,
-    machine: Machine,
-    marks: &[Mark],
+    ground: Option<Ground>,
+    seats: Vec<Seat>,
     screens: &[Option<String>],
 ) -> Verdict {
     let broke = |trouble: Trouble, machine: String| {
@@ -473,39 +628,71 @@ fn lawful(
         }
         .render()
     };
-    let judged = match crate::laws::judge(&machine, &scenario.steps, marks, screens) {
+    let judged = match judged(scenario, &seats, screens) {
         Ok(judged) => judged,
-        Err(trouble) => {
-            record(&machine, source, marks, None, &[], None);
-            return Verdict::judged(broke(trouble, machine.keep()));
+        Err((at, trouble)) => {
+            let seat = &seats[at];
+            record(&seat.machine, source, &seat.marks, None, &[], None);
+            let trouble = Trouble {
+                happened: format!("{}{}", seat.spoken(), trouble.happened),
+                ..trouble
+            };
+            return Verdict::judged(broke(trouble, kept(ground, seats, at)));
         }
     };
-    let violated: Vec<String> = judged
-        .laws
+    let violated: Vec<String> = seats
         .iter()
-        .filter_map(|(law, judgment)| match &judgment.verdict {
-            crate::laws::Verdict::Violated(what) => Some(format!("{} · {what}", law.id)),
-            _ => None,
-        })
-        .collect();
-    if violated.is_empty() {
-        return Verdict::Green(
-            judged
+        .zip(&judged)
+        .flat_map(|(seat, verdicts)| {
+            verdicts
                 .laws
                 .iter()
-                .filter(|(_, judgment)| matches!(judgment.verdict, crate::laws::Verdict::Held))
-                .map(|(law, judgment)| (*law, judgment.rows))
+                .filter_map(move |(law, judgment)| match &judgment.verdict {
+                    crate::laws::Verdict::Violated(what) => {
+                        Some(format!("{} · {}{what}", law.id, seat.spoken()))
+                    }
+                    _ => None,
+                })
+        })
+        .collect();
+    let first = seats.iter().zip(&judged).position(|(_, verdicts)| {
+        verdicts
+            .laws
+            .iter()
+            .any(|(_, judgment)| matches!(judgment.verdict, crate::laws::Verdict::Violated(_)))
+    });
+    let Some(first) = first else {
+        return Verdict::Green(
+            seats
+                .iter()
+                .zip(&judged)
+                .map(|(seat, verdicts)| Judged {
+                    machine: seat.name.clone(),
+                    laws: verdicts
+                        .laws
+                        .iter()
+                        .filter(|(_, judgment)| {
+                            matches!(judgment.verdict, crate::laws::Verdict::Held)
+                        })
+                        .map(|(law, judgment)| (*law, judgment.rows))
+                        .collect(),
+                })
                 .collect(),
         );
+    };
+    for (seat, verdicts) in seats.iter().zip(&judged) {
+        record(
+            &seat.machine,
+            source,
+            &seat.marks,
+            None,
+            &verdicts.injected,
+            Some(&verdicts.laws),
+        );
     }
-    let read = format!("read {}", machine.control().join("laws").display());
-    record(
-        &machine,
-        source,
-        marks,
-        None,
-        &judged.injected,
-        Some(&judged.laws),
+    let read = format!(
+        "read {}",
+        seats[first].machine.control().join("laws").display()
     );
     Verdict::judged(broke(
         Trouble {
@@ -515,8 +702,38 @@ fn lawful(
             seen: None,
             next: Some(read),
         },
-        machine.keep(),
+        kept(ground, seats, first),
     ))
+}
+
+/// The law pass on each machine in turn, or the machine it could not
+/// be run on and why.
+fn judged(
+    scenario: &Scenario,
+    seats: &[Seat],
+    screens: &[Option<String>],
+) -> Result<Vec<crate::laws::Verdicts>, (usize, Trouble)> {
+    seats
+        .iter()
+        .enumerate()
+        .map(|(at, seat)| {
+            let elsewhere: Vec<usize> = scenario
+                .on
+                .iter()
+                .enumerate()
+                .filter(|(_, on)| **on != at)
+                .map(|(step, _)| step + 1)
+                .collect();
+            crate::laws::judge(
+                &seat.machine,
+                &scenario.steps,
+                &elsewhere,
+                &seat.marks,
+                screens,
+            )
+            .map_err(|trouble| (at, trouble))
+        })
+        .collect()
 }
 
 /// What the machine went through, left on the machine a failure
@@ -1489,7 +1706,7 @@ mod tests {
     /// with every release.
     #[test]
     fn a_needle_carries_the_machines_own_words() {
-        let machine = built();
+        let (_ground, machine) = built();
         let home = machine.home().display().to_string();
         assert_eq!(
             needle(&machine, "~/.local/bin/sync-notes"),
@@ -1548,7 +1765,7 @@ mod tests {
         let repo = Path::new(crate::REPO);
         let contracts =
             Contracts::load(&repo.join("drills/contracts"), crate::REPO.into()).unwrap();
-        let machine = built();
+        let (_ground, machine) = built();
         std::fs::write(
             machine.control().join("calls.log"),
             "{\"tool\":\"softwareupdate\",\"argv\":[\"--install\",\"--all\"],\
@@ -1571,25 +1788,27 @@ mod tests {
 
     #[test]
     fn a_machine_with_no_refusals_has_no_trouble() {
-        let machine = built();
+        let (_ground, machine) = built();
         assert!(violated(&machine).is_none());
     }
 
-    /// One stub machine, built the way a scenario's own is.
-    fn built() -> Machine {
+    /// One stub machine, built the way a scenario's own is, and the
+    /// ground it stands on.
+    fn built() -> (Ground, Machine) {
         let repo = Path::new(crate::REPO);
         let shim = crate::REPO.into();
         let contracts = Contracts::load(&repo.join("drills/contracts"), shim).unwrap();
-        Machine::new(
-            "a-refusal",
+        let ground = Ground::new("a-refusal").unwrap();
+        let machine = Machine::new(
             &contracts,
             Vec::new(),
             &repo.join("target/debug/niwa"),
             &[],
             World::Stub,
-            crate::machine::Standing::Own,
+            Standing::Own(ground.plot(None, 0)),
         )
-        .unwrap()
+        .unwrap();
+        (ground, machine)
     }
 
     /// The load-time guard reads the sources the scenario file spells
@@ -1598,7 +1817,7 @@ mod tests {
     /// asked.
     #[test]
     fn a_config_a_hand_command_wrote_is_read_again() {
-        let machine = built();
+        let (_ground, machine) = built();
         // The config is written onto the machine's own home, because
         // that is where the guard reads it: on a guest the home is
         // `/Users/<user>`, and the guard reaches it through the machine
@@ -1630,7 +1849,7 @@ mod tests {
     /// hand command wrote is read again too.
     #[test]
     fn a_module_a_hand_command_wrote_is_read_again() {
-        let machine = built();
+        let (_ground, machine) = built();
         let module = machine.home().join(".config/niwa/modules/dev.luau");
         std::fs::create_dir_all(module.parent().unwrap()).unwrap();
         std::fs::write(&module, "niwa.run(\"git init\", { creates = \"~/x\" })\n").unwrap();
@@ -1646,7 +1865,7 @@ mod tests {
     /// a file passed over.
     #[test]
     fn a_link_under_the_config_is_refused() {
-        let machine = built();
+        let (_ground, machine) = built();
         let config = machine.home().join(".config/niwa");
         std::fs::create_dir_all(&config).unwrap();
         let elsewhere = machine.root().join("tmp/elsewhere.luau");
@@ -1668,7 +1887,7 @@ mod tests {
     /// read, and nothing to refuse.
     #[test]
     fn a_machine_with_no_config_yet_is_no_trouble() {
-        let machine = built();
+        let (_ground, machine) = built();
         assert!(rescan(&machine, &["brew"]).is_none());
     }
 
@@ -1751,7 +1970,7 @@ mod tests {
 
     #[test]
     fn a_refusal_names_the_invocation_and_the_way_out() {
-        let machine = built();
+        let (_ground, machine) = built();
         std::fs::write(
             machine.control().join("violations.log"),
             "{\"tool\":\"brew\",\"argv\":[\"install\",\"hello\"],\

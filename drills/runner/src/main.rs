@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use contract::Contracts;
-use laws::Cited;
 use machine::World;
 use real::Tier;
 
@@ -721,11 +720,14 @@ fn document(discovered: &[PathBuf], green: &[Green]) -> Result<String, String> {
     let rows_of: std::collections::BTreeMap<&str, Vec<&str>> = green
         .iter()
         .map(|answered| {
-            let rows = answered
+            let mut rows: Vec<&str> = answered
                 .judged
                 .iter()
+                .flat_map(|judged| &judged.laws)
                 .flat_map(|(_, rows)| rows.iter().copied())
                 .collect();
+            rows.sort_unstable();
+            rows.dedup();
             (answered.id.as_str(), rows)
         })
         .collect();
@@ -847,14 +849,13 @@ fn told<'a>(
         // line: a scenario nothing judged would read the same as one
         // every law held for.
         Ok((Answered::Green(answered), elapsed)) => {
-            let named: Vec<&str> = answered.judged.iter().map(|(law, _)| law.id).collect();
             say(
                 aside,
                 &format!(
                     "✓ {} · {} · {}",
                     answered.id,
                     spelled(elapsed),
-                    named.join(" ")
+                    judges(&answered.judged)
                 ),
             );
             // A pass on a second attempt is a pass, and it is not the
@@ -864,13 +865,14 @@ fn told<'a>(
                 counted.retried += 1;
                 say(aside, line);
             }
-            for (law, rows) in &answered.judged {
+            for (law, rows) in answered.judged.iter().flat_map(|judged| &judged.laws) {
                 for row in *rows {
-                    cited
-                        .entry(row)
-                        .or_insert((law.id, Vec::new()))
-                        .1
-                        .push(answered.id.clone());
+                    let scenarios = &mut cited.entry(row).or_insert((law.id, Vec::new())).1;
+                    // Two machines of one scenario can read the same
+                    // row, and the scenario answers for it once.
+                    if !scenarios.contains(&answered.id) {
+                        scenarios.push(answered.id.clone());
+                    }
                 }
             }
             green.push(answered);
@@ -896,6 +898,26 @@ fn told<'a>(
             counted.failed += 1;
         }
     }
+}
+
+/// The laws that judged a scenario, as its green line names them. A
+/// scenario on machines it named names the laws machine by machine,
+/// because a law that held on one machine said nothing about another.
+fn judges(judged: &[execute::Judged]) -> String {
+    judged
+        .iter()
+        .map(|judged| {
+            let laws = judged.laws.iter().map(|(law, _)| law.id);
+            judged
+                .machine
+                .iter()
+                .map(String::as_str)
+                .chain(laws)
+                .collect::<Vec<&str>>()
+                .join(" ")
+        })
+        .collect::<Vec<String>>()
+        .join(" · ")
 }
 
 /// One line of a run's own report, on the screen or out of the way.
@@ -956,7 +978,7 @@ enum Answered {
 /// file, so it is not carried here.
 struct Green {
     id: String,
-    judged: Vec<Cited>,
+    judged: Vec<execute::Judged>,
     /// Whether a second attempt is what judged it, and what that
     /// attempt cost.
     retried: real::Again,

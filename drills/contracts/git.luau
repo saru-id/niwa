@@ -11,9 +11,9 @@
 -- URL are allowed, and https, ssh and the rest fail in git's own
 -- words. A call from the machine's root or under it looks for a
 -- repository no higher than the root. https://github.com/ is
--- rewritten to the machine's remotes directory, so a repository
--- exists upstream when a hand step laid it there, and any other https
--- URL is refused. The dates and the identity are pinned, so a commit
+-- rewritten to the remotes directory, which every machine of one
+-- scenario shares, so a repository exists upstream when a hand step
+-- laid it there, and any other https URL is refused. The dates and the identity are pinned, so a commit
 -- of the same bytes has the same hash on every run.
 --
 -- A hand step reaches the same git by the name `git`, with any argv,
@@ -30,16 +30,17 @@ return contract {
 			GIT_CONFIG_NOSYSTEM = "1",
 			GIT_CONFIG_GLOBAL = "/dev/null",
 			GIT_TERMINAL_PROMPT = "0",
-			-- A machine's root is a temporary directory, and the
-			-- directory it stands in may sit inside somebody's
+			-- A machine's root stands on its scenario's ground, a
+			-- temporary directory that may sit inside somebody's
 			-- repository. git never climbs into a ceiling, and it
 			-- always reads the directory a call stands in, so the
-			-- ceiling is the root's parent. A call from the root or
-			-- below it reads no higher than the root, so one in no
-			-- repository fails rather than answering for one
-			-- outside. git resolves the ceiling's links and its `..`
-			-- before it compares, so how the root is spelled does
-			-- not matter.
+			-- ceiling is the root's parent, which is the ground. A
+			-- call from the root or below it reads no higher than the
+			-- root, and one from the remotes beside it no higher than
+			-- the remotes, so one in no repository fails rather than
+			-- answering for one outside. git resolves the ceiling's
+			-- links and its `..` before it compares, so how the root
+			-- is spelled does not matter.
 			GIT_CEILING_DIRECTORIES = "{root}/..",
 			GIT_AUTHOR_DATE = "2026-01-01T00:00:00+0000",
 			GIT_COMMITTER_DATE = "2026-01-01T00:00:00+0000",

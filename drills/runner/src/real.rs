@@ -296,14 +296,7 @@ impl Run {
     ) -> (Verdict, Again) {
         let started = Instant::now();
         if self.world == World::Stub {
-            let verdict = crate::execute::scenario(
-                scenario,
-                source,
-                niwa,
-                contracts,
-                self.world,
-                crate::machine::Standing::Own,
-            );
+            let verdict = crate::execute::stub(scenario, source, niwa, contracts);
             self.ran(scenario, started.elapsed(), &verdict, Again::None);
             return (verdict, Again::None);
         }
@@ -819,7 +812,9 @@ mod tests {
             knobs: Vec::new(),
             retires: Vec::new(),
             residue: Vec::new(),
+            machines: Vec::new(),
             steps: Vec::new(),
+            on: Vec::new(),
         };
         assert!(stub.elsewhere(&scenario).is_none());
         assert!(

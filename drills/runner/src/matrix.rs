@@ -29,7 +29,9 @@ pub enum Need {
     /// An Intel machine. Nothing else can prove what a universal
     /// binary does on one.
     Intel,
-    /// More than one machine at once. Nothing hosted offers that.
+    /// More than one real machine at once. Nothing hosted offers
+    /// that. Stub machines are a different thing: a scenario stands
+    /// those with `machines`, in the stub world only.
     MultiMachine,
 }
 

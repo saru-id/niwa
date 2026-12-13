@@ -6,8 +6,9 @@ return contract {
 
 	entries = {
 		-- niwa reads the hardware UUID out of this dump to identify
-		-- the machine. One fixed UUID keeps a stamp the same on every
-		-- run and keeps the developer's real one out of a sandbox.
+		-- the machine. A fixed UUID per machine keeps a stamp the same
+		-- on every run and keeps the developer's real one out of a
+		-- sandbox. Two machines of one scenario answer with two.
 		--
 		-- A registry that names no UUID is the other path: niwa then
 		-- keeps an id of its own in its state directory and reads it
@@ -24,7 +25,7 @@ return contract {
 				{
 					when = otherwise,
 					exit = 0,
-					stdout = '    | "IOPlatformUUID" = "00000000-0000-0000-0000-00000000D411"\n',
+					stdout = '    | "IOPlatformUUID" = "{hardware}"\n',
 				},
 			},
 		},

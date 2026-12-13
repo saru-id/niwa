@@ -36,8 +36,8 @@ from the first goal is documented here.
   compiles them onto each machine and links every named tool to one
   shim binary, so an argv shape no contract holds is a refusal rather
   than a fall-through to the developer's own tools. `scutil` answers
-  with a fixed host name and `tput` with a fixed width, so a snapshot
-  carries neither the developer's machine nor its terminal. An entry
+  with the stub machine's host name and `tput` with a fixed width, so
+  a snapshot carries neither the developer's machine nor its terminal. An entry
   may also change the machine: a brew install writes the receipt niwa
   goes looking for afterwards, because niwa reads receipts and never
   a tool's exit code, and the uninstall beside it takes that receipt
@@ -187,6 +187,52 @@ command made it or a niwa the command started. `expect.calls` drops
 every marked line, so the ledger answers for what niwa asked the
 machine and never for what the scenario did to the machine around it.
 
+## Two machines in one scenario
+
+A claim about a config that two machines share needs two machines. A
+scenario names them in its header, and wraps each step in `on` with
+the machine it runs on:
+
+```lua
+machines = { "alpha", "beta" },
+
+steps = {
+	on "alpha" {
+		run "niwa update",
+	},
+	on "beta" {
+		run "niwa apply --yes",
+	},
+},
+```
+
+Each name is a whole stub machine: a root, a home, the shims, a
+ledger and a journal of its own. Each answers to its own name and its
+own hardware id, so niwa writes a stamp for each and tells them apart.
+The machines share one thing, the remotes directory, which is upstream
+to all of them. A hand step moves the config between them with `git`,
+the way a person does.
+
+A step counts across every `on`, so step numbers read as written. A
+step runs in its machine's root, under that machine's environment, and
+an `expect` inside it reads that machine. In a scenario that declares
+two or more machines, every step stands inside an `on`, and a step
+outside one is refused at load. A scenario that declares one machine
+needs no `on`, because there is only one machine to run on.
+
+Machines stand only in the stub world, so such a scenario says
+`only = "stub"`. It wounds no tool and kills no run, because a wound
+binds one machine's tools and a kill freezes one machine's calls by
+number. Each of these is refused at load. A name is lower-case
+letters, digits and dashes, and never `remotes`.
+
+The laws judge each machine over its own readings. A step on another
+machine leaves this one as it found it, so two applies on either side
+of it still stand adjacent. The green line names the laws that judged
+each machine, machine by machine. A failure names the machine its
+step ran on, and the whole scenario's directory is kept, with every
+machine in it.
+
 ## What a contract answers with
 
 An entry answers for a whole invocation, or, for a batched one like
@@ -202,9 +248,11 @@ machine would be a scenario proving the opposite of what it declared.
 
 A contract writes its answers from the machine's own facts rather
 than from anything canned. The facts are `{home}`, `{uid}`,
-`{brew_prefix}`, `{remotes}`, `{root}`, every word a placeholder
-bound, and every fixture the tool names. `{root}` is the directory the
-whole machine stands in. A fixture that is one word stands for that word. One
+`{brew_prefix}`, `{remotes}`, `{root}`, `{host}`, `{hardware}`, every
+word a placeholder bound, and every fixture the tool names. `{root}`
+is the directory the whole machine stands in. `{host}` is the name the
+machine answers to and `{hardware}` is its hardware id. A machine the
+scenario did not name answers to `drillhost`. A fixture that is one word stands for that word. One
 that is a list stands for its words one per line, which is what a
 tool answering with a list prints, and `fixture_holds` asks whether
 such a list holds a word. `laid(path)` asks whether a path leads to
@@ -233,9 +281,10 @@ and the rest are refused in git's own words, before any connection. A
 call made from the machine's root or from under it looks for a
 repository no higher than the root, so it never answers for a
 repository the root happens to stand in. `https://github.com/` is
-rewritten to the machine's remotes directory, `{remotes}`, so a
-repository exists upstream when a hand step laid it there, and any
-other https URL is refused. The identity and the dates are pinned, so
+rewritten to the remotes directory, `{remotes}`, so a repository
+exists upstream when a hand step laid it there, and any other https
+URL is refused. The remotes directory stands beside the root, and
+every machine of one scenario shares it. The identity and the dates are pinned, so
 a commit of the same bytes has the same hash on every run. `drills/contracts/README.md` sets the
 environment out in full.
 
@@ -388,7 +437,8 @@ where the precondition is absent the law reports that it does not
 apply. L3, L4 and L5 read an injected verb, so they do not apply to a
 scenario that uninstalled niwa: there is no binary left to ask. Such
 a machine is judged by L6 alone. The green line names the laws that
-judged each scenario.
+judged each scenario, and on a scenario of named machines the laws
+that judged each machine.
 
 `drills/runner/src/laws/carve.rs` holds what no law reads as a change
 to the machine, each entry with the row that allows it: niwa's own

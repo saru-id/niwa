@@ -103,6 +103,7 @@ pub const HEADER: &[(&str, Field)] = &[
     ("wounds", Optional),
     ("retires", Optional),
     ("residue", Optional),
+    ("machines", Optional),
     ("steps", Required),
 ];
 

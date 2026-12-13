@@ -70,17 +70,19 @@ by. The environment in the contract sets these:
   URL are allowed. https, ssh and the rest are refused in git's own
   words, before any connection.
 - `url.file://{remotes}/.insteadOf=https://github.com/`, so a
-  repository exists upstream when a hand step laid it in the machine's
-  remotes directory. `{remotes}` is that directory. It stands beside
-  the home, outside every root a mark walks, and a hand step finds it
-  as `$NIWA_DRILL_REMOTES`. Any other https URL is refused.
+  repository exists upstream when a hand step laid it in the remotes
+  directory. `{remotes}` is that directory. It stands beside the
+  machine's root, outside every root a mark walks, and every machine
+  of one scenario shares it. A hand step finds it as
+  `$NIWA_DRILL_REMOTES`. Any other https URL is refused.
 - `GIT_CEILING_DIRECTORIES={root}/..`, so a call from the machine's
   root or under it looks for a repository no higher than the root.
   git always reads the directory a call stands in and never climbs
   into a ceiling, so the ceiling is the root's parent: a hand step
-  stands in the root itself. The root is a temporary directory, and
-  the directory it stands in may sit inside a repository. A call from
-  the root or under it that is in no repository fails rather than
+  stands in the root itself. That parent is the scenario's ground, a
+  temporary directory holding each machine's root and the remotes,
+  and it may sit inside a repository. A call from a root, from under
+  it or from the remotes that is in no repository fails rather than
   answering for the one outside. git resolves the ceiling's links and
   its `..` before it compares, so `/tmp` and `/private/tmp` name one
   place.

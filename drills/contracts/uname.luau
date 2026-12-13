@@ -20,7 +20,7 @@ return contract {
 			name = "node-name",
 			cite = "src/facts.rs:gather",
 			argv = { "-n" },
-			respond = { exit = 0, stdout = "drillhost\n" },
+			respond = { exit = 0, stdout = "{host}\n" },
 		},
 
 		-- The installer names the release asset after the machine it

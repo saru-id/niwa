@@ -7,8 +7,10 @@
 -- still there: the `gone` list names the URLs that are not, and
 -- everything else is. And which release is the latest: the one this
 -- world serves, or the one before it while a hand step's marker
--- stands in the remotes directory. Taking the marker away is upstream
--- publishing the newer release.
+-- stands in the remotes directory. The marker says upstream has not
+-- published the newer release yet. Upstream is one for every machine
+-- of a scenario, so the marker is too, and taking it away publishes
+-- the newer release to all of them.
 --
 -- Each release this world serves is one asset per architecture and
 -- one constant string of bytes, and the two releases' bytes differ.

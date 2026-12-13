@@ -237,7 +237,6 @@ fn here(repo: &Path, unseeded: bool, busy: bool) -> Result<String, String> {
         })
     };
     let machine = crate::machine::Machine::new(
-        "churn",
         &contracts,
         Vec::new(),
         &niwa,
@@ -354,7 +353,6 @@ fn read_the_window(
         release: None,
     };
     let machine = crate::machine::Machine::new(
-        "churn",
         contracts,
         Vec::new(),
         niwa,

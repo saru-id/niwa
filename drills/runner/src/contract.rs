@@ -22,9 +22,18 @@ use crate::scenario::Wound;
 /// the machine's home directory, `{uid}` the user id that owns it,
 /// `{brew_prefix}` the package prefix the machine's environment points
 /// at, `{remotes}` the directory a hand step lays a repository in for
-/// a forwarded git to reach as upstream, and `{root}` the directory
-/// the whole machine stands in.
-const MACHINE_FACTS: [&str; 5] = ["home", "uid", "brew_prefix", "remotes", "root"];
+/// a forwarded git to reach as upstream, `{root}` the directory the
+/// whole machine stands in, `{host}` the name the machine answers to,
+/// and `{hardware}` its hardware id.
+const MACHINE_FACTS: [&str; 7] = [
+    "home",
+    "uid",
+    "brew_prefix",
+    "remotes",
+    "root",
+    "host",
+    "hardware",
+];
 
 /// The refusals a behavior can speak with. One name per behavior that
 /// says anything, so a contract cannot carry words nothing reaches.
@@ -1431,14 +1440,15 @@ mod tests {
     const GIT: std::time::Duration = std::time::Duration::from_secs(10);
 
     /// git, run the way a forwarded call runs it: the git contract's
-    /// environment, with these remotes and the machine root they stand
-    /// in written in, over a cleared environment the way a scenario
+    /// environment, with this machine root and the remotes beside it
+    /// written in, over a cleared environment the way a scenario
     /// machine clears its own.
     #[allow(
         clippy::literal_string_with_formatting_args,
         reason = "`{remotes}` and `{root}` are contract facts, which the shim writes in the same way"
     )]
-    fn git(home: &Path, remotes: &Path, args: &[&str]) -> crate::spawn::Transcript {
+    fn git(home: &Path, root: &Path, args: &[&str]) -> crate::spawn::Transcript {
+        let remotes = root.parent().unwrap().join("remotes");
         let git = shipped()
             .tools
             .into_iter()
@@ -1456,7 +1466,7 @@ mod tests {
                 name,
                 value
                     .replace("{remotes}", &remotes.display().to_string())
-                    .replace("{root}", &remotes.parent().unwrap().display().to_string()),
+                    .replace("{root}", &root.display().to_string()),
             );
         }
         crate::spawn::piped(command, None, GIT).ok().unwrap()
@@ -1472,7 +1482,7 @@ mod tests {
         let into = scratch.path().join("clone");
         let refused = git(
             scratch.path(),
-            &scratch.path().join("remotes"),
+            &scratch.path().join("machine"),
             &[
                 "clone",
                 "--quiet",
@@ -1496,6 +1506,7 @@ mod tests {
     fn the_forwarded_git_reaches_github_in_the_remotes_directory() {
         let scratch = tempfile::tempdir().unwrap();
         let home = scratch.path();
+        let root = home.join("machine");
         let remotes = home.join("remotes");
         let upstream = remotes.join("drills/shared.git").display().to_string();
         let seed = home.join("seed");
@@ -1510,13 +1521,13 @@ mod tests {
             vec!["-C", &at, "tag", "v1"],
             vec!["-C", &at, "push", "-q", &upstream, "main", "v1"],
         ] {
-            let ran = git(home, &remotes, &args);
+            let ran = git(home, &root, &args);
             assert_eq!(ran.code, 0, "git {}: {}", args.join(" "), ran.text);
         }
         let into = home.join("clone");
         let cloned = git(
             home,
-            &remotes,
+            &root,
             &[
                 "clone",
                 "--quiet",
@@ -1537,12 +1548,13 @@ mod tests {
         );
     }
 
-    /// A machine's root is a temporary directory, and the directory it
-    /// stands in may sit inside somebody's repository. The forwarded
-    /// git looks for a repository no higher than the machine's root,
-    /// so a call from the root, where a hand step stands, or from
-    /// below it says so rather than answering for the repository
-    /// outside. A repository inside the machine still answers.
+    /// A machine's root stands on its scenario's ground, a temporary
+    /// directory that may sit inside somebody's repository. The
+    /// forwarded git looks for a repository no higher than the
+    /// machine's root, so a call from the root, where a hand step
+    /// stands, or from below it says so rather than answering for the
+    /// repository outside. So does a call from the remotes directory
+    /// beside the root. A repository inside the machine still answers.
     ///
     /// The root is spelled two ways, once through a link: a temporary
     /// directory on macOS is reached through one, and git resolves a
@@ -1556,25 +1568,26 @@ mod tests {
         let home = outside.join("machine/home");
         let config = home.join(".config/niwa");
         std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(outside.join("remotes")).unwrap();
         std::os::unix::fs::symlink(&outside, &link).unwrap();
         let made = git(
             &home,
-            &outside.join("machine/remotes"),
+            &outside.join("machine"),
             &["-C", &outside.display().to_string(), "init", "-q"],
         );
         assert_eq!(made.code, 0, "{}", made.text);
         let made = git(
             &home,
-            &outside.join("machine/remotes"),
+            &outside.join("machine"),
             &["-C", &config.display().to_string(), "init", "-q"],
         );
         assert_eq!(made.code, 0, "{}", made.text);
         for spelled in [outside.join("machine"), link.join("machine")] {
-            let remotes = spelled.join("remotes");
-            for from in [spelled.clone(), spelled.join("home")] {
+            let beside = spelled.parent().unwrap().join("remotes");
+            for from in [spelled.clone(), spelled.join("home"), beside] {
                 let asked = git(
                     &home,
-                    &remotes,
+                    &spelled,
                     &["-C", &from.display().to_string(), "rev-parse", "--git-dir"],
                 );
                 assert_eq!(asked.code, 128, "{}: {}", from.display(), asked.text);
@@ -1587,7 +1600,7 @@ mod tests {
             }
             let inside = git(
                 &home,
-                &remotes,
+                &spelled,
                 &[
                     "-C",
                     &spelled.join("home/.config/niwa").display().to_string(),
@@ -1615,7 +1628,7 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let listed = git(
             scratch.path(),
-            &scratch.path().join("remotes"),
+            &scratch.path().join("machine"),
             &[
                 "-C",
                 &scratch.path().display().to_string(),
@@ -1637,7 +1650,7 @@ mod tests {
     fn a_forwarded_commit_of_the_same_bytes_has_one_hash() {
         let hash = || {
             let scratch = tempfile::tempdir().unwrap();
-            let remotes = scratch.path().join("remotes");
+            let root = scratch.path().join("machine");
             let at = scratch.path().display().to_string();
             std::fs::write(scratch.path().join("init.luau"), "return {}\n").unwrap();
             for args in [
@@ -1645,10 +1658,10 @@ mod tests {
                 vec!["-C", &at, "add", "init.luau"],
                 vec!["-C", &at, "commit", "-qm", "one"],
             ] {
-                let ran = git(scratch.path(), &remotes, &args);
+                let ran = git(scratch.path(), &root, &args);
                 assert_eq!(ran.code, 0, "{}", ran.text);
             }
-            git(scratch.path(), &remotes, &["-C", &at, "rev-parse", "HEAD"]).text
+            git(scratch.path(), &root, &["-C", &at, "rev-parse", "HEAD"]).text
         };
         assert_eq!(hash(), hash());
     }

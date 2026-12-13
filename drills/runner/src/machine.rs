@@ -61,13 +61,17 @@ impl Worlds {
 /// own corner sits outside the home so that nothing a law reads is
 /// the runner's bookkeeping.
 struct Places {
-    /// The stub world's own directory, held so it lives as long as
-    /// the machine does. A real machine's work root is nobody's to
-    /// drop.
-    own: Option<TempDir>,
+    /// A stub machine stands in a directory on this computer, on the
+    /// ground its scenario's machines share, and every place of its
+    /// own is under its root.
+    stub: bool,
     /// The runner's own corner: the control directory, the payload,
     /// the shims and the temporary directory sit under this.
     root: PathBuf,
+    /// Where a hand step lays a repository a forwarded git reaches as
+    /// upstream. It stands outside every root a mark walks: an
+    /// upstream is the world's, not the machine's.
+    remotes: PathBuf,
     home: PathBuf,
     /// Where a release binary lands. On a real machine that is the
     /// place the installer writes to, and it is inside the home.
@@ -235,12 +239,84 @@ impl Slot {
 /// clone at the far end of an ssh connection, and one case's corner of
 /// a machine GitHub throws away.
 pub enum Standing {
-    /// A temporary directory on this computer. Nothing attests it, so
-    /// the real world refuses it before anything is built.
-    Own,
+    /// A directory on this computer, on the ground its scenario's
+    /// machines share. Nothing attests it, so the real world refuses
+    /// it before anything is built.
+    Own(Plot),
     Guest(Guest),
     Slot(Slot),
 }
+
+/// The temporary directory one stub scenario's machines stand in.
+///
+/// Each machine has a root of its own here, and the remotes directory
+/// stands beside them. The remotes are the one place two machines of a
+/// scenario both reach, which is what a repository both of them push
+/// to and pull from needs. Its owner keeps it when a scenario fails.
+pub struct Ground {
+    held: TempDir,
+}
+
+impl Ground {
+    pub fn new(id: &str) -> Result<Self, String> {
+        tempfile::Builder::new()
+            .prefix(&format!("drill-{id}-"))
+            .tempdir()
+            .map(|held| Self { held })
+            .map_err(|error| format!("the machine was not built: {error}"))
+    }
+
+    /// The place of one machine on this ground.
+    ///
+    /// `place` is the machine's position among the names its scenario
+    /// declares. A scenario that declares none has one machine, at
+    /// position zero, with no name. That machine answers to the host
+    /// name and the hardware id every stub machine had before a
+    /// scenario could declare two, so no stamp and no snapshot moves.
+    /// Each later machine's id counts up from that one, so two
+    /// machines of one scenario never share an id.
+    pub fn plot(&self, name: Option<&str>, place: usize) -> Plot {
+        Plot {
+            root: self.held.path().join(name.unwrap_or(UNNAMED)),
+            remotes: self.held.path().join(REMOTES),
+            identity: Identity {
+                host: name.unwrap_or(HOST).to_string(),
+                hardware: format!("00000000-0000-0000-0000-{:012X}", HARDWARE + place),
+            },
+        }
+    }
+
+    /// Leave the ground standing after the scenario is done with it.
+    pub fn keep(self) {
+        let _ = self.held.keep();
+    }
+}
+
+/// One stub machine's place on its scenario's ground.
+pub struct Plot {
+    root: PathBuf,
+    remotes: PathBuf,
+    identity: Identity,
+}
+
+/// What tells one stub machine from another on the same ground: the
+/// name `scutil` and `uname -n` answer with, and the hardware id
+/// `ioreg` answers with. niwa names a stamp after the first and keys
+/// it on the second.
+struct Identity {
+    host: String,
+    hardware: String,
+}
+
+/// The root of a machine its scenario gave no name.
+const UNNAMED: &str = "machine";
+
+/// The host name a stub machine with no name of its own answers with.
+const HOST: &str = "drillhost";
+
+/// The last word of the hardware id the first stub machine of a
+/// scenario answers with. Its digits spell no real Mac's.
+const HARDWARE: usize = 0xD411;
 
 /// What one image's operating system moves while nothing else is
 /// running, and where that reading is frozen.
@@ -269,6 +345,9 @@ pub struct Machine {
     places: Places,
     transport: Transport,
     disposal: Disposal,
+    /// What tells a stub machine from the others on its ground. A real
+    /// machine's own tools answer for it, so it has none.
+    identity: Option<Identity>,
     /// The environment every command on this machine runs under, over
     /// and above the places it points at.
     knobs: Vec<(String, String)>,
@@ -290,6 +369,7 @@ struct Layout {
     places: Places,
     transport: Transport,
     disposal: Disposal,
+    identity: Option<Identity>,
     churn: Option<Churn>,
     release: Option<crate::release::Release>,
     share: Option<PathBuf>,
@@ -297,38 +377,35 @@ struct Layout {
 
 /// Read the standing once into everything the machine is built from.
 ///
-/// A stub machine is a temporary directory this makes; a slot and a
+/// A stub machine stands on a ground its scenario made; a slot and a
 /// guest are corners of machines somebody else booted, so this only
-/// names their places. The real world is refused here, before the
-/// tempdir is made, and `Own` is the only standing it can be refused
-/// on: the other two carry an attestation by construction.
-fn lay_out(id: &str, world: World, standing: Standing) -> Result<Layout, String> {
-    let unbuilt = |error: std::io::Error| format!("the machine was not built: {error}");
+/// names their places. The real world is refused here, before anything
+/// is made, and `Own` is the only standing it can be refused on: the
+/// other two carry an attestation by construction.
+fn lay_out(world: World, standing: Standing) -> Result<Layout, String> {
     Ok(match standing {
-        Standing::Own => {
+        Standing::Own(plot) => {
             let disposal = Disposal::None;
             if let Some(refusal) = undisposable(world, &disposal) {
                 return Err(refusal);
             }
-            let own = tempfile::Builder::new()
-                .prefix(&format!("drill-{id}-"))
-                .tempdir()
-                .map_err(unbuilt)?;
-            let root = own.path().to_path_buf();
+            let root = plot.root;
             let places = Places {
+                stub: true,
                 home: root.join("home"),
                 bin: root.join("bin"),
                 brew: root.join("brew"),
                 managed: root.join("managed"),
                 tools: root.join("bin"),
                 niwa: root.join("bin/niwa"),
-                own: Some(own),
+                remotes: plot.remotes,
                 root,
             };
             Layout {
                 places,
                 transport: Transport::Local,
                 disposal,
+                identity: Some(plot.identity),
                 churn: None,
                 release: None,
                 share: None,
@@ -347,12 +424,13 @@ fn lay_out(id: &str, world: World, standing: Standing) -> Result<Layout, String>
             let root = slot.root();
             let home = slot.home();
             let places = Places {
-                own: None,
+                stub: false,
                 bin: home.join(".local/bin"),
                 brew: PathBuf::from(BREW),
                 managed: PathBuf::from(MANAGED),
                 tools: root.join("bin"),
                 niwa: home.join(".local/bin/niwa"),
+                remotes: root.join(REMOTES),
                 home,
                 root,
             };
@@ -360,6 +438,7 @@ fn lay_out(id: &str, world: World, standing: Standing) -> Result<Layout, String>
                 places,
                 transport: Transport::Local,
                 disposal,
+                identity: None,
                 churn,
                 release,
                 share: None,
@@ -382,7 +461,7 @@ fn lay_out(id: &str, world: World, standing: Standing) -> Result<Layout, String>
             // observer's rather than the machine's.
             let root = PathBuf::from(WORK).join(&guest.vm);
             let places = Places {
-                own: None,
+                stub: false,
                 home: guest.home.clone(),
                 bin: guest.home.join(".local/bin"),
                 brew: PathBuf::from(BREW),
@@ -392,6 +471,7 @@ fn lay_out(id: &str, world: World, standing: Standing) -> Result<Layout, String>
                 // puts it, so `niwa uninstall` removes the file a
                 // person's own would.
                 niwa: guest.home.join(".local/bin/niwa"),
+                remotes: root.join(REMOTES),
                 root,
             };
             let transport = Transport::Ssh {
@@ -403,6 +483,7 @@ fn lay_out(id: &str, world: World, standing: Standing) -> Result<Layout, String>
                 places,
                 transport,
                 disposal,
+                identity: None,
                 churn,
                 release,
                 share,
@@ -417,11 +498,10 @@ impl Machine {
     ///
     /// A guest is a machine somebody else booted and will delete, and
     /// a slot is one case's corner of a machine GitHub throws away.
-    /// Standing on neither, this is a temporary directory on this
-    /// computer, which the real world refuses before it builds
-    /// anything.
+    /// Standing on neither, this is a directory on its scenario's
+    /// ground on this computer, which the real world refuses before it
+    /// builds anything.
     pub fn new(
-        id: &str,
         contracts: &Contracts,
         behaviors: Vec<Behaving>,
         niwa: &Path,
@@ -434,14 +514,16 @@ impl Machine {
             places,
             transport,
             disposal,
+            identity,
             churn,
             release,
             share,
-        } = lay_out(id, world, standing)?;
+        } = lay_out(world, standing)?;
         let machine = Self {
             places,
             transport,
             disposal,
+            identity,
             // The scenario's own come last, so one that names a knob
             // every machine sets says what its machine sets it to.
             // The clocks the contracts compress are the stub world's:
@@ -469,7 +551,7 @@ impl Machine {
                     machine.places.bin.clone(),
                     machine.places.tools.clone(),
                     machine.places.root.join("tmp"),
-                    machine.places.root.join(REMOTES),
+                    machine.places.remotes.clone(),
                     machine.places.managed.clone(),
                 ] {
                     std::fs::create_dir_all(&directory).map_err(unbuilt)?;
@@ -609,7 +691,7 @@ impl Machine {
             depth,
             apart: apart.iter().copied().map(spelled).collect(),
         };
-        if self.places.own.is_some() {
+        if self.places.stub {
             return vec![
                 root(self.home(), "~", None, &[]),
                 root(&self.places.bin, "[bin]", None, &[]),
@@ -634,11 +716,7 @@ impl Machine {
 
     /// How long a step of each kind may take here.
     pub const fn deadlines(&self) -> &'static Deadlines {
-        if self.places.own.is_some() {
-            &STUB
-        } else {
-            &REAL
-        }
+        if self.places.stub { &STUB } else { &REAL }
     }
 
     /// Is the binary this machine's verbs run still standing?
@@ -674,23 +752,19 @@ impl Machine {
         self.root().join("payload")
     }
 
-    /// Leave the machine standing, and say where a person finds it. A
-    /// failure is worth reading in the state that produced it, so
+    /// Say where a person finds the machine a failure leaves standing.
+    /// A failure is worth reading in the state that produced it, so
     /// nothing is swept away first.
     ///
-    /// A clone is not deleted here. The run's own teardown decides
-    /// which failure keeps its guest, because only the run knows
-    /// which failure was the first.
+    /// Nothing is kept here. A stub machine's ground is kept by the
+    /// scenario that made it, because every machine of the scenario
+    /// stands on it. A clone is not deleted here either: the run's own
+    /// teardown decides which failure keeps its guest, because only the
+    /// run knows which failure was the first.
     pub fn keep(self) -> String {
         match self.disposal {
             Disposal::Cloned { reached } | Disposal::Marked { by: reached } => reached,
-            Disposal::None => {
-                let root = self.places.root.clone();
-                if let Some(own) = self.places.own {
-                    return own.keep().display().to_string();
-                }
-                root.display().to_string()
-            }
+            Disposal::None => self.places.root.display().to_string(),
         }
     }
 
@@ -865,7 +939,7 @@ impl Machine {
         // real machine's tools are the real ones, and they stand
         // where macOS and the package manager put them, so a shim in
         // record mode has something to hand the call to.
-        if self.places.own.is_none() {
+        if !self.places.stub {
             for held in [self.places.brew.join("bin"), self.places.brew.join("sbin")] {
                 path.push(":");
                 path.push(held);
@@ -873,7 +947,7 @@ impl Machine {
             path.push(":/usr/local/bin");
         }
         path.push(":/usr/bin:/bin");
-        if self.places.own.is_none() {
+        if !self.places.stub {
             path.push(":/usr/sbin:/sbin");
         }
         let mut wiring: Vec<(String, OsString)> = vec![
@@ -901,10 +975,19 @@ impl Machine {
         // a shim a command reaches has no directory of its own to find
         // the control directory beside, and this names it outright.
         wiring.push(("NIWA_DRILL_DIR".to_string(), root.join("drill").into()));
-        // Where a hand step lays a repository a forwarded git reaches as
-        // upstream. It stands outside every root a mark walks: an
-        // upstream is the world's, not the machine's.
-        wiring.push(("NIWA_DRILL_REMOTES".to_string(), root.join(REMOTES).into()));
+        wiring.push((
+            "NIWA_DRILL_REMOTES".to_string(),
+            self.places.remotes.clone().into(),
+        ));
+        // The shims read these for the contract facts `{host}` and
+        // `{hardware}`, the way they read the remotes above.
+        if let Some(identity) = &self.identity {
+            wiring.push(("NIWA_DRILL_HOST".to_string(), identity.host.clone().into()));
+            wiring.push((
+                "NIWA_DRILL_HARDWARE".to_string(),
+                identity.hardware.clone().into(),
+            ));
+        }
         // The clocks a scenario cannot wait out. drills/contracts/
         // knobs.luau names them and the niwa code that reads them.
         for (name, value) in &self.knobs {
@@ -922,7 +1005,7 @@ impl Machine {
         // run here names nothing there. Coverage from a virtual
         // machine is a non-goal, so a real machine writes its
         // profiles into its own corner and nobody reads them.
-        if self.places.own.is_none() {
+        if !self.places.stub {
             return self.root().join(PROFILE).into();
         }
         std::env::var_os("LLVM_PROFILE_FILE")
@@ -949,7 +1032,9 @@ const CORNER: &str = "niwa-drill";
 /// before it lived in.
 const CASES: &str = "drill";
 
-/// The directory under the machine's root that stands for upstream.
+/// The directory that stands for upstream: beside the machines on a
+/// stub scenario's ground, and under the runner's corner of a real
+/// machine.
 const REMOTES: &str = "remotes";
 
 /// The package prefix a real Mac has.
@@ -1118,8 +1203,9 @@ mod tests {
     /// A machine at the far end, as `Machine::new` lays one out.
     fn far_places(root: &Path, home: &Path) -> Places {
         Places {
-            own: None,
+            stub: false,
             root: root.to_path_buf(),
+            remotes: root.join(REMOTES),
             home: home.to_path_buf(),
             bin: home.join(".local/bin"),
             brew: PathBuf::from(BREW),
@@ -1142,7 +1228,7 @@ mod tests {
             .collect();
         assert_eq!(handed[0], ["/Users/admin/.local/bin"]);
         assert!(handed[1..].iter().all(Vec::is_empty), "{handed:?}");
-        let here = stub_machine("the-two-places-a-stub-keeps-apart");
+        let (_ground, here) = stub_machine("the-two-places-a-stub-keeps-apart");
         assert!(here.roots().iter().all(|root| root.apart.is_empty()));
     }
 
@@ -1160,6 +1246,7 @@ mod tests {
             ),
             transport: Transport::Local,
             disposal: Disposal::None,
+            identity: None,
             knobs: Vec::new(),
             churn: None,
             release: None,
@@ -1234,6 +1321,7 @@ mod tests {
             places: far_places(&held.root(), &held.home()),
             transport: Transport::Local,
             disposal: Disposal::Marked { by: held.by },
+            identity: None,
             knobs: Vec::new(),
             churn: None,
             release: None,
@@ -1268,6 +1356,7 @@ mod tests {
             places: far_places(&held.root(), &held.home()),
             transport: Transport::Local,
             disposal: Disposal::Marked { by: held.by },
+            identity: None,
             knobs: Vec::new(),
             churn: None,
             release: None,
@@ -1285,6 +1374,7 @@ mod tests {
             ),
             transport: Transport::Local,
             disposal: Disposal::None,
+            identity: None,
             knobs: Vec::new(),
             churn: None,
             release: None,
@@ -1316,7 +1406,7 @@ mod tests {
     /// two system directories behind its shims are the shell's own.
     #[test]
     fn a_stub_machine_reaches_its_shims_and_the_shell() {
-        let machine = stub_machine("the-path-a-stub-has");
+        let (_ground, machine) = stub_machine("the-path-a-stub-has");
         let path = wired(&machine);
         assert_eq!(
             path,
@@ -1342,27 +1432,97 @@ mod tests {
     /// tools in front of niwa.
     #[test]
     fn a_stub_machine_takes_the_contracts_and_no_record() {
-        let machine = stub_machine("the-inventory-a-stub-takes");
+        let (_ground, machine) = stub_machine("the-inventory-a-stub-takes");
         assert!(machine.control().join("inventory.json").is_file());
         assert!(!machine.control().join("record.json").exists());
     }
 
     /// One machine on this computer, built the way a scenario's own
-    /// is.
-    fn stub_machine(id: &str) -> Machine {
+    /// is, and the ground it stands on.
+    fn stub_machine(id: &str) -> (Ground, Machine) {
+        let ground = Ground::new(id).unwrap();
+        let machine = standing_on(&ground, None, 0, crate::REPO.into());
+        (ground, machine)
+    }
+
+    /// The machine at this place on a ground, its tools linked to this
+    /// shim.
+    fn standing_on(ground: &Ground, name: Option<&str>, place: usize, shim: PathBuf) -> Machine {
         let repo = Path::new(crate::REPO);
-        let contracts =
-            Contracts::load(&repo.join("drills/contracts"), crate::REPO.into()).unwrap();
+        let contracts = Contracts::load(&repo.join("drills/contracts"), shim).unwrap();
         Machine::new(
-            id,
             &contracts,
             Vec::new(),
             &repo.join("target/debug/niwa"),
             &[],
             World::Stub,
-            Standing::Own,
+            Standing::Own(ground.plot(name, place)),
         )
         .unwrap()
+    }
+
+    /// What the three tools that name a machine answer on it.
+    fn names(machine: &Machine) -> Vec<String> {
+        machine.at_step(1, None, false).unwrap();
+        [
+            "scutil --get LocalHostName",
+            "uname -n",
+            "ioreg -rd1 -c IOPlatformExpertDevice",
+        ]
+        .iter()
+        .map(|command| {
+            let answered = crate::spawn::piped(machine.shell(command), None, STUB.hand)
+                .ok()
+                .unwrap();
+            assert_eq!(answered.code, 0, "{command}: {}", answered.text);
+            answered.text
+        })
+        .collect()
+    }
+
+    fn platform(id: &str) -> String {
+        format!("    | \"IOPlatformUUID\" = \"00000000-0000-0000-0000-{id}\"\n")
+    }
+
+    /// A machine its scenario gave no name answers the way every stub
+    /// machine answered before a scenario could declare two, byte for
+    /// byte, so no stamp and no snapshot moves. Two named machines on
+    /// one ground answer with names and ids of their own, and share
+    /// the one remotes directory.
+    #[test]
+    fn each_machine_answers_to_its_own_name_and_id() {
+        let shim = crate::probe::tests::shim();
+        let ground = Ground::new("the-names-machines-answer-to").unwrap();
+        let unnamed = standing_on(&ground, None, 0, shim.clone());
+        assert_eq!(
+            names(&unnamed),
+            [
+                "drillhost\n".to_string(),
+                "drillhost\n".to_string(),
+                platform("00000000D411")
+            ]
+        );
+        let ground = Ground::new("two-machines-on-one-ground").unwrap();
+        let alpha = standing_on(&ground, Some("alpha"), 0, shim.clone());
+        let beta = standing_on(&ground, Some("beta"), 1, shim);
+        assert_eq!(
+            names(&alpha),
+            [
+                "alpha\n".to_string(),
+                "alpha\n".to_string(),
+                platform("00000000D411")
+            ]
+        );
+        assert_eq!(
+            names(&beta),
+            [
+                "beta\n".to_string(),
+                "beta\n".to_string(),
+                platform("00000000D412")
+            ]
+        );
+        assert_eq!(alpha.places.remotes, beta.places.remotes);
+        assert_ne!(alpha.root(), beta.root());
     }
 
     /// A real machine is measured as it runs. A verb told to hurry is

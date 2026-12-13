@@ -270,9 +270,16 @@ struct Injected {
 /// `screens` is what each step printed, one entry per step, holding
 /// nothing where the step printed nothing. L4 reads the screens the
 /// plan steps left.
+///
+/// `elsewhere` names the steps, by number, that ran on another machine
+/// of the scenario. Each leaves this machine as it found it, so no law
+/// reads one as this machine's verb, and two verbs it stands between
+/// are still adjacent. `marks` still holds one reading per step: a
+/// step elsewhere reads as this machine standing still.
 pub fn judge(
     machine: &Machine,
     steps: &[Step],
+    elsewhere: &[usize],
     marks: &[Mark],
     screens: &[Option<String>],
 ) -> Result<Verdicts, Trouble> {
@@ -299,13 +306,14 @@ pub fn judge(
     let gone = || Judgment::absent("niwa is no longer on the machine".to_string());
     // One judgment per law, in the table's own order.
     let judgments = [
-        idempotent(steps, marks),
-        restored(steps, marks),
+        idempotent(steps, elsewhere, marks),
+        restored(steps, elsewhere, marks),
         injected
             .as_ref()
             .map_or_else(gone, |(plan, _)| reading(plan, last)),
         prediction(
             steps,
+            elsewhere,
             marks,
             screens,
             last,
@@ -314,7 +322,7 @@ pub fn judge(
         injected
             .as_ref()
             .map_or_else(gone, |(plan, doctor)| health(plan, doctor)),
-        uninstalled(steps, marks),
+        uninstalled(steps, elsewhere, marks),
     ];
     Ok(Verdicts {
         laws: ALL.into_iter().zip(judgments).collect(),
@@ -329,8 +337,8 @@ pub fn judge(
 
 /// L1. The second of two applies standing adjacent changed nothing
 /// outside the carve-outs.
-fn idempotent(steps: &[Step], marks: &[Mark]) -> Judgment {
-    let pairs = pairs(steps, applied, unforced);
+fn idempotent(steps: &[Step], elsewhere: &[usize], marks: &[Mark]) -> Judgment {
+    let pairs = pairs(steps, elsewhere, applied, unforced);
     if pairs.is_empty() {
         return Judgment::absent(
             "no two applies of one config stand adjacent in the steps, outside a second apply told to overwrite".to_string(),
@@ -357,8 +365,8 @@ fn idempotent(steps: &[Step], marks: &[Mark]) -> Judgment {
 
 /// L2. The machine after an undo is the machine before the apply the
 /// undo reversed.
-fn restored(steps: &[Step], marks: &[Mark]) -> Judgment {
-    let pairs = pairs(steps, applied, undone);
+fn restored(steps: &[Step], elsewhere: &[usize], marks: &[Mark]) -> Judgment {
+    let pairs = pairs(steps, elsewhere, applied, undone);
     if pairs.is_empty() {
         return Judgment::absent("no undo follows an apply in the steps".to_string());
     }
@@ -414,8 +422,12 @@ fn under(path: &str, root: &str) -> bool {
 
 /// L6. Uninstall took niwa off the machine, kept what the rows say it
 /// keeps, and left everything the scenario put there.
-fn uninstalled(steps: &[Step], marks: &[Mark]) -> Judgment {
-    let Some(step) = steps.iter().position(removed) else {
+fn uninstalled(steps: &[Step], elsewhere: &[usize], marks: &[Mark]) -> Judgment {
+    let Some(step) = steps
+        .iter()
+        .enumerate()
+        .position(|(at, step)| !elsewhere.contains(&(at + 1)) && removed(step))
+    else {
         return Judgment::absent("no uninstall stands in the steps".to_string());
     };
     let (Some(first), Some(before), Some(after)) =
@@ -543,6 +555,7 @@ fn reading(plan: &Injected, last: &Mark) -> Judgment {
 /// item whose absence afterwards a mark can see.
 fn prediction(
     steps: &[Step],
+    elsewhere: &[usize],
     marks: &[Mark],
     screens: &[Option<String>],
     last: &Mark,
@@ -556,7 +569,7 @@ fn prediction(
         }
     }
     let mut paired = false;
-    for (first, second) in pairs(steps, planned, applied) {
+    for (first, second) in pairs(steps, elsewhere, planned, applied) {
         // Exit 2 is work pending and exit 0 is a machine already in
         // sync. A plan that failed predicted nothing.
         let Some(pending) = exit_of(steps, first).and_then(|exit| match exit {
@@ -708,22 +721,25 @@ fn inert(step: &Step) -> bool {
 }
 
 /// Every pair of steps of these two shapes standing adjacent, as step
-/// numbers a report and a mark both count from one.
+/// numbers a report and a mark both count from one. A step elsewhere is
+/// neither half of a pair, and parts none.
 fn pairs(
     steps: &[Step],
+    elsewhere: &[usize],
     first: fn(&Step) -> bool,
     second: fn(&Step) -> bool,
 ) -> Vec<(usize, usize)> {
+    let here = |at: usize| !elsewhere.contains(&(at + 1));
     let mut found = Vec::new();
     for (index, step) in steps.iter().enumerate() {
-        if !first(step) {
+        if !here(index) || !first(step) {
             continue;
         }
         let Some(next) = steps
             .iter()
             .enumerate()
             .skip(index + 1)
-            .find(|(_, held)| !inert(held))
+            .find(|(at, held)| here(*at) && !inert(held))
         else {
             continue;
         };
@@ -970,7 +986,11 @@ mod tests {
         lay(root.path(), ".hushlogin");
         let third = take(root.path());
         assert_eq!(
-            violation(&idempotent(&[apply(0), apply(0)], &[first, second, third])),
+            violation(&idempotent(
+                &[apply(0), apply(0)],
+                &[],
+                &[first, second, third]
+            )),
             "step 2 changed + ~/.hushlogin"
         );
     }
@@ -983,7 +1003,7 @@ mod tests {
         lay(root.path(), ".local/state/niwa/archive/1/zshrc");
         let third = take(root.path());
         assert!(judged(
-            &idempotent(&[apply(0), apply(0)], &[first, second, third]),
+            &idempotent(&[apply(0), apply(0)], &[], &[first, second, third]),
             &["C01-01"]
         ));
     }
@@ -1001,9 +1021,35 @@ mod tests {
         let steps = [apply(0), assertion(), planning(0), apply(0)];
         let marks = [first, second, third, fourth, fifth];
         assert!(
-            violation(&idempotent(&steps, &marks)).contains("step 4 changed"),
+            violation(&idempotent(&steps, &[], &marks)).contains("step 4 changed"),
             "the pair was not found"
         );
+    }
+
+    /// Another machine's steps leave this one as they found it, even a
+    /// config and an apply, so this machine's applies on either side
+    /// are still adjacent. The step numbers are the scenario's own.
+    /// An uninstall on another machine is no uninstall here.
+    #[test]
+    fn steps_on_another_machine_part_nothing_here() {
+        let (root, first) = machine(&[".zshrc"]);
+        let second = take(root.path());
+        let third = take(root.path());
+        let fourth = take(root.path());
+        lay(root.path(), ".hushlogin");
+        let fifth = take(root.path());
+        let steps = [apply(0), Step::Config(String::new()), apply(0), apply(0)];
+        let marks = [first, second, third, fourth, fifth];
+        assert_eq!(
+            violation(&idempotent(&steps, &[2, 3], &marks)),
+            "step 4 changed + ~/.hushlogin"
+        );
+        assert!(absent(&idempotent(&steps, &[1, 2, 3], &marks)));
+        assert!(absent(&uninstalled(
+            &[apply(0), uninstall()],
+            &[2],
+            &marks[..3]
+        )));
     }
 
     /// A config between two applies is a different config, and the
@@ -1012,7 +1058,11 @@ mod tests {
     fn a_config_between_two_applies_parts_them() {
         let (_root, mark) = machine(&[]);
         let steps = [apply(0), Step::Config(String::new()), apply(0)];
-        assert!(absent(&idempotent(&steps, std::slice::from_ref(&mark))));
+        assert!(absent(&idempotent(
+            &steps,
+            &[],
+            std::slice::from_ref(&mark)
+        )));
     }
 
     /// `--force` overwrites what the apply before it protected, so the
@@ -1022,7 +1072,11 @@ mod tests {
     fn an_apply_told_to_overwrite_is_no_second_apply() {
         let (_root, mark) = machine(&[]);
         let steps = [apply(0), run(&["niwa", "apply", "--yes", "--force"], 0)];
-        assert!(absent(&idempotent(&steps, std::slice::from_ref(&mark))));
+        assert!(absent(&idempotent(
+            &steps,
+            &[],
+            std::slice::from_ref(&mark)
+        )));
     }
 
     /// L2 still reads it: what undo reverses is whatever the apply
@@ -1036,7 +1090,7 @@ mod tests {
         let third = take(root.path());
         let forced = run(&["niwa", "apply", "--yes", "--force"], 0);
         assert!(judged(
-            &restored(&[forced, undo()], &[first, second, third]),
+            &restored(&[forced, undo()], &[], &[first, second, third]),
             &["C09-03"]
         ));
     }
@@ -1050,7 +1104,11 @@ mod tests {
             run(&["niwa", "apply", "--interactive"], 0),
             run(&["niwa", "apply", "--interactive"], 0),
         ];
-        assert!(absent(&idempotent(&steps, std::slice::from_ref(&mark))));
+        assert!(absent(&idempotent(
+            &steps,
+            &[],
+            std::slice::from_ref(&mark)
+        )));
     }
 
     /// A killed apply applied only what it reached, and it carries no
@@ -1072,6 +1130,7 @@ mod tests {
         };
         assert!(absent(&idempotent(
             &[killed, apply(0)],
+            &[],
             std::slice::from_ref(&mark)
         )));
     }
@@ -1083,6 +1142,7 @@ mod tests {
         let (_root, mark) = machine(&[]);
         assert!(absent(&idempotent(
             &[apply(1), apply(0)],
+            &[],
             std::slice::from_ref(&mark)
         )));
     }
@@ -1096,7 +1156,7 @@ mod tests {
         let second = take(root.path());
         let third = take(root.path());
         assert_eq!(
-            violation(&restored(&[apply(0), undo()], &[first, second, third])),
+            violation(&restored(&[apply(0), undo()], &[], &[first, second, third])),
             "the undo at step 2 left + ~/.written-by-the-apply of the apply at step 1"
         );
     }
@@ -1109,7 +1169,7 @@ mod tests {
         std::fs::remove_file(root.path().join("home/.written-by-the-apply")).unwrap();
         let third = take(root.path());
         assert!(judged(
-            &restored(&[apply(0), undo()], &[first, second, third]),
+            &restored(&[apply(0), undo()], &[], &[first, second, third]),
             &["C09-03"]
         ));
     }
@@ -1117,7 +1177,11 @@ mod tests {
     #[test]
     fn an_undo_with_no_apply_before_it_does_not_apply() {
         let (_root, mark) = machine(&[]);
-        assert!(absent(&restored(&[undo()], std::slice::from_ref(&mark))));
+        assert!(absent(&restored(
+            &[undo()],
+            &[],
+            std::slice::from_ref(&mark)
+        )));
     }
 
     /// The negative control: uninstall is the one verb that takes the
@@ -1130,6 +1194,7 @@ mod tests {
         assert_eq!(
             violation(&uninstalled(
                 &[apply(0), uninstall()],
+                &[],
                 &[first, before, after]
             )),
             "[bin]/niwa is still there"
@@ -1146,6 +1211,7 @@ mod tests {
         assert_eq!(
             violation(&uninstalled(
                 &[apply(0), uninstall()],
+                &[],
                 &[first, before, after]
             )),
             "the journal went with it"
@@ -1165,6 +1231,7 @@ mod tests {
         assert_eq!(
             violation(&uninstalled(
                 &[apply(0), uninstall()],
+                &[],
                 &[first, before, after]
             )),
             "~/.made-by-the-apply went with it"
@@ -1180,7 +1247,7 @@ mod tests {
         std::fs::remove_dir_all(root.path().join("home/.local/share/niwa")).unwrap();
         let after = take(root.path());
         assert!(judged(
-            &uninstalled(&[apply(0), uninstall()], &[first, before, after]),
+            &uninstalled(&[apply(0), uninstall()], &[], &[first, before, after]),
             &["C11-04", "C13-02"]
         ));
     }
@@ -1209,6 +1276,7 @@ mod tests {
         assert_eq!(
             violation(&uninstalled(
                 &[apply(0), uninstall()],
+                &[],
                 &[first, before, after]
             )),
             "~/Library/LaunchAgents/rs.niwa.watcher.plist is still there"
@@ -1232,6 +1300,7 @@ mod tests {
         assert_eq!(
             violation(&uninstalled(
                 &[apply(0), uninstall()],
+                &[],
                 &[first, before, after]
             )),
             "~/Library/LaunchAgents/com.example.backup.plist went with it"
@@ -1248,7 +1317,11 @@ mod tests {
         let after = take(root.path());
         let purge = run(&["niwa", "uninstall", "--purge"], 0);
         assert_eq!(
-            violation(&uninstalled(&[apply(0), purge], &[first, before, after])),
+            violation(&uninstalled(
+                &[apply(0), purge],
+                &[],
+                &[first, before, after]
+            )),
             "--purge left the journal behind"
         );
     }
@@ -1258,6 +1331,7 @@ mod tests {
         let (_root, mark) = machine(&[]);
         assert!(absent(&uninstalled(
             &[apply(0)],
+            &[],
             std::slice::from_ref(&mark)
         )));
     }
@@ -1280,6 +1354,7 @@ mod tests {
         assert_eq!(
             violation(&prediction(
                 &[planning(2), apply(0)],
+                &[],
                 &[first, second, third],
                 &screens("+ ~/.hushlogin\n~ 1 checked · 1 would change\n"),
                 &last,
@@ -1303,6 +1378,7 @@ mod tests {
         assert!(judged(
             &prediction(
                 &[planning(2), apply(0)],
+                &[],
                 &[first, second, third],
                 &screens("~ ~/.netrc · rendered content\n~ 1 checked · 1 would change\n"),
                 &last,
@@ -1323,6 +1399,7 @@ mod tests {
         assert_eq!(
             violation(&prediction(
                 &[planning(0), apply(0)],
+                &[],
                 &[first, second, third],
                 &screens("✓ 1 resource · nothing to do\n"),
                 &last,
@@ -1343,6 +1420,7 @@ mod tests {
         assert!(judged(
             &prediction(
                 &[planning(2), apply(0)],
+                &[],
                 &[first, second, third],
                 &screens("+ ~/.hushlogin\n~ 1 checked · 1 would change\n"),
                 &last,
@@ -1441,7 +1519,7 @@ mod tests {
         lay(root.path(), ".hushlogin");
         let plan = injected(2, "", take(root.path()));
         assert_eq!(
-            violation(&prediction(&[], &[], &[], &before, Some(&plan))),
+            violation(&prediction(&[], &[], &[], &[], &before, Some(&plan))),
             "the injected plan changed + ~/.hushlogin"
         );
     }
@@ -1454,7 +1532,7 @@ mod tests {
         lay(root.path(), ".local/state/niwa/digest.json");
         let plan = injected(2, "", take(root.path()));
         assert!(judged(
-            &prediction(&[], &[], &[], &before, Some(&plan)),
+            &prediction(&[], &[], &[], &[], &before, Some(&plan)),
             &["C07-01"]
         ));
     }

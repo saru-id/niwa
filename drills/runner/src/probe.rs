@@ -88,7 +88,7 @@ pub struct Root {
 }
 
 /// One path, as it stood.
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     /// The permission bits only. The kind lives in `held`.
     pub mode: u32,
@@ -98,7 +98,7 @@ pub struct Entry {
 /// What stands at a path. A file is remembered by its digest rather
 /// than its bytes, so no rendered diff can carry a secret's plaintext
 /// (C09-11).
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Held {
     Dir,
     File {
@@ -433,7 +433,7 @@ fn digested(path: &Path, size: u64) -> std::io::Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     #![allow(clippy::unwrap_used, reason = "tests panic loudly by design")]
 
     use super::*;
@@ -522,7 +522,7 @@ mod tests {
     /// The shim, beside the binaries the same `cargo build` made. The
     /// test binary runs from `deps/` under the same target directory,
     /// so this finds the shim wherever the workspace was built.
-    fn shim() -> PathBuf {
+    pub fn shim() -> PathBuf {
         let running = std::env::current_exe().unwrap();
         let built = running.parent().unwrap().parent().unwrap();
         let shim = built.join("niwa-drill-shim");
