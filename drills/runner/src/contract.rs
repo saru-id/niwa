@@ -56,11 +56,6 @@ impl Contracts {
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|held| held == "luau"))
-            // `EXEMPT.luau` lives here because it is the other half of
-            // the same question: what a machine answers for, and what
-            // it deliberately does not. It holds no invocation shape
-            // niwa makes, so it is no tool's contract.
-            .filter(|path| path.file_stem().is_some_and(|held| held != "EXEMPT"))
             .collect();
         files.sort();
         let mut tools = Vec::new();

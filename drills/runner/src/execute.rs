@@ -919,7 +919,7 @@ fn unfired(held: &str, declared: &[Behaving]) -> Option<Trouble> {
 }
 
 /// Every shape this machine's own ledger holds that no contract entry
-/// answers for and no exemption names.
+/// answers for.
 ///
 /// The shim refuses an invocation no contract holds while the run is
 /// going, and that is exact wherever a contract is what answers. It is
@@ -944,10 +944,6 @@ fn unheld(machine: &Machine, contracts: &Contracts, id: &str) -> Option<Trouble>
         Ok(ledger) => ledger,
         Err(trouble) => return Some(trouble),
     };
-    let exempt = match crate::exempt::load(&Path::new(crate::REPO).join(crate::exempt::LIST)) {
-        Ok(exempt) => exempt,
-        Err(happened) => return unread(happened),
-    };
     // The machine's own root and home are a fresh path each run, so a
     // ledger word holding one is generalized against it the way a
     // sandbox path is.
@@ -956,7 +952,7 @@ fn unheld(machine: &Machine, contracts: &Contracts, id: &str) -> Option<Trouble>
         machine.home().display().to_string(),
     ];
     let shapes = crate::harvest::folded(&ledger, contracts, id, &varying);
-    crate::harvest::unaccounted(&shapes, &exempt).map(|stray| Trouble {
+    crate::harvest::unaccounted(&shapes).map(|stray| Trouble {
         origin: Origin::Niwa,
         happened: stray.happened(),
         expected: "every tool a machine answers with is named and cited in drills/contracts"
@@ -1858,7 +1854,7 @@ mod tests {
 
     /// A machine where the real tool answers has nothing to refuse at
     /// the call, so the ledger it left is what says what was asked.
-    /// A shape no contract holds and no exemption names is red there,
+    /// A shape no contract holds is red there,
     /// and no second machine overturns it.
     #[test]
     fn a_ledger_holding_a_shape_no_contract_answers_for_is_refused() {

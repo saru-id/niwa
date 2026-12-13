@@ -104,8 +104,8 @@ enum Verb {
     Harvest {
         /// Where the summary and the proposals are written
         into: Option<PathBuf>,
-        /// Answer only whether every shape harvest saw is accounted
-        /// for, and write nothing
+        /// Answer only whether a contract holds every shape harvest
+        /// saw, and write nothing
         #[arg(long)]
         check: bool,
     },

@@ -75,9 +75,8 @@ retire:
 	cargo build --workspace
 	@./target/debug/drills retire --all
 
-# Every tool niwa spawned across the shell drills is either
-# inventoried or written down in drills/contracts/EXEMPT.luau as a
-# tool a config's own command reached.
+# A contract holds every call the shell drills made, whether niwa
+# spawned the tool or a config's own command reached it.
 interior:
 	cargo build --workspace
 	@NIWA_BIN="$(CURDIR)/target/debug/niwa" ./target/debug/drills harvest --check

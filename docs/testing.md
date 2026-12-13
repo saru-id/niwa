@@ -815,18 +815,16 @@ shut.
 A command a config runs is no exception under a harvest. Harvest
 shims every executable on the drill's own `PATH`, so an interior tool
 that a scenario machine would resolve past its shims is caught here.
-Drill 10 reaches `nvim`, `ssh-keygen` and `rustup` that way. The
-interior contracts hold those shapes, and `EXEMPT.luau` names them as
-well while drill 10 produces them.
 
-`drills harvest --check` writes nothing and answers one question: is
-every shape the drills produced either held by a contract entry or
-written down in `drills/contracts/EXEMPT.luau`? That file carries one
-line per interior shape, with the drill and the config line that
-spawns it. A shape in neither is a refusal, and so is a line in
-`EXEMPT.luau` that no drill produces any more, because the list
-shrinks as drills retire. `make verify` runs the check, which is what
-makes a new spawn visible the day it lands.
+`drills harvest --check` writes nothing and answers one question: does
+a contract hold every shape the drills produced? A shape no contract
+holds is a refusal, whether niwa spawned the tool or a config's own
+command reached it. There is no list of excused shapes: a tool a
+config's command reaches gets an interior contract, citing the config
+line, like the three the example config reaches. A scenario's machine
+holds its own ledger to the same question after its last step. `make
+verify` runs the check, which is what makes a new spawn visible the
+day it lands.
 
 ## Time knobs
 

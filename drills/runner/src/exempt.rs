@@ -34,76 +34,9 @@
 //! limits are left to that review.
 
 use std::borrow::Cow;
-use std::path::Path;
 
-use mlua::Table;
-
-use crate::luau;
 use crate::report::{Origin, Trouble};
 use crate::scenario::Step;
-
-/// Where the interior shapes are written down, from the repository
-/// root.
-pub const LIST: &str = "drills/contracts/EXEMPT.luau";
-
-/// One invocation shape nothing inventories, and where it comes from.
-///
-/// A shape is here because the tool is reached from inside a command
-/// niwa was told to run, not because it is excused from anything: a
-/// tool niwa spawns itself gets a contract entry.
-pub struct Exempt {
-    pub tool: String,
-    /// The arguments, as `drills harvest` generalizes them.
-    pub argv: Vec<String>,
-    /// The drill that produces the shape, by file stem.
-    pub drill: String,
-    /// The config line inside that drill which spawns it.
-    pub line: String,
-}
-
-/// The written-down shapes, in file order.
-pub fn load(path: &Path) -> Result<Vec<Exempt>, String> {
-    let id = "EXEMPT";
-    let source =
-        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let raised = |error: mlua::Error| format!("{id}.luau: {error}");
-    let lua = luau::interpreter("exemption").map_err(raised)?;
-    let words = lua.create_table().map_err(raised)?;
-    words
-        .set(
-            "exempt",
-            lua.create_function(|_, held: Table| Ok(held))
-                .map_err(raised)?,
-        )
-        .map_err(raised)?;
-    let environment = luau::environment(&lua, words, "exemption").map_err(raised)?;
-    let listed: Table = lua
-        .load(source)
-        .set_name(format!("@{id}.luau"))
-        .set_environment(environment)
-        .call(())
-        .map_err(raised)?;
-    let mut held = Vec::new();
-    for shape in listed.sequence_values::<Table>() {
-        let shape = shape.map_err(|error| luau::broke(id, &format!("a shape: {error}")))?;
-        luau::only(&shape, &["tool", "argv", "drill", "line"], "a shape", id)?;
-        let tool = luau::text(&shape, "tool", "a shape", id)?;
-        let listed: Table = shape
-            .get("argv")
-            .map_err(|error| luau::broke(id, &format!("shape {tool}: argv: {error}")))?;
-        let mut argv = Vec::new();
-        for word in listed.sequence_values::<String>() {
-            argv.push(word.map_err(|error| luau::broke(id, &format!("shape {tool}: {error}")))?);
-        }
-        held.push(Exempt {
-            tool,
-            argv,
-            drill: luau::text(&shape, "drill", "a shape", id)?,
-            line: luau::text(&shape, "line", "a shape", id)?,
-        });
-    }
-    Ok(held)
-}
 
 /// The four ways a shell runs one command inside another: two that
 /// build a command from another's output, two that run one as a `<`/`>`
@@ -598,32 +531,6 @@ mod tests {
     const SPAWNED: [&str; 2] = ["brew", "git"];
 
     const INTERIOR: [&str; 3] = ["nvim", "ssh-keygen", "rustup"];
-
-    /// Freeze: every shape written down here names a drill still in
-    /// the tree. A shape no drill produces any more would excuse
-    /// nothing, and would let a real one slip past the harvest check
-    /// behind it.
-    #[test]
-    fn every_exempt_shape_names_a_drill_that_is_still_here() {
-        let root = std::path::Path::new(REPO);
-        let shapes = load(&root.join(LIST)).ok().unwrap();
-        assert!(!shapes.is_empty());
-        for shape in shapes {
-            assert!(
-                root.join("drills")
-                    .join(format!("{}.sh", shape.drill))
-                    .is_file(),
-                "{} names {}, which is not in drills/",
-                shape.tool,
-                shape.drill
-            );
-            assert!(
-                !shape.line.is_empty(),
-                "{} names no config line",
-                shape.tool
-            );
-        }
-    }
 
     /// A command's words the way a shell splits them: on blanks
     /// outside quotes, with the quotes taken off. `""` is a word of

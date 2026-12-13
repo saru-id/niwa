@@ -46,10 +46,10 @@ struct Traced {
 
 /// Walk the shell drills with the shim in every tool's place.
 ///
-/// `check` answers one question instead of writing proposals: is every
-/// shape the drills produced either inventoried or written down as an
-/// interior tool nothing inventories? That is what lets a harvest
-/// stand in a gate. Everything niwa spawns is one of the two, so a new
+/// `check` answers one question instead of writing proposals: does a
+/// contract hold every shape the drills produced? That is what lets a
+/// harvest stand in a gate. A shape no contract holds is red, whether
+/// niwa spawned the tool or a config's command reached it, so a new
 /// spawn shows up here the day it lands.
 pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Result<(), String> {
     let root = tempfile::Builder::new()
@@ -100,8 +100,7 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Resu
 
     let unseen = never_seen(contracts, &shapes);
     if check {
-        let exempt = crate::exempt::load(&Path::new(crate::REPO).join(crate::exempt::LIST))?;
-        if let Some(stray) = unaccounted(&shapes, &exempt) {
+        if let Some(stray) = unaccounted(&shapes) {
             return Err(crate::report::refused(
                 "harvesting the drills",
                 &stray.happened(),
@@ -109,22 +108,10 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Resu
                 "nothing outside the harvest machine was touched",
             ));
         }
-        if let Some(dead) = unreached(&shapes, &exempt) {
-            return Err(dead);
-        }
         if let Some(unnamed) = installer(contracts)? {
             return Err(unnamed);
         }
-        println!("{} shapes · every one accounted for", shapes.len());
-        for held in &exempt {
-            println!(
-                "  interior · {} {} · {} · {}",
-                held.tool,
-                held.argv.join(" "),
-                held.drill,
-                held.line
-            );
-        }
+        println!("{} shapes · a contract holds every one", shapes.len());
     } else {
         write(into, &shapes, &silent, &unseen)?;
         println!("{} shapes proposed into {}", shapes.len(), into.display());
@@ -141,8 +128,10 @@ pub struct Unaccounted {
 impl Unaccounted {
     /// What happened, as a person would retype the invocations.
     pub fn happened(&self) -> String {
+        // niwa, its installer or a config's own command made the
+        // call, and a shape does not say which.
         format!(
-            "niwa asked for {}, and nothing holds {}",
+            "the machine was asked for {}, and no contract holds {}",
             self.stray.join(", "),
             if self.stray.len() == 1 { "it" } else { "them" }
         )
@@ -150,24 +139,20 @@ impl Unaccounted {
 
     /// The one way out, whichever gate found it.
     pub fn next() -> String {
-        format!(
-            "give each one a contract entry, or write it into {} as an interior tool nothing inventories",
-            crate::exempt::LIST
-        )
+        "give each one a contract entry: one citing niwa's code for a tool niwa spawns, or an interior contract citing the config line for a tool a config's command reaches".to_string()
     }
 }
 
-/// Every shape no contract holds and no exemption names.
+/// Every shape no contract holds.
 ///
 /// This is the whole of the enforcement, and both gates run it: `make
 /// verify` over what the shell drills asked for, and a scenario over
 /// the ledger its own machine kept. One function, so a shape that goes
 /// red in one gate cannot pass the other.
-pub fn unaccounted(shapes: &[Shape], exempt: &[crate::exempt::Exempt]) -> Option<Unaccounted> {
+pub fn unaccounted(shapes: &[Shape]) -> Option<Unaccounted> {
     let stray: Vec<String> = shapes
         .iter()
         .filter(|shape| shape.entry.is_none())
-        .filter(|shape| !exempt.iter().any(|held| same(held, shape)))
         .map(|shape| {
             format!(
                 "`{} {}` in {}",
@@ -178,46 +163,6 @@ pub fn unaccounted(shapes: &[Shape], exempt: &[crate::exempt::Exempt]) -> Option
         })
         .collect();
     (!stray.is_empty()).then_some(Unaccounted { stray })
-}
-
-/// Is this written-down shape the shape this call took?
-fn same(held: &crate::exempt::Exempt, shape: &Shape) -> bool {
-    held.tool == shape.tool && held.argv == shape.argv
-}
-
-/// Every exemption no drill produces any more.
-///
-/// This is what keeps the list honest as drills retire. An exemption
-/// nothing reaches excuses nothing, and it would go on standing
-/// between a real shape and the gate above. It is the harvest's alone:
-/// one scenario reaches a handful of tools, and holding the whole list
-/// against one machine would call every other line dead.
-fn unreached(shapes: &[Shape], exempt: &[crate::exempt::Exempt]) -> Option<String> {
-    let dead: Vec<String> = exempt
-        .iter()
-        .filter(|held| !shapes.iter().any(|shape| same(held, shape)))
-        .map(|held| {
-            format!(
-                "`{} {}` from {}",
-                held.tool,
-                held.argv.join(" "),
-                held.drill
-            )
-        })
-        .collect();
-    (!dead.is_empty()).then(|| {
-        crate::report::refused(
-            "harvesting the drills",
-            &format!(
-                "{} names {}, and no drill asks for {} any more",
-                crate::exempt::LIST,
-                dead.join(", "),
-                if dead.len() == 1 { "it" } else { "them" }
-            ),
-            "take the line out: the list shrinks as drills retire",
-            "nothing outside the harvest machine was touched",
-        )
-    })
 }
 
 /// The installer, from the repository root. It is the only copy.
@@ -1020,35 +965,27 @@ mod tests {
     fn a_ledger_naming_a_tool_nothing_holds_is_unaccounted() {
         let ledger = [asked("uname", &["-m"]), asked("notarytool", &["submit"])];
         let shapes = folded(&ledger, &contracts(), "a-scenario", &[]);
-        let stray = unaccounted(&shapes, &[]).unwrap();
+        let stray = unaccounted(&shapes).unwrap();
         let happened = stray.happened();
         assert!(
             happened.contains("`notarytool submit` in a-scenario"),
             "{happened}"
         );
         assert!(!happened.contains("uname"), "{happened}");
-        assert!(Unaccounted::next().contains(crate::exempt::LIST));
+        assert!(Unaccounted::next().contains("interior contract"));
     }
 
-    /// A shape written down as one a config's own command reached is
-    /// accounted for wherever it turns up, the drills and a scenario's
-    /// machine alike. So is a shape an interior contract holds, with
-    /// nothing written down.
+    /// A shape a config's own command reached is accounted for only
+    /// when an interior contract holds it, the drills and a scenario's
+    /// machine alike.
     #[test]
-    fn a_ledger_holding_only_written_down_shapes_is_accounted_for() {
+    fn a_ledger_holding_only_contracted_shapes_is_accounted_for() {
         let ledger = [asked("pbcopy", &["-pboard", "general"])];
         let shapes = folded(&ledger, &contracts(), "a-scenario", &[]);
-        let exempt = [crate::exempt::Exempt {
-            tool: "pbcopy".to_string(),
-            argv: vec!["-pboard".to_string(), "general".to_string()],
-            drill: "a-drill".to_string(),
-            line: "niwa.run(\"pbcopy -pboard general\")".to_string(),
-        }];
-        assert!(unaccounted(&shapes, &exempt).is_none());
-        assert!(unaccounted(&shapes, &[]).is_some());
+        assert!(unaccounted(&shapes).is_some());
         let ledger = [asked("rustup", &["component", "list", "--installed"])];
         let shapes = folded(&ledger, &contracts(), "a-scenario", &[]);
-        assert!(unaccounted(&shapes, &[]).is_none());
+        assert!(unaccounted(&shapes).is_none());
     }
 
     #[test]
