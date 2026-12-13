@@ -19,7 +19,7 @@ return scenario {
 			tty = { expect "apply 1 change? [y/N] ", send "y" },
 			snapshot = "attended-asks-once",
 		},
-		expect.file("~/.zshrc"):exists(),
+		expect.file("~/.zshrc"):contains("export EDITOR=nvim"),
 
 		given.config [[
 			local niwa = require("@niwa")

@@ -33,19 +33,23 @@ return scenario {
 		-- 6
 		run "niwa apply --yes --force",
 
-		-- 7, 8 · the file holds what is declared, so the plan is clean,
-		--        and the hand edit sits in the archive
+		-- 7, 8, 9 · the file holds what is declared and not the hand
+		--           edit, and the plan agrees
+		expect.file("~/.zshrc"):contains("export EDITOR=nvim"),
+		expect.file("~/.zshrc"):lacks("mine"),
 		run "niwa plan",
+
+		-- 10 · the hand edit sits in the archive
 		expect.tree("~/.local/state/niwa/archive"):holds("mine"),
 
-		-- 9
+		-- 11
 		run "niwa undo --yes",
 
-		-- 10, 11 · the hand edit is back, with its mode
+		-- 12, 13 · the hand edit is back, with its mode
 		expect.file("~/.zshrc"):contains("mine"),
 		expect.file("~/.zshrc"):mode("640"),
 
-		-- 12, 13 · undo reaches the oldest apply and stops quietly
+		-- 14, 15 · undo reaches the oldest apply and stops quietly
 		run "niwa undo --yes",
 		run "niwa undo --yes" { snapshot = "undo-bottoms-out" },
 	},

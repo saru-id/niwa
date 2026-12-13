@@ -27,8 +27,9 @@ return scenario {
 		run "niwa apply --yes",
 
 		-- 4, 5 · the preference key, and the journal in niwa's own state
+		--        holding the step this apply took for it
 		expect.file("~/Library/Preferences/com.apple.dock.plist"):contains("autohide"),
-		expect.file("~/.local/state/niwa/journal.json"):exists(),
+		expect.file("~/.local/state/niwa/journal.json"):contains([["identity": "defaults:com.apple.dock:autohide"]]),
 
 		-- 6
 		run "niwa plan",
