@@ -618,6 +618,106 @@ fn a_torn_lockfile_refuses_instead_of_installing_latest() {
 }
 
 #[test]
+fn a_release_tarball_installs_the_binary_it_holds() {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = tempfile::tempdir().unwrap();
+    let upstream = home.path().join("upstream");
+    let bin = home.path().join("stub-bin");
+    std::fs::create_dir_all(upstream.join("pack/lazygit-0.44.1")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+
+    // The binary sits one directory down beside a decoy, as real
+    // release archives lay it out, so the unpack has to search by name.
+    let binary = b"#!/bin/sh\necho lazygit 0.44.1\n";
+    std::fs::write(upstream.join("pack/LICENSE"), "MIT\n").unwrap();
+    std::fs::write(upstream.join("pack/lazygit-0.44.1/lazygit"), binary).unwrap();
+    let tarball = upstream.join("lazygit.tar.gz");
+    let packed = std::process::Command::new("/usr/bin/perl")
+        .args([
+            "-e",
+            "alarm shift; exec @ARGV or die \"exec: $!\"",
+            "--",
+            "60",
+        ])
+        .args(["/usr/bin/tar", "-czf"])
+        .arg(&tarball)
+        .arg("-C")
+        .arg(upstream.join("pack"))
+        .args(["LICENSE", "lazygit-0.44.1"])
+        .status()
+        .unwrap();
+    assert!(packed.success());
+
+    // Both architectures are offered, so the test holds on either Mac.
+    std::fs::write(
+        upstream.join("api.json"),
+        r#"{ "tag_name": "v0.44.1", "assets": [
+  { "name": "lazygit_Darwin_arm64.tar.gz", "browser_download_url": "https://example.test/lazygit_Darwin_arm64.tar.gz" },
+  { "name": "lazygit_Darwin_x86_64.tar.gz", "browser_download_url": "https://example.test/lazygit_Darwin_x86_64.tar.gz" }
+] }"#,
+    )
+    .unwrap();
+    let curl = bin.join("curl");
+    std::fs::write(
+        &curl,
+        format!(
+            "#!/bin/sh\nout=\nurl=\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n  --output) out=\"$2\"; shift 2 ;;\n  -*) shift ;;\n  *) url=\"$1\"; shift ;;\n  esac\ndone\ncase \"$url\" in\n*/releases/latest) /bin/cat '{api}' ;;\n*_Darwin_*.tar.gz) /bin/cp '{tarball}' \"$out\" ;;\n*) exit 22 ;;\nesac\n",
+            api = upstream.join("api.json").display(),
+            tarball = tarball.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The stub directory is the whole PATH: the only programs niwa can
+    // find there are the stub curl and the real tar.
+    std::os::unix::fs::symlink("/usr/bin/tar", bin.join("tar")).unwrap();
+
+    write(
+        home.path(),
+        "init.luau",
+        "local niwa = require(\"@niwa\")\nniwa.github_release { repo = \"jesseduffield/lazygit\", bin = \"lazygit\" }\n",
+    );
+    let scratch = home.path().join("tmp");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let envs = [
+        ("PATH", bin.to_str().unwrap()),
+        ("TMPDIR", scratch.to_str().unwrap()),
+    ];
+
+    let output = niwa(home.path(), &envs, &["update"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let output = niwa(home.path(), &envs, &["apply", "--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    let installed = home.path().join(".local/bin/lazygit");
+    let bytes = std::fs::read(&installed).unwrap();
+    assert!(
+        bytes == binary,
+        "the installed binary is not the archive's member: {} bytes, starting {:02x?}",
+        bytes.len(),
+        &bytes[..bytes.len().min(4)]
+    );
+    let mode = std::fs::metadata(&installed).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+
+    // The lock pins the asset as downloaded, so the digest is the
+    // tarball's, never the binary's.
+    let mut digest = String::new();
+    for byte in sha2::Sha256::digest(std::fs::read(&tarball).unwrap()) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    let lock: toml::Table = toml::from_str(
+        &std::fs::read_to_string(home.path().join(".config/niwa/niwa.lock")).unwrap(),
+    )
+    .unwrap();
+    let pin = &lock["github_release"]["jesseduffield/lazygit"];
+    assert_eq!(pin["version"].as_str(), Some("0.44.1"));
+    assert_eq!(pin["sha256"].as_str(), Some(digest.as_str()));
+}
+
+#[test]
 fn a_failure_inside_try_is_contained() {
     let home = tempfile::tempdir().unwrap();
     write(
