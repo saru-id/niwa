@@ -129,14 +129,26 @@ pub fn converse(
             // The pty keeps its echo off, so the answer joins the
             // transcript here; on a person's terminal the terminal
             // itself shows what they typed.
+            //
+            // The keys and the newline go in one write. An end of file
+            // ends the read the moment it arrives, and a command that
+            // exits on it closes the terminal. A newline written after
+            // that finds no terminal, and macOS answers the write with
+            // an I/O error.
             Turn::Send(keys) => {
-                session.send_line(keys).map_err(|error| Trouble {
-                    origin: Origin::Machine,
-                    happened: format!("the answer \"{keys}\" did not reach the terminal: {error}"),
-                    expected: "every prompt this scenario names gets an answer".to_string(),
-                    seen: Some(as_the_screen_showed(&text)),
-                    next: None,
-                })?;
+                let line = format!("{keys}\n");
+                session
+                    .send(&line)
+                    .and_then(|_| session.flush())
+                    .map_err(|error| Trouble {
+                        origin: Origin::Machine,
+                        happened: format!(
+                            "the answer \"{keys}\" did not reach the terminal: {error}"
+                        ),
+                        expected: "every prompt this scenario names gets an answer".to_string(),
+                        seen: Some(as_the_screen_showed(&text)),
+                        next: None,
+                    })?;
                 text.push_str(keys);
                 text.push('\n');
             }
