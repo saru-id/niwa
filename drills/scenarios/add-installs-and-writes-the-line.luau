@@ -8,12 +8,12 @@
 -- lines.
 return scenario {
 	name = "add-installs-and-writes-the-line",
-	cites = { "C03-19", "C08-06", "C08-13" },
+	cites = { "C03-19", "C08-06", "C08-13", "C08-22" },
 	base = "lived-in",
 	only = "stub",
 
-	-- Written to take over drill 06's checks 06.17, 06.18, 06.19,
-	-- 06.24 and 06.25.
+	retires = { "06.17", "06.18", "06.19", "06.24", "06.25" },
+
 	steps = {
 		-- 1
 		given.config [[

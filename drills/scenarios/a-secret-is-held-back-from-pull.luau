@@ -11,7 +11,8 @@ return scenario {
 	base = "lived-in",
 	only = "stub",
 
-	-- Written to take over drill 06's checks 06.15 and 06.16.
+	retires = { "06.15", "06.16" },
+
 	steps = {
 		-- 1
 		given.config [[

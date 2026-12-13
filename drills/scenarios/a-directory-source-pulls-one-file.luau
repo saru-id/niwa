@@ -8,7 +8,8 @@ return scenario {
 	base = "lived-in",
 	only = "stub",
 
-	-- Written to take over drill 06's checks 06.14f and 06.14g.
+	retires = { "06.14f", "06.14g" },
+
 	steps = {
 		-- 1
 		given.config [[
