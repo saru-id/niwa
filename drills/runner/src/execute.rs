@@ -840,24 +840,41 @@ fn hand(machine: &Machine, command: &str, inventoried: &[&str]) -> Result<(), Tr
 /// The guard again, over the config as the machine now holds it.
 ///
 /// The load-time scan reads the `given.config` sources the file spells
-/// out. A hand command can write that file too, so the guard runs once
-/// more after every one of them. What has to hold is the config niwa
-/// will read, not the one the scenario file shows. It is read off the
-/// machine through the transport, never off the host: on a guest the
-/// home is `/Users/<user>`, and reading that path on the runner's own
-/// disk would read the person's real config. A machine with no config
-/// yet has nothing to read; a config that could not be read is a
-/// Trouble.
+/// out. A hand command can write the config too, and a module beside
+/// `init.luau` as well as `init.luau` itself, so the guard runs once
+/// more after every one of them over every `.luau` file under
+/// `~/.config/niwa`. What has to hold is the config niwa will read,
+/// not the one the scenario file shows. It is read off the machine
+/// through the transport, never off the host: on a guest the home is
+/// `/Users/<user>`, and reading that path on the runner's own disk
+/// would read the person's real config. A machine with no config yet
+/// has nothing to read; a config that could not be read is a Trouble.
 fn rescan(machine: &Machine, inventoried: &[&str]) -> Option<Trouble> {
-    let path = machine.home().join(".config/niwa/init.luau");
-    match machine.text(&path) {
-        Ok(None) => None,
-        Ok(Some(source)) => crate::exempt::refused(&source, inventoried),
-        Err(happened) => Some(Trouble::plain(
+    let unread = |happened: String| {
+        Some(Trouble::plain(
             happened,
             "the guard reads the config niwa will read".to_string(),
-        )),
+        ))
+    };
+    let files = match machine.files(&machine.home().join(".config/niwa")) {
+        Ok(files) => files,
+        Err(happened) => return unread(happened),
+    };
+    for path in files
+        .iter()
+        .filter(|path| path.extension().is_some_and(|held| held == "luau"))
+    {
+        match machine.text(path) {
+            Ok(None) => {}
+            Ok(Some(source)) => {
+                if let Some(trouble) = crate::exempt::refused(&source, inventoried) {
+                    return Some(trouble);
+                }
+            }
+            Err(happened) => return unread(happened),
+        }
     }
+    None
 }
 
 /// The installer, from the payload, the way a person runs it.
@@ -1599,6 +1616,21 @@ mod tests {
             trouble.happened, "the command `brew --prefix` names brew",
             "{}",
             trouble.happened
+        );
+    }
+
+    /// niwa reads a module beside `init.luau` as well, so a module a
+    /// hand command wrote is read again too.
+    #[test]
+    fn a_module_a_hand_command_wrote_is_read_again() {
+        let machine = built();
+        let module = machine.home().join(".config/niwa/modules/dev.luau");
+        std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+        std::fs::write(&module, "niwa.run(\"git init\", { creates = \"~/x\" })\n").unwrap();
+        assert!(rescan(&machine, &["brew"]).is_none());
+        assert_eq!(
+            rescan(&machine, &["git"]).unwrap().happened,
+            "the command `git init` names git"
         );
     }
 

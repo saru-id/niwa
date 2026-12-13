@@ -320,10 +320,16 @@ the bytes already on disk. L5 does not run `--deep`, because the row
 names the expensive checks separately, and it holds the ending to
 exit 0, which is the row's own text.
 
-A law does not always read every row it is bound to. L1 reads C01-01 and never C05-30: the scenario vocabulary
-declares no `once`, so no machine it judges holds a marker for the
-second apply to leave alone. L2 reads C09-03 and never the naming
-half of C09-05, for the same reason. L4 reads C07-01 on every machine
+A law does not always read every row it is bound to. L1 reads C01-01
+and never C05-30. A config may declare a `niwa.once`, but its marker
+lives in the journal, which is carved, and a correct niwa runs the
+body once whatever the law reads. L2 reads C09-03 and never C09-05.
+What a `run` or a `once` did outlives the undo, as C09-05 says it
+must, so a scenario that declares one parts the apply from the undo
+with a step of its own, and L2 does not pair them. Such a scenario
+cites C05-30 and C09-05 by its own assertions: the marker in the
+journal, a log the body appends to counted by hand, and the undo's
+screen naming what it cannot take back. L4 reads C07-01 on every machine
 that still has a binary, and C07-05 only where a plan and the apply
 after it stood adjacent. What a run actually read is what the
 citation block prints.
@@ -483,14 +489,14 @@ command holding `$(` or a backquote outright. That is a second command
 inside the first, and refusing costs less than a reader that could be
 wrong.
 
-A `sh` step can write the config too, so the guard runs again over
-`~/.config/niwa/init.luau` after every one of them. What has to hold
-is the config niwa will read, not the one the scenario file shows.
+It reads a `niwa.run` command the way it reads an `exec` command,
+because both reach the same shell. A `niwa.once` runs no command of
+its own: what its body runs arrives through a `niwa.run`.
 
-The same guard refuses a config that declares `niwa.run` or
-`niwa.once`. L1 carves out neither, so a scenario declaring one would
-be judged against rows the law does not read. The absence is a gate
-rather than a hope.
+A `sh` step can write the config too, so the guard runs again after
+every one of them, over every `.luau` file under `~/.config/niwa`.
+A module beside `init.luau` is config niwa reads. What has to hold is
+the config niwa will read, not the one the scenario file shows.
 
 A command the file does not spell out is refused too. A guard that
 cannot read a command cannot vouch for it.

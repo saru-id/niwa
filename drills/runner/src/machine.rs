@@ -21,7 +21,7 @@ use tempfile::TempDir;
 
 use crate::contract::Contracts;
 use crate::inventory::{Behaving, HAND, KILL, TAKEN, WOUND_READY, WOUND_RELEASED};
-use crate::probe::{Mark, Request, Response, Root, Stat};
+use crate::probe::{Held, Mark, Request, Response, Root, Stat};
 use crate::transport::{PROFILE, Transport, quoted, shim, spelled};
 
 /// The machine the scenarios are run against.
@@ -793,6 +793,27 @@ impl Machine {
             path: spelled(path),
         }) {
             Response::Text(answered) => answered,
+            otherwise => Err(unanswered(&otherwise)),
+        }
+    }
+
+    /// Every file under one directory on the machine, by its full path.
+    /// A directory that is not there holds none.
+    pub fn files(&self, dir: &Path) -> Result<Vec<PathBuf>, String> {
+        let place = spelled(dir);
+        let root = Root {
+            place: place.clone(),
+            shown: place,
+            depth: None,
+            apart: Vec::new(),
+        };
+        match self.ask(&Request::Mark { roots: vec![root] }) {
+            Response::Mark(answered) => answered.map(|held| {
+                held.into_iter()
+                    .filter(|(_, entry)| matches!(entry.held, Held::File { .. }))
+                    .map(|(path, _)| PathBuf::from(path))
+                    .collect()
+            }),
             otherwise => Err(unanswered(&otherwise)),
         }
     }

@@ -1,8 +1,8 @@
 //! The `/bin/sh -c` interior, and the guard that keeps its exemption
 //! sound.
 //!
-//! A command a config hands to `exec` reaches its tools the way a
-//! shell does: `src/exec.rs` spawns `/bin/sh` by absolute path, so the
+//! A command a config hands to `exec` or `niwa.run` reaches its tools
+//! the way a shell does: `src/exec.rs` spawns `/bin/sh` by absolute path, so the
 //! shell itself never reaches a shim, and every bare name inside it
 //! resolves on PATH. A machine's PATH leads with the directory of
 //! shims, and a machine plants one shim per inventoried tool, so an
@@ -87,12 +87,6 @@ pub fn load(path: &Path) -> Result<Vec<Exempt>, String> {
     Ok(held)
 }
 
-/// The two escape hatches L1 has no carve-out for. A `changed`-gated
-/// run may move the machine on a second apply (C01-03) and a `once`
-/// keeps a marker (C05-30); L1 reads neither, so a scenario declaring
-/// one would be judged by a law stricter than its rows.
-const UNCARVED: [&str; 2] = ["niwa.run", "niwa.once"];
-
 /// The four ways a shell runs one command inside another: two that
 /// build a command from another's output, two that run one as a `<`/`>`
 /// argument. Reading any of them means reading a second command inside
@@ -117,26 +111,14 @@ pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Opti
 }
 
 pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
-    if let Some(declared) = UNCARVED.iter().find(|held| source.contains(**held)) {
-        return Some(Trouble {
-            origin: Origin::Niwa,
-            happened: format!("the config declares {declared}"),
-            expected: "L1 carves out neither a run nor a once, so no scenario declares one"
-                .to_string(),
-            seen: None,
-            next: Some(
-                "read the carve-out from the call ledger, then take this refusal out".to_string(),
-            ),
-        });
-    }
     for reached in reaches(source) {
         let command = match reached {
             Reached::Command(command) => command,
             Reached::Unread => {
                 return Some(Trouble::plain(
-                    "a config reaches exec through something this file does not spell out"
+                    "a config reaches exec or run through something this file does not spell out"
                         .to_string(),
-                    "every command a config hands to exec is a parenthesized string the guard reads whole"
+                    "every command a config hands to exec or run is a parenthesized string the guard reads whole"
                         .to_string(),
                 ));
             }
@@ -193,28 +175,32 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
     None
 }
 
-/// One `exec` a config reaches, with the command it runs when the guard
-/// can read one.
+/// One `exec` or `run` a config reaches, with the command it runs when
+/// the guard can read one.
 enum Reached<'a> {
-    /// The text of a parenthesized `exec("...")` command, read whole.
+    /// The text of a parenthesized `exec("...")` or `run("...")`
+    /// command, read whole.
     Command(&'a str),
-    /// An `exec` the guard could not read a command from: a command
-    /// built at runtime, or an `exec` written without a parenthesized
-    /// string literal (a Luau string call, `read.exec "cmd"`, reaches
-    /// the same code with a command the parenthesis scan never sees).
+    /// A call the guard could not read a command from: a command built
+    /// at runtime, or a call written without a parenthesized string
+    /// literal (a Luau string call, `read.exec "cmd"`, reaches the same
+    /// code with a command the parenthesis scan never sees).
     Unread,
 }
 
-/// Every `exec` a config reaches, in source order, with the command it
-/// runs when the guard can read one.
+/// The identifiers a config hands a shell command to: `read.exec` and
+/// `act.exec` in a custom kind, and `niwa.run`. A `niwa.once` runs no
+/// command of its own; what its body runs arrives through a `run`.
+const CALLS: [&str; 2] = ["exec", "run"];
+
+/// Every `exec` and `run` a config reaches, in source order, with the
+/// command it runs when the guard can read one.
 ///
-/// A config reaches exec as `read.exec(...)` or `act.exec(...)`. The
-/// scan reads the `exec` identifier where a shell command — not a
-/// string or a comment — is what follows it, so an `exec` written
-/// inside a string or named in a comment is passed over. An `exec`
-/// reached any way other than a parenthesized string literal comes back
-/// unread, and the caller refuses rather than vouch for a command it
-/// never saw.
+/// The scan reads either identifier where a shell command — not a
+/// string or a comment — is what follows it, so one written inside a
+/// string or named in a comment is passed over. A call reached any way
+/// other than a parenthesized string literal comes back unread, and
+/// the caller refuses rather than vouch for a command it never saw.
 fn reaches(source: &str) -> Vec<Reached<'_>> {
     let mut found = Vec::new();
     let bytes = source.as_bytes();
@@ -230,11 +216,12 @@ fn reaches(source: &str) -> Vec<Reached<'_>> {
             at = next;
             continue;
         }
-        if source[at..].starts_with("exec")
-            && !before_is_identifier(source, at)
-            && !is_identifier_byte(bytes.get(at + 4).copied())
-        {
-            let after = at + 4;
+        if let Some(call) = CALLS.into_iter().find(|call| {
+            source[at..].starts_with(call)
+                && !before_is_identifier(source, at)
+                && !is_identifier_byte(bytes.get(at + call.len()).copied())
+        }) {
+            let after = at + call.len();
             let rest = source[after..].trim_start();
             found.push(rest.strip_prefix('(').map_or(Reached::Unread, read_call));
             at = after;
@@ -604,17 +591,27 @@ mod tests {
         assert!(sound(r#"act.exec("./9lives=x")"#));
     }
 
-    /// L1 reads neither row, so the absence of a run and a once is a
-    /// gate rather than a hope.
+    /// A `niwa.run` hands its command to the same shell an `exec`
+    /// does, and a `once` body reaches it through a `run`, so both are
+    /// read and neither is refused for being there.
     #[test]
-    fn a_config_declaring_run_or_once_is_refused() {
+    fn a_run_is_read_the_way_an_exec_is() {
         assert_eq!(
-            refusal("niwa.run(\"date\", {})").happened,
-            "the config declares niwa.run"
+            refusal(r#"niwa.run("brew install jq", { creates = "~/x" })"#).happened,
+            "the command `brew install jq` names brew"
         );
         assert_eq!(
-            refusal("niwa.once(\"date\", {})").happened,
-            "the config declares niwa.once"
+            refusal("niwa.once(\"mark\", function()\n\tniwa.run(\"git init\")\nend)").happened,
+            "the command `git init` names git"
+        );
+        assert!(sound(
+            "niwa.once(\"mark\", function()\n\tniwa.run(\"echo ran >>$HOME/.log\")\nend)"
+        ));
+        assert!(sound("local rerun = 1; local running = rerun"));
+        assert!(
+            refusal("local held = \"brew install jq\"\nniwa.run(held)")
+                .happened
+                .contains("does not spell out")
         );
     }
 

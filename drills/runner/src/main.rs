@@ -911,9 +911,10 @@ fn say(aside: bool, line: &str) {
 /// that read it, and every scenario that answered for it.
 ///
 /// A row a law is bound to but read nothing of is not here. L1 cites
-/// C01-01 and never C05-30, because no scenario can declare a `once`
-/// for the second apply to leave alone, and a matrix row that named
-/// these scenarios would be claiming something nothing tried.
+/// C01-01 and never C05-30, because the marker lives in the carved
+/// journal and no law reads it, and a matrix row that named these
+/// scenarios would be claiming something nothing tried. A scenario
+/// that declares a `once` cites C05-30 in its own header.
 ///
 /// It is printed only after a whole green run. The tokens are a claim
 /// about the suite, and half a suite cannot make one.
