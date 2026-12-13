@@ -106,9 +106,10 @@ export type Entry = {
 
 -- The real program a tool's forwarded entries hand their calls to.
 -- `program` is an absolute path. `env` is set over the machine's own
--- environment, and each value may name the machine's facts. It is
--- where a forwarded tool is cut off from the network and from the
--- person's own config.
+-- environment, and each value may name the machine's facts. git's
+-- keeps out the person's own config and every transport but a local
+-- file. A hand step can still add config of its own, on git's command
+-- line or in a variable `env` does not set.
 export type Forward = {
 	program: string,
 	env: { [string]: string },

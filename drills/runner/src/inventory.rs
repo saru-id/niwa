@@ -125,7 +125,9 @@ pub struct Forward {
     /// An absolute path, so no PATH lookup can land on a shim.
     pub program: String,
     /// Set over the machine's own environment. Each value may name the
-    /// machine's facts, and this is where the network is taken away.
+    /// machine's facts. git's keeps out the person's own config and
+    /// every transport but a local file, and a hand step can still add
+    /// config of its own.
     pub env: BTreeMap<String, String>,
 }
 
@@ -182,9 +184,11 @@ pub enum Answer {
         ok: u8,
         any_failed: u8,
     },
-    /// The tool's own `forward` program answers. The entry still has to
-    /// match, so niwa's surface stays closed and cited, but what the
-    /// call says and leaves is the real program's.
+    /// The tool's own `forward` program answers. A call niwa makes
+    /// outside a hand step still has to match the entry, so that
+    /// surface stays closed and cited, but what the call says and
+    /// leaves is the real program's. Under the hand marker no entry
+    /// is read, even for a niwa the hand step started.
     Forward,
 }
 

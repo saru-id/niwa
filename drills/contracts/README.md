@@ -51,27 +51,29 @@ machine's own bin.
 
 `git.luau` answers no call itself. Its `forward` names `/usr/bin/git`
 and the environment it runs under, and every entry is
-`forwarded = true`. A call niwa makes must still match exactly one
-entry, so niwa's surface stays closed and cited. Then the shim hands
-the call to the real git with the shim directory off the PATH, the
-way it does on a real machine.
+`forwarded = true`. A call niwa makes outside a hand step must still
+match exactly one entry, so that surface stays closed and cited. While
+a hand step runs, every git call is handed on with any argv and no
+entry read, and that includes every call of a niwa the hand step
+starts. Either way the shim hands the call to the real git with the
+shim directory off the PATH, the way it does on a real machine.
 
 A config repository is files, and the stub world reads it with the
 program the real world uses. A canned git could not say that a tree an
-edit dirtied is dirty, or count the commits between two tags. What the
-stub world takes away is everything outside the machine, and the
-environment in the contract does that:
+edit dirtied is dirty, or count the commits a stamp trails the head
+by. The environment in the contract takes away these:
 
 - `GIT_CONFIG_NOSYSTEM` and `GIT_CONFIG_GLOBAL=/dev/null`, so neither
   the system's config nor the person's is read.
 - `protocol.allow=never` with `protocol.file.allow=always`, so every
-  transport but a local path is refused, in git's own words, before
-  any connection.
+  transport but a local file is refused. A local path and a `file://`
+  URL are allowed. https, ssh and the rest are refused in git's own
+  words, before any connection.
 - `url.file://{remotes}/.insteadOf=https://github.com/`, so a
   repository exists upstream when a hand step laid it in the machine's
   remotes directory. `{remotes}` is that directory. It stands beside
   the home, outside every root a mark walks, and a hand step finds it
-  as `$NIWA_DRILL_REMOTES`.
+  as `$NIWA_DRILL_REMOTES`. Any other https URL is refused.
 - `GIT_CEILING_DIRECTORIES={root}`, so git looks for a repository no
   higher than the machine's root. The root is a temporary directory,
   and the directory it stands in may sit inside a repository. A call
@@ -86,9 +88,15 @@ runs `git` reaches the same shim, and its call is handed on whatever
 its argv, under the same environment. A hand step that runs
 `/usr/bin/git` by path gets none of this.
 
+The environment does not hold a hand step back. A hand step can clone
+any local path, set its own `protocol.<name>.allow` on git's command
+line, or export a `GIT_*` variable the contract does not set. A
+scenario file is code a maintainer reviews, and that review is what
+holds a hand step.
+
 `/usr/bin/git` needs the developer tools. Without them it opens an
-installer dialog rather than answering, and `drills doctor` says so
-before a scenario waits on one.
+installer dialog rather than answering. `drills doctor` reports
+missing tools when a person runs it. No gate runs the doctor.
 
 ## The tool that has no contract
 

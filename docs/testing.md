@@ -179,8 +179,11 @@ on its machine to make a declaration true, or to drift one that was.
 The command runs under the machine's own environment, with no
 terminal, and it reads no input.
 
-The runner sets `NIWA_DRILL_HAND` on that command and on nothing else.
-A shim it reaches marks its ledger line, and `expect.calls` drops
+Before every step the runner writes a marker file, `drill/hand`, into
+the machine's control directory. It holds a mark for a hand step and
+nothing for any other step. A shim reads the file at each call. A call
+made while the mark stands is marked in the ledger, whether the hand
+command made it or a niwa the command started. `expect.calls` drops
 every marked line, so the ledger answers for what niwa asked the
 machine and never for what the scenario did to the machine around it.
 
@@ -214,20 +217,32 @@ An entry may also hand its call on. A contract that names a `forward`
 program answers each `forwarded` entry with that program, and git is
 the one tool that does: `/usr/bin/git` answers. A config repository is
 files, and the stub world reads it with the program the real world
-uses, so a dirty tree is dirty because git says so. The call must
-still match one entry, so niwa's surface stays closed and cited. The
-contract's environment takes away what lies outside the machine.
-Neither the system's git config nor the person's is read. Every
-transport but a local path is refused in git's own words, before any
-connection. `https://github.com/` is rewritten to the machine's
-remotes directory, `{remotes}`, so a repository exists upstream when a
-hand step laid it there. The identity and the dates are pinned, so a
-commit of the same bytes has the same hash on every run.
-`drills/contracts/README.md` sets the environment out in full.
+uses, so a dirty tree is dirty because git says so. A call niwa makes
+outside a hand step must still match one entry, so that surface stays
+closed and cited. While a hand step runs, the hand marker stands, and
+every git call is handed on with any argv and no entry read. That
+includes every call of a niwa the hand step starts.
+
+The contract's environment takes away four things. Neither the
+system's git config nor the person's is read. Every transport but a
+local file is refused: a local path and a `file://` URL are allowed,
+and https, ssh and the rest are refused in git's own words, before any
+connection. git looks for a repository no higher than the machine's
+root, so it never answers for a repository the root happens to stand
+in. `https://github.com/` is rewritten to the machine's remotes
+directory, `{remotes}`, so a repository exists upstream when a hand
+step laid it there, and any other https URL is refused. The identity
+and the dates are pinned too, so a commit of the same bytes has the
+same hash on every run. `drills/contracts/README.md` sets the
+environment out in full.
 
 A `sh` step reaches the same git by the name `git`, with any argv,
 and finds the remotes directory as `$NIWA_DRILL_REMOTES`. Its calls
-carry the hand's mark like any other.
+carry the hand's mark like any other. The environment does not hold a
+hand step back. A hand step can clone any local path, set its own
+`protocol.<name>.allow` on git's command line, or export a `GIT_*`
+variable the contract does not set. A scenario file is code a
+maintainer reviews, and that review is what holds a hand step.
 
 ## Wounded worlds
 

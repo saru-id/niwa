@@ -142,7 +142,9 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
     // The scenario's own hand uses a forwarding tool the way a person
     // would, so its call is handed on whatever the argv. The ledger
     // still holds the line, marked as the hand's, and no entry or
-    // wound is read for it: the surface those close is niwa's.
+    // wound is read for it. The marker stands for the whole step, so
+    // a niwa the hand step starts is handed on the same way: only the
+    // calls niwa makes outside a hand step are held to an entry.
     if hand
         && let Some(held) = inventory.tools.iter().find(|held| held.name == tool)
         && let Some(forward) = &held.forward

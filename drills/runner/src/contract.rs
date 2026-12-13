@@ -307,8 +307,10 @@ fn read(header: &Table, id: &str) -> Result<Tool, String> {
 ///
 /// The program is an absolute path, so no PATH lookup can land on a
 /// shim. Every value of its environment is a template, checked here
-/// the way an answer is, because the environment is where a forwarded
-/// tool is cut off from the network and from the person's own config.
+/// the way an answer is. git's environment keeps out the person's own
+/// config and every transport but a local file. A hand step can still
+/// add config of its own, so the environment binds what niwa asks and
+/// not what a scenario file does.
 fn forward_of(
     header: &Table,
     facts: &BTreeSet<String>,

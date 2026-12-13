@@ -9,7 +9,8 @@
 //!
 //! One check is the stub world's: the git every stub machine forwards
 //! its git calls to. It runs on this computer whatever world a run
-//! asks for, so a doctor is where a missing one is found first.
+//! asks for. A person who runs the doctor hears about a missing one;
+//! no gate runs the doctor.
 //!
 //! Two of the checks need a guest, and the guest is what makes them:
 //! the Local Network permission has no interface to read, and what a
@@ -282,9 +283,8 @@ fn room() -> Found {
 ///
 /// `drills/contracts/git.luau` hands every git call to `/usr/bin/git`.
 /// Without the developer tools that path opens an installer dialog
-/// rather than answering, and a scenario waits on it until its
-/// deadline. So this asks where the tools are, which opens nothing,
-/// and never runs git itself.
+/// rather than answering. So this asks where the tools are, which
+/// opens nothing, and never runs git itself.
 fn git() -> Found {
     let doing = "checking the developer tools the stub world's git needs";
     let next = "install them with xcode-select --install, then run the doctor again";

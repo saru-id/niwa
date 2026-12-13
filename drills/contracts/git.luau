@@ -5,16 +5,22 @@
 -- Each one is answered by the machine's own git. A config repository
 -- is files, and the stub world reads it with the program the real
 -- world uses, so a dirty tree, a commit count and a clone are git's
--- own answers. What is taken away is everything outside the machine.
--- The developer's global and system config are never read. Every
--- transport but a local path is refused, so a clone of anything not
--- rewritten fails in git's own words. https://github.com/ is
--- rewritten to the machine's remotes directory, so a repository
--- exists upstream when a hand step laid it there. The dates and the
--- identity are pinned, so a commit of the same bytes has the same
+-- own answers. The environment below takes away four things. The
+-- developer's global and system config are never read. Every
+-- transport but a local file is refused: a local path and a file://
+-- URL are allowed, and https, ssh and the rest fail in git's own
+-- words. git looks for a repository no higher than the machine's
+-- root. https://github.com/ is rewritten to the machine's remotes
+-- directory, so a repository exists upstream when a hand step laid it
+-- there, and any other https URL is refused. The dates and the
+-- identity are pinned too, so a commit of the same bytes has the same
 -- hash on every run.
 --
--- A hand step reaches the same git by the name `git`, with any argv.
+-- A hand step reaches the same git by the name `git`, with any argv,
+-- and so does every call of a niwa the hand step starts. None of this
+-- holds a hand step back: it can clone any local path, set its own
+-- protocol.<name>.allow on git's command line, or export a GIT_*
+-- variable this file does not set. A scenario file is reviewed code.
 return contract {
 	tool = "git",
 
