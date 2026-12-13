@@ -42,3 +42,11 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+# The drill runner reads every file on a scenario machine after every
+# step, and the niwa binary on that machine is tens of megabytes. An
+# unoptimized SHA-256 spends a quarter of a second on it per reading,
+# which is most of the scenario suite's time. An optimized one does
+# not change a digest.
+[profile.dev.package.sha2]
+opt-level = 3
