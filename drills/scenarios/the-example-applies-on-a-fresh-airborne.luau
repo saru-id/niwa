@@ -1,9 +1,10 @@
 --!strict
 -- The example config is the acceptance suite. It is the repository a
 -- person reads first: every feature of the API in one config. On a
--- fresh machine named airborne it checks clean, pins its versions,
--- applies everything that needs no administrator, and a second apply
--- with --verify moves nothing.
+-- fresh machine named airborne it checks clean, pins its versions and
+-- applies everything that needs no administrator. A second apply
+-- passes --verify and makes none of the calls the drill forbade: no
+-- plugin sync, no key, no package install and no component add.
 --
 -- The config is the fixture itself, laid whole. Its shared module is
 -- a repository upstream, laid by hand. The token the netrc renders
@@ -14,16 +15,20 @@
 -- shell drill. niwa keys the stamp on the id it keeps in its state
 -- directory.
 --
--- What /Library holds is the developer's own disk, so the plan after
--- the apply reads the real /Library/Preferences. A domain there is
--- pending wherever its plist does not already hold the module's value:
--- the firewall's is, on a disk with no firewall plist. The rosetta run
--- is pending only where rosetta is absent. The plan read is never held
--- to the rosetta line either way. --no-privileged leaves all of them
--- as they are, and the run never reaches softwareupdate. On a disk
--- where every /Library value already holds and rosetta stands, nothing
--- is pending, the plan exits 0, and step 9 is red, as the shell drill
--- was.
+-- The stub machine's niwa reads three things on the host's own disk.
+-- It reads /Library/Preferences/com.apple.alf.plist and
+-- /Library/Preferences/com.apple.loginwindow.plist, and it asks
+-- whether /Library/Apple/usr/share/rosetta stands. Nothing is spawned
+-- for them and nothing is written. So the plan at step 12 depends on
+-- the host, as the drill's did. A /Library domain is pending wherever
+-- its plist does not already hold the module's value: the firewall's
+-- is, on a disk with no firewall plist. The rosetta run is pending
+-- only where rosetta is absent, and the plan read is never held to the
+-- rosetta line. --no-privileged leaves all of them as they are, and
+-- the run never reaches softwareupdate. On a host where both plists
+-- already hold the module's values, no /Library line prints and step
+-- 12 is red. The drill was red there too where rosetta stood, and
+-- green where rosetta was absent.
 --
 -- The release asset this world serves is a bare binary. The unpack of
 -- a tarball is held by the cargo test
@@ -31,8 +36,14 @@
 --
 -- The hand steps that read the first apply stand between the first
 -- apply and the second, so L1 cannot pair those two. The ledger holds
--- the second apply to the calls it may not make, and a third apply
--- stands next to the second for L1 to judge.
+-- the second apply, step 28, to the calls it may not make. L1 reads
+-- what the third apply, step 35, changed against what step 28 left.
+--
+-- The second and third applies are not still. The module sets the
+-- Dock's autohide to true and the host file sets it to false. While
+-- work stays pending, every apply writes that key twice and restarts
+-- the Dock. That is a niwa defect, and no step here reads the Dock's
+-- restarts past the first apply.
 return scenario {
 	name = "the-example-applies-on-a-fresh-airborne",
 	cites = {
@@ -129,68 +140,78 @@ return scenario {
 		-- 7 · 10.3
 		run "niwa plan" { exit = 2 },
 
-		-- 8 · 10.4
+		-- 8, 9, 10 · no verb so far added the component, synced the
+		--            plugins or ran the once body, so the counts at 23,
+		--            25 and 26 are the first apply's alone
+		expect.calls("rustup component add"):count(0),
+		expect.calls("nvim --headless"):count(0),
+		expect.calls("ssh-keygen"):count(0),
+
+		-- 11 · 10.4
 		run "niwa apply --yes --no-privileged",
 
-		-- 9 · 10.4a, 10.4b, 10.4c · the plan on pipes, read on stdout
-		--     alone. Pending work remains, a /Library domain is part of
-		--     it, and nothing the apply could do is left.
+		-- 12 · 10.4a, 10.4b, 10.4c · the plan on pipes, read on stdout
+		--      alone. Pending work remains, a /Library domain is part of
+		--      it, and nothing the apply could do is left.
 		sh [[niwa plan >"$TMPDIR/pending" 2>"$TMPDIR/pending-err"
 			test "$?" -eq 2 || exit 1
 			grep -qF '/Library/Preferences/' "$TMPDIR/pending" || exit 1
 			! grep -Eq 'zshrc|starship|ghostty|netrc|brew\.formula|brew\.cask|npm:|mise:|service:|lazygit|com\.apple\.dock|com\.apple\.finder|nvim' "$TMPDIR/pending"]],
 
-		-- 10 · 10.5 · both shell files are the repository's bytes
+		-- 13 · 10.5 · both shell files are the repository's bytes
 		sh [[cmp -s "$HOME/.zshrc" "$HOME/.config/niwa/files/zshrc" || exit 1
 			cmp -s "$HOME/.config/starship.toml" "$HOME/.config/niwa/files/starship.toml"]],
 
-		-- 11 · 10.6 · a link, and into the repository
+		-- 14 · 10.6 · a link, and into the repository
 		sh [[test -L "$HOME/.config/nvim" || exit 1
 			test "$(readlink "$HOME/.config/nvim")" = "$HOME/.config/niwa/files/nvim"]],
 
-		-- 12, 13 · 10.7 · the token the keychain did not hold, from
-		--          the sealed file, owner-only
+		-- 15, 16 · 10.7 · the token the keychain did not hold, from
+		--          the sealed file, owner-only. The drill read the
+		--          token from the keychain, and
+		--          `the-keychain-outranks-the-sealed-file` holds that
+		--          read.
 		expect.file("~/.netrc"):contains("machine api.github.com login stefan password gh-token-value"),
 		expect.file("~/.netrc"):mode("600"),
 
-		-- 14 · 10.8 · the host file's autohide wins over the module's
+		-- 17 · 10.8 · the host file's autohide wins over the module's
 		sh [[/usr/bin/plutil -p "$HOME/Library/Preferences/com.apple.dock.plist" >"$TMPDIR/dock" || exit 1
 			grep -qF '"autohide" => false' "$TMPDIR/dock"]],
 
-		-- 15 · 10.9 · a formula, a cask, and a cask only the host file
+		-- 18 · 10.9 · a formula, a cask, and a cask only the host file
 		--      names
 		sh [[test -d "$HOMEBREW_PREFIX/Cellar/neovim" || exit 1
 			test -d "$HOMEBREW_PREFIX/Caskroom/ghostty" || exit 1
 			test -d "$HOMEBREW_PREFIX/Caskroom/steam"]],
 
-		-- 16 · 10.10 · a declared agent and a brew service
+		-- 19 · 10.10 · a declared agent and a brew service
 		sh [[test -f "$HOME/Library/LaunchAgents/dev.stefan.notes-sync.plist" || exit 1
 			test -f "$HOME/Library/LaunchAgents/homebrew.mxcl.redis.plist"]],
 
-		-- 17 · 10.11 · one file per file of the directory source
+		-- 20 · 10.11 · one file per file of the directory source
 		sh [[cmp -s "$HOME/.local/bin/notes-sync" "$HOME/.config/niwa/files/bin/notes-sync" || exit 1
 			cmp -s "$HOME/.local/bin/repo-backup" "$HOME/.config/niwa/files/bin/repo-backup"]],
 
-		-- 18 · 10.12 · the pinned binary landed executable, and it runs
+		-- 21 · 10.12 · the pinned binary landed executable, and it runs
 		sh [[test -x "$HOME/.local/bin/lazygit" || exit 1
 			"$HOME/.local/bin/lazygit" | grep -qx 'the release binary of the drill world']],
 
-		-- 19 · 10.13
+		-- 22 · 10.13
 		expect.file("~/.from-niwa-rust"):contains("shared module"),
 
-		-- 20, 21 · 10.13b · the custom kind's apply ran through its own
-		--          handler, once, in the apply at step 8, and left the
+		-- 23, 24 · 10.13b · the custom kind's apply ran through its own
+		--          handler, once, in the apply at step 11, and left the
 		--          component installed
 		expect.calls("rustup component add rust-analyzer"):count(1),
 		expect.file("~/.rustup/drill/rust-analyzer"):exists(),
 
-		-- 22 · 10.14 · the plugin sync ran in the apply at step 8
+		-- 25 · 10.14 · the plugin sync ran in the apply at step 11
 		expect.calls("nvim --headless"):count(1),
 
-		-- 23 · 10.15 · the once body ran in the apply at step 8
+		-- 26 · 10.15 · the once body ran in the apply at step 11
 		expect.calls("ssh-keygen -t ed25519"):count(1),
 
-		-- 24 · 10.16 · the fixture ships a stamp, so its existence says
+		-- 27 · 10.16 · the fixture ships a stamp, so its existence says
 		--      nothing. This run rewrote it: it names airborne, the id
 		--      niwa keeps for this machine, and the commit the config
 		--      stands at.
@@ -202,25 +223,25 @@ return scenario {
 			head=$(git -C "$HOME/.config/niwa" rev-parse --short HEAD) || exit 1
 			grep -qx "config = \"$head\"" "$stamp"]],
 
-		-- 25 · 10.17
+		-- 28 · 10.17
 		run "niwa apply --yes --no-privileged --verify",
 
-		-- 26 · 10.18 · no call after step 8, so not in the apply at
-		--      step 25
-		expect.calls("nvim --headless"):unchanged_since(step(8)),
+		-- 29 · 10.18 · no call after step 11, so not in the apply at
+		--      step 28
+		expect.calls("nvim --headless"):unchanged_since(step(11)),
 
-		-- 27 · 10.19
-		expect.calls("ssh-keygen"):unchanged_since(step(8)),
+		-- 30 · 10.19
+		expect.calls("ssh-keygen"):unchanged_since(step(11)),
 
-		-- 28, 29, 30 · 10.20
-		expect.calls("brew install"):unchanged_since(step(8)),
-		expect.calls("npm install"):unchanged_since(step(8)),
-		expect.calls("mise use"):unchanged_since(step(8)),
+		-- 31, 32, 33 · 10.20
+		expect.calls("brew install"):unchanged_since(step(11)),
+		expect.calls("npm install"):unchanged_since(step(11)),
+		expect.calls("mise use"):unchanged_since(step(11)),
 
-		-- 31 · 10.21 · the check at step 25 answered in sync
-		expect.calls("rustup component add"):unchanged_since(step(8)),
+		-- 34 · 10.21 · the check at step 28 answered in sync
+		expect.calls("rustup component add"):unchanged_since(step(11)),
 
-		-- 32 · the apply L1 pairs with step 25
+		-- 35 · the apply L1 pairs with step 28
 		run "niwa apply --yes --no-privileged --verify",
 	},
 }
