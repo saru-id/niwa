@@ -112,6 +112,21 @@ pub struct Tool {
     /// The environment variables the machines run under. Only
     /// `knobs.luau` carries any.
     pub knobs: Vec<Knob>,
+    /// The real program a forwarded entry hands its call to. A call
+    /// the scenario's own hand makes to this tool is handed over too,
+    /// whatever its argv.
+    pub forward: Option<Forward>,
+}
+
+/// The real program a tool's calls are handed to, and what it is run
+/// under.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Forward {
+    /// An absolute path, so no PATH lookup can land on a shim.
+    pub program: String,
+    /// Set over the machine's own environment. Each value may name the
+    /// machine's facts, and this is where the network is taken away.
+    pub env: BTreeMap<String, String>,
 }
 
 /// A named fact: one word, or a list membership is tested against.
@@ -167,6 +182,10 @@ pub enum Answer {
         ok: u8,
         any_failed: u8,
     },
+    /// The tool's own `forward` program answers. The entry still has to
+    /// match, so niwa's surface stays closed and cited, but what the
+    /// call says and leaves is the real program's.
+    Forward,
 }
 
 /// One conditional answer, and what answering it does to the machine.

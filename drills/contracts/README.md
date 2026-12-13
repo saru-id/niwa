@@ -47,6 +47,44 @@ ran. `drills/runner/src/shim.rs` holds it, in `pass` and `without`,
 with the test that says the handed-back PATH no longer names the
 machine's own bin.
 
+## The tool the machine's own program answers for
+
+`git.luau` answers no call itself. Its `forward` names `/usr/bin/git`
+and the environment it runs under, and every entry is
+`forwarded = true`. A call niwa makes must still match exactly one
+entry, so niwa's surface stays closed and cited. Then the shim hands
+the call to the real git with the shim directory off the PATH, the
+way it does on a real machine.
+
+A config repository is files, and the stub world reads it with the
+program the real world uses. A canned git could not say that a tree an
+edit dirtied is dirty, or count the commits between two tags. What the
+stub world takes away is everything outside the machine, and the
+environment in the contract does that:
+
+- `GIT_CONFIG_NOSYSTEM` and `GIT_CONFIG_GLOBAL=/dev/null`, so neither
+  the system's config nor the person's is read.
+- `protocol.allow=never` with `protocol.file.allow=always`, so every
+  transport but a local path is refused, in git's own words, before
+  any connection.
+- `url.file://{remotes}/.insteadOf=https://github.com/`, so a
+  repository exists upstream when a hand step laid it in the machine's
+  remotes directory. `{remotes}` is that directory. It stands beside
+  the home, outside every root a mark walks, and a hand step finds it
+  as `$NIWA_DRILL_REMOTES`.
+- A pinned identity and pinned dates, with signing off, so a commit of
+  the same bytes has the same hash on every run.
+
+The settings travel as `GIT_CONFIG_COUNT` with numbered pairs, which
+git reads as config given on its own command line. A hand step that
+runs `git` reaches the same shim, and its call is handed on whatever
+its argv, under the same environment. A hand step that runs
+`/usr/bin/git` by path gets none of this.
+
+`/usr/bin/git` needs the developer tools. Without them it opens an
+installer dialog rather than answering, and `drills doctor` says so
+before a scenario waits on one.
+
 ## The tool that has no contract
 
 The editor has no file here and can never have one. `src/verbs/pull.rs`

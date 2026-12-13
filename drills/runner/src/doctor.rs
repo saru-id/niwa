@@ -7,6 +7,10 @@
 //! reports it as niwa's fault. Every check here is one of those, asked
 //! before anything boots.
 //!
+//! One check is the stub world's: the git every stub machine forwards
+//! its git calls to. It runs on this computer whatever world a run
+//! asks for, so a doctor is where a missing one is found first.
+//!
 //! Two of the checks need a guest, and the guest is what makes them:
 //! the Local Network permission has no interface to read, and what a
 //! derived image is is written inside it. A doctor that quietly
@@ -94,6 +98,7 @@ pub fn run(repo: &Path, fresh: bool) -> ExitCode {
         Err(refusal) => found.push(Found::Ill(refusal)),
     }
     found.push(room());
+    found.push(git());
     // The boots answer the last two: the gate is what a clone that
     // took an address and then refused port 22 at once is, and every
     // property of a running guest is read on a guest that proved
@@ -270,6 +275,34 @@ fn room() -> Found {
         "✓ disk · {spare} GB free under {} · the tier is budgeted {} GB",
         store.display(),
         vm::BUDGET_GB
+    ))
+}
+
+/// Check 3b: the git a stub machine forwards to.
+///
+/// `drills/contracts/git.luau` hands every git call to `/usr/bin/git`.
+/// Without the developer tools that path opens an installer dialog
+/// rather than answering, and a scenario waits on it until its
+/// deadline. So this asks where the tools are, which opens nothing,
+/// and never runs git itself.
+fn git() -> Found {
+    let doing = "checking the developer tools the stub world's git needs";
+    let next = "install them with xcode-select --install, then run the doctor again";
+    let mut asked = std::process::Command::new("/usr/bin/xcode-select");
+    asked.arg("-p");
+    let Ok(transcript) = crate::spawn::piped(asked, None, crate::spawn::ASKING) else {
+        return Found::Ill(refusal(doing, "xcode-select did not run", next));
+    };
+    let spoken = vm::spoken(&transcript.text);
+    if transcript.code != 0 {
+        return Found::Ill(refusal(
+            doing,
+            &format!("xcode-select -p exited {} · {spoken}", transcript.code),
+            next,
+        ));
+    }
+    Found::Well(format!(
+        "✓ git · the developer tools are at {spoken} · a stub machine forwards git to /usr/bin/git"
     ))
 }
 

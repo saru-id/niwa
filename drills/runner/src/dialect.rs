@@ -36,7 +36,11 @@ pub const CONTRACT: &[(&str, Field)] = &[
     ("refusals", Optional),
     ("entries", Optional),
     ("knobs", Optional),
+    ("forward", Optional),
 ];
+
+/// The real program a tool's forwarded entries hand their calls to.
+pub const FORWARD: &[(&str, Field)] = &[("program", Required), ("env", Required)];
 
 /// One invocation shape and the answer it gets.
 pub const ENTRY: &[(&str, Field)] = &[
@@ -49,6 +53,7 @@ pub const ENTRY: &[(&str, Field)] = &[
     ("split", Optional),
     ("item", Optional),
     ("exit", Optional),
+    ("forwarded", Optional),
 ];
 
 /// One environment variable a machine runs niwa under.
@@ -145,6 +150,10 @@ pub const CONTRACT_SHAPES: &[Shape] = &[
     Shape {
         declared: "Entry",
         fields: ENTRY,
+    },
+    Shape {
+        declared: "Forward",
+        fields: FORWARD,
     },
     Shape {
         declared: "Knob",

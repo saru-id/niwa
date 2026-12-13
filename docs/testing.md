@@ -199,11 +199,30 @@ machine would be a scenario proving the opposite of what it declared.
 
 A contract writes its answers from the machine's own facts rather
 than from anything canned. The facts are `{home}`, `{uid}`,
-`{brew_prefix}`, every word a placeholder bound, and every fixture
-the tool names. A fixture that is one word stands for that word. One
+`{brew_prefix}`, `{remotes}`, every word a placeholder bound, and
+every fixture the tool names. A fixture that is one word stands for that word. One
 that is a list stands for its words one per line, which is what a
 tool answering with a list prints, and `fixture_holds` asks whether
 such a list holds a word.
+
+An entry may also hand its call on. A contract that names a `forward`
+program answers each `forwarded` entry with that program, and git is
+the one tool that does: `/usr/bin/git` answers. A config repository is
+files, and the stub world reads it with the program the real world
+uses, so a dirty tree is dirty because git says so. The call must
+still match one entry, so niwa's surface stays closed and cited. The
+contract's environment takes away what lies outside the machine.
+Neither the system's git config nor the person's is read. Every
+transport but a local path is refused in git's own words, before any
+connection. `https://github.com/` is rewritten to the machine's
+remotes directory, `{remotes}`, so a repository exists upstream when a
+hand step laid it there. The identity and the dates are pinned, so a
+commit of the same bytes has the same hash on every run.
+`drills/contracts/README.md` sets the environment out in full.
+
+A `sh` step reaches the same git by the name `git`, with any argv,
+and finds the remotes directory as `$NIWA_DRILL_REMOTES`. Its calls
+carry the hand's mark like any other.
 
 ## Wounded worlds
 

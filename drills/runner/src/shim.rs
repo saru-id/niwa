@@ -29,7 +29,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use inventory::{
-    Answer, Behavior, Bindings, Call, Effect, Entry, Fixture, HAND, Inventory, Item, KILL,
+    Answer, Behavior, Bindings, Call, Effect, Entry, Fixture, Forward, HAND, Inventory, Item, KILL,
     Predicate, Record, Respond, TAKEN, Tool, Violation, WOUND_READY, WOUND_RELEASED,
 };
 
@@ -137,6 +137,22 @@ fn unprobed(happened: &str) -> ExitCode {
 /// Answer one invocation from the machine's contracts.
 fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, String> {
     let inventory = read(&control.join("inventory.json"))?;
+    let hand = by_hand(control);
+    let uid = uid(control).ok_or("the machine's own user id could not be read")?;
+    // The scenario's own hand uses a forwarding tool the way a person
+    // would, so its call is handed on whatever the argv. The ledger
+    // still holds the line, marked as the hand's, and no entry or
+    // wound is read for it: the surface those close is niwa's.
+    if hand
+        && let Some(held) = inventory.tools.iter().find(|held| held.name == tool)
+        && let Some(forward) = &held.forward
+    {
+        append(
+            &control.join("calls.log"),
+            &call(tool, args, None, None, step(control), hand),
+        );
+        return hand_on(control, forward, args, &facts(held, &Bindings::new(), uid));
+    }
     // The tool travels with the entry that matched. An entry only
     // matches when a contract names this tool, so a tool nothing
     // names and an argv nothing holds are one refusal, written once.
@@ -166,8 +182,6 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
             ));
         }
     };
-    let hand = by_hand(control);
-    let uid = uid(control).ok_or("the machine's own user id could not be read")?;
     let facts = facts(held, bound, uid);
     let step = step(control);
     let behavior = inventory
@@ -211,7 +225,37 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
         Some(wounded) => return speak(held, wounded, &facts),
         None => {}
     }
-    answer(held, entry, bound, &facts)
+    match (&entry.answer, &held.forward) {
+        (Answer::Forward, Some(forward)) => hand_on(control, forward, args, &facts),
+        _ => answer(held, entry, bound, &facts),
+    }
+}
+
+/// Hand the call to the real program the contract forwards it to.
+///
+/// The machine's own environment stands, with the contract's set over
+/// it and this machine's facts written in. The shim directory comes
+/// off the PATH, as it does for a harvest, so nothing the program
+/// spawns writes a line the ledger would read as a call niwa made.
+fn hand_on(
+    control: &Path,
+    forward: &Forward,
+    args: &[String],
+    facts: &BTreeMap<String, String>,
+) -> Result<ExitCode, String> {
+    let bin = control
+        .parent()
+        .ok_or("the control directory has no machine")?
+        .join("bin");
+    let path = without(&bin, &std::env::var_os("PATH").unwrap_or_default())
+        .map_err(|error| format!("the PATH without the shim directory did not join up: {error}"))?;
+    let mut command = Command::new(&forward.program);
+    command.args(args).env("PATH", path);
+    for (name, value) in &forward.env {
+        command.env(name, filled(value, facts)?);
+    }
+    let error = command.exec();
+    Err(format!("{} did not start: {error}", forward.program))
 }
 
 /// How many calls this run may complete, when the runner armed a
@@ -525,7 +569,11 @@ fn uid(control: &Path) -> Option<u32> {
 fn facts(tool: &Tool, bound: &Bindings, uid: u32) -> BTreeMap<String, String> {
     let mut facts = BTreeMap::new();
     facts.insert("uid".to_string(), uid.to_string());
-    for (name, variable) in [("home", "HOME"), ("brew_prefix", "HOMEBREW_PREFIX")] {
+    for (name, variable) in [
+        ("home", "HOME"),
+        ("brew_prefix", "HOMEBREW_PREFIX"),
+        ("remotes", "NIWA_DRILL_REMOTES"),
+    ] {
         if let Some(held) = std::env::var_os(variable) {
             facts.insert(name.to_string(), held.to_string_lossy().into_owned());
         }
@@ -575,6 +623,12 @@ fn answer(
             }
             reply(&clause.respond, facts)
         }
+        // A forwarded entry is handed on before it gets here. Reaching
+        // this arm means the inventory and the loader disagree.
+        Answer::Forward => Err(format!(
+            "entry {} is forwarded, and drills/contracts/{}.luau names no forward program",
+            entry.name, tool.name
+        )),
         Answer::Each {
             label,
             split,
@@ -1009,6 +1063,7 @@ mod tests {
             refusals: BTreeMap::new(),
             entries: Vec::new(),
             knobs: Vec::new(),
+            forward: None,
         };
         let facts = facts(&tool, &Bindings::new(), 501);
         assert_eq!(facts["outdated"], "neovim\nripgrep\n");

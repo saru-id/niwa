@@ -24,9 +24,10 @@ export type Effect = { kind: string }
 --
 -- A stream may name a fact about the machine it runs on. `{home}` is
 -- the machine's home directory, `{uid}` the user id that owns it,
--- which is the number niwa itself derives launchd targets from, and
+-- which is the number niwa itself derives launchd targets from,
 -- `{brew_prefix}` the package prefix the machine's environment points
--- at. Every fixture is a fact too: one that is a single word stands
+-- at, and `{remotes}` the directory a hand step lays a repository in
+-- for a forwarded git to reach as upstream. Every fixture is a fact too: one that is a single word stands
 -- for that word, and a list stands for its words one per line. So is
 -- any placeholder that bound one word. A brace pair holding anything
 -- else is text, so a receipt's own JSON needs no escaping.
@@ -81,12 +82,13 @@ export type ItemClause = {
 -- as a tap or a backend qualifies one. A word a kind refuses is a
 -- word the entry does not hold, so another entry may hold it.
 --
--- An entry answers one of two ways. `respond` answers for the whole
+-- An entry answers one of three ways. `respond` answers for the whole
 -- invocation, either outright or as a list of clauses. `each` names
 -- the label whose words are answered about one at a time, `item`
 -- holds the clauses, and `exit` gives the code for all of them.
 -- `split` cuts each of those words in two, so `node@lts` answers as
--- a tool and a version.
+-- a tool and a version. `forwarded = true` hands the call to the
+-- contract's `forward` program, which answers for it.
 export type Entry = {
 	name: string,
 	cite: string,
@@ -97,6 +99,17 @@ export type Entry = {
 	split: string?,
 	item: { ItemClause }?,
 	exit: { ok: number, any_failed: number }?,
+	forwarded: boolean?,
+}
+
+-- The real program a tool's forwarded entries hand their calls to.
+-- `program` is an absolute path. `env` is set over the machine's own
+-- environment, and each value may name the machine's facts. It is
+-- where a forwarded tool is cut off from the network and from the
+-- person's own config.
+export type Forward = {
+	program: string,
+	env: { [string]: string },
 }
 
 -- One environment variable a machine runs niwa under, and the niwa
@@ -116,13 +129,17 @@ export type Knob = {
 -- written from, or a list a condition tests against. `refusals` are
 -- the words a wounded tool says, one per behavior that speaks:
 -- `locked`, `denied` and `garbage`. A file with no entries answers
--- nothing and nothing links to it.
+-- nothing and nothing links to it. `forward` names the real program a
+-- forwarded entry hands its call to. A call the scenario's own hand
+-- makes to a tool with a `forward` is handed over too, whatever its
+-- argv.
 export type Contract = {
 	tool: string,
 	fixtures: { [string]: string | { string } }?,
 	refusals: { [string]: Refusal }?,
 	entries: { Entry }?,
 	knobs: { Knob }?,
+	forward: Forward?,
 }
 
 declare function contract(held: Contract): Contract

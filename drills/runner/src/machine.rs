@@ -469,6 +469,7 @@ impl Machine {
                     machine.places.bin.clone(),
                     machine.places.tools.clone(),
                     machine.places.root.join("tmp"),
+                    machine.places.root.join(REMOTES),
                     machine.places.managed.clone(),
                 ] {
                     std::fs::create_dir_all(&directory).map_err(unbuilt)?;
@@ -900,6 +901,10 @@ impl Machine {
         // a shim a command reaches has no directory of its own to find
         // the control directory beside, and this names it outright.
         wiring.push(("NIWA_DRILL_DIR".to_string(), root.join("drill").into()));
+        // Where a hand step lays a repository a forwarded git reaches as
+        // upstream. It stands outside every root a mark walks: an
+        // upstream is the world's, not the machine's.
+        wiring.push(("NIWA_DRILL_REMOTES".to_string(), root.join(REMOTES).into()));
         // The clocks a scenario cannot wait out. drills/contracts/
         // knobs.luau names them and the niwa code that reads them.
         for (name, value) in &self.knobs {
@@ -943,6 +948,9 @@ const CORNER: &str = "niwa-drill";
 /// case gets one of its own, so a case never reads the home the case
 /// before it lived in.
 const CASES: &str = "drill";
+
+/// The directory under the machine's root that stands for upstream.
+const REMOTES: &str = "remotes";
 
 /// The package prefix a real Mac has.
 const BREW: &str = "/opt/homebrew";

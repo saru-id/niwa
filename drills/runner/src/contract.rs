@@ -12,17 +12,18 @@ use std::path::{Path, PathBuf};
 use mlua::Table;
 
 use crate::inventory::{
-    Answer, Behaving, Clause, Effect, Entry, Fixture, Inventory, Item, Kind, Knob, Predicate,
-    Respond, Tool, Word,
+    Answer, Behaving, Clause, Effect, Entry, Fixture, Forward, Inventory, Item, Kind, Knob,
+    Predicate, Respond, Tool, Word,
 };
 use crate::luau;
 use crate::scenario::Wound;
 
 /// The facts every template may name, whatever the tool. `{home}` is
-/// the machine's home directory, `{uid}` the user id that owns it, and
+/// the machine's home directory, `{uid}` the user id that owns it,
 /// `{brew_prefix}` the package prefix the machine's environment points
-/// at.
-const MACHINE_FACTS: [&str; 3] = ["home", "uid", "brew_prefix"];
+/// at, and `{remotes}` the directory a hand step lays a repository in
+/// for a forwarded git to reach as upstream.
+const MACHINE_FACTS: [&str; 4] = ["home", "uid", "brew_prefix", "remotes"];
 
 /// The refusals a behavior can speak with. One name per behavior that
 /// says anything, so a contract cannot carry words nothing reaches.
@@ -267,14 +268,72 @@ fn read(header: &Table, id: &str) -> Result<Tool, String> {
     let facts = machine_facts(&fixtures);
     let refusals = refusals_of(header, &facts, id)?;
     let knobs = knobs_of(header, id)?;
+    let forward = forward_of(header, &facts, id)?;
     let entries = entries_of(header, &fixtures, &facts, id)?;
+    if forward.is_none()
+        && let Some(entry) = entries
+            .iter()
+            .find(|entry| matches!(entry.answer, Answer::Forward))
+    {
+        return Err(luau::broke(
+            id,
+            &format!(
+                "entry {} is forwarded, and the contract names no forward program",
+                entry.name
+            ),
+        ));
+    }
     Ok(Tool {
         name,
         fixtures,
         refusals,
         entries,
         knobs,
+        forward,
     })
+}
+
+/// The real program a tool's forwarded entries hand their calls to.
+///
+/// The program is an absolute path, so no PATH lookup can land on a
+/// shim. Every value of its environment is a template, checked here
+/// the way an answer is, because the environment is where a forwarded
+/// tool is cut off from the network and from the person's own config.
+fn forward_of(
+    header: &Table,
+    facts: &BTreeSet<String>,
+    id: &str,
+) -> Result<Option<Forward>, String> {
+    let Some(held) = header
+        .get::<Option<Table>>("forward")
+        .map_err(|error| luau::broke(id, &format!("forward: {error}")))?
+    else {
+        return Ok(None);
+    };
+    luau::only(
+        &held,
+        &crate::dialect::names(crate::dialect::FORWARD),
+        "the forward",
+        id,
+    )?;
+    let program = luau::text(&held, "program", "the forward", id)?;
+    if !Path::new(&program).is_absolute() {
+        return Err(luau::broke(
+            id,
+            &format!("the forward runs \"{program}\", and it must be an absolute path"),
+        ));
+    }
+    let listed: Table = held
+        .get("env")
+        .map_err(|error| luau::broke(id, &format!("the forward needs env: {error}")))?;
+    let mut env = BTreeMap::new();
+    for pair in listed.pairs::<String, mlua::Value>() {
+        let (name, _) =
+            pair.map_err(|error| luau::broke(id, &format!("the forward's env: {error}")))?;
+        let value = template(&listed, &name, facts, "the forward's env", id)?;
+        env.insert(name, value);
+    }
+    Ok(Some(Forward { program, env }))
 }
 
 /// The names a template may hold before any entry binds a word: the
@@ -520,6 +579,19 @@ fn answer_of(entry: &Table, reading: &Reading) -> Result<Answer, String> {
     let responds = entry
         .get::<Option<Table>>("respond")
         .map_err(|error| luau::broke(id, &format!("entry {name}: respond: {error}")))?;
+    let forwarded = entry
+        .get::<Option<bool>>("forwarded")
+        .map_err(|error| luau::broke(id, &format!("entry {name}: forwarded: {error}")))?
+        .unwrap_or(false);
+    if forwarded {
+        if each.is_some() || responds.is_some() {
+            return Err(luau::broke(
+                id,
+                &format!("entry {name} is forwarded and answers too; it does one or the other"),
+            ));
+        }
+        return Ok(Answer::Forward);
+    }
     match (each, responds) {
         (Some(_), Some(_)) => Err(luau::broke(
             id,
@@ -540,7 +612,7 @@ fn answer_of(entry: &Table, reading: &Reading) -> Result<Answer, String> {
         (Some(label), None) => each_of(entry, &label, reading),
         (None, None) => Err(luau::broke(
             id,
-            &format!("entry {name} needs respond, or each and item"),
+            &format!("entry {name} needs respond, or each and item, or forwarded"),
         )),
     }
 }
@@ -1273,5 +1345,196 @@ mod tests {
             "{}",
             refusal(&source)
         );
+    }
+
+    /// A forwarded entry hands its call to the tool's own program, so a
+    /// contract naming none has nowhere to send it.
+    #[test]
+    fn a_forwarded_entry_needs_a_forward_program() {
+        let source = header(
+            "\tentries = { entry {\n\
+             \t\tname = \"x\", cite = \"src/brew.rs:install\", argv = { \"install\" },\n\
+             \t\tforwarded = true,\n\
+             \t} },",
+        );
+        assert!(
+            refusal(&source).contains("names no forward program"),
+            "{}",
+            refusal(&source)
+        );
+    }
+
+    /// The forward program is reached by absolute path, and its
+    /// environment is a template like any answer.
+    #[test]
+    fn a_forward_runs_an_absolute_path_and_names_real_facts() {
+        let relative = header("\tforward = { program = \"git\", env = {} },");
+        assert!(
+            refusal(&relative).contains("must be an absolute path"),
+            "{}",
+            refusal(&relative)
+        );
+        let misspelled =
+            header("\tforward = { program = \"/usr/bin/git\", env = { X = \"{remote}\" } },");
+        assert!(
+            refusal(&misspelled).contains("names {remote}"),
+            "{}",
+            refusal(&misspelled)
+        );
+    }
+
+    /// How long one local git command in these tests may take. Each
+    /// touches a few files in a temporary directory and reaches no
+    /// network, so ten seconds is far past what it needs.
+    const GIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// git, run the way a forwarded call runs it: the git contract's
+    /// environment, with these remotes written in, over a cleared
+    /// environment the way a scenario machine clears its own.
+    #[allow(
+        clippy::literal_string_with_formatting_args,
+        reason = "`{remotes}` is a contract fact, which the shim writes in the same way"
+    )]
+    fn git(home: &Path, remotes: &Path, args: &[&str]) -> crate::spawn::Transcript {
+        let git = shipped()
+            .tools
+            .into_iter()
+            .find(|tool| tool.name == "git")
+            .unwrap();
+        let forward = git.forward.unwrap();
+        let mut command = std::process::Command::new(&forward.program);
+        command
+            .args(args)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin");
+        for (name, value) in &forward.env {
+            command.env(
+                name,
+                value.replace("{remotes}", &remotes.display().to_string()),
+            );
+        }
+        crate::spawn::piped(command, None, GIT).ok().unwrap()
+    }
+
+    /// The forwarded git has no network. A clone of an https URL
+    /// nothing rewrites is refused by git itself, in its own words,
+    /// before any connection. The URL names this computer's loopback,
+    /// so even a scrub that failed could not reach past it.
+    #[test]
+    fn the_forwarded_git_refuses_the_network_in_its_own_words() {
+        let scratch = tempfile::tempdir().unwrap();
+        let into = scratch.path().join("clone");
+        let refused = git(
+            scratch.path(),
+            &scratch.path().join("remotes"),
+            &[
+                "clone",
+                "--quiet",
+                "https://127.0.0.1:9/drills/x.git",
+                &into.display().to_string(),
+            ],
+        );
+        assert_eq!(refused.code, 128, "{}", refused.text);
+        assert!(
+            refused.text.contains("transport 'https' not allowed"),
+            "{}",
+            refused.text
+        );
+        assert!(!into.exists());
+    }
+
+    /// A repository laid in the remotes directory is upstream to a
+    /// forwarded git, by the github URL a config names, and the clone
+    /// keeps the depth niwa's module clone asks for.
+    #[test]
+    fn the_forwarded_git_reaches_github_in_the_remotes_directory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let remotes = home.join("remotes");
+        let upstream = remotes.join("drills/shared.git").display().to_string();
+        let seed = home.join("seed");
+        let at = seed.display().to_string();
+        std::fs::create_dir_all(&seed).unwrap();
+        std::fs::write(seed.join("init.luau"), "return {}\n").unwrap();
+        for args in [
+            vec!["init", "-q", "--bare", &upstream],
+            vec!["-C", &at, "init", "-q"],
+            vec!["-C", &at, "add", "-A"],
+            vec!["-C", &at, "commit", "-qm", "one"],
+            vec!["-C", &at, "tag", "v1"],
+            vec!["-C", &at, "push", "-q", &upstream, "main", "v1"],
+        ] {
+            let ran = git(home, &remotes, &args);
+            assert_eq!(ran.code, 0, "git {}: {}", args.join(" "), ran.text);
+        }
+        let into = home.join("clone");
+        let cloned = git(
+            home,
+            &remotes,
+            &[
+                "clone",
+                "--quiet",
+                "--depth",
+                "1",
+                "--branch",
+                "v1",
+                "https://github.com/drills/shared.git",
+                &into.display().to_string(),
+            ],
+        );
+        assert_eq!(cloned.code, 0, "{}", cloned.text);
+        assert!(into.join("init.luau").is_file());
+        assert!(
+            !cloned.text.contains("--depth is ignored"),
+            "{}",
+            cloned.text
+        );
+    }
+
+    /// Neither the person's global config nor the system's is read:
+    /// every setting comes from the contract, since the directory the
+    /// command stands in is no repository.
+    #[test]
+    fn the_forwarded_git_reads_no_config_of_the_persons() {
+        let scratch = tempfile::tempdir().unwrap();
+        let listed = git(
+            scratch.path(),
+            &scratch.path().join("remotes"),
+            &[
+                "-C",
+                &scratch.path().display().to_string(),
+                "config",
+                "--list",
+                "--show-origin",
+            ],
+        );
+        assert_eq!(listed.code, 0, "{}", listed.text);
+        assert!(!listed.text.is_empty());
+        for line in listed.text.lines() {
+            assert!(line.starts_with("command line:"), "{line}");
+        }
+    }
+
+    /// A commit of the same bytes has the same hash on every run, so a
+    /// scenario may name one when its tree holds no stamp.
+    #[test]
+    fn a_forwarded_commit_of_the_same_bytes_has_one_hash() {
+        let hash = || {
+            let scratch = tempfile::tempdir().unwrap();
+            let remotes = scratch.path().join("remotes");
+            let at = scratch.path().display().to_string();
+            std::fs::write(scratch.path().join("init.luau"), "return {}\n").unwrap();
+            for args in [
+                vec!["-C", &at, "init", "-q"],
+                vec!["-C", &at, "add", "init.luau"],
+                vec!["-C", &at, "commit", "-qm", "one"],
+            ] {
+                let ran = git(scratch.path(), &remotes, &args);
+                assert_eq!(ran.code, 0, "{}", ran.text);
+            }
+            git(scratch.path(), &remotes, &["-C", &at, "rev-parse", "HEAD"]).text
+        };
+        assert_eq!(hash(), hash());
     }
 }
