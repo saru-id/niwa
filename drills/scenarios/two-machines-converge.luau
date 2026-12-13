@@ -7,13 +7,20 @@
 -- machine pushes the stamp its apply left, and once alpha pulls,
 -- `machines` reads both.
 --
+-- The same script makes the same machine. After its apply, alpha
+-- writes the digest of every path the config declares into the
+-- remotes directory: the release's binary and the one file. After its
+-- own apply, beta holds its paths to those digests. So beta's bytes
+-- are alpha's bytes, path by path, and not only the bytes a lock or a
+-- needle names.
+--
 -- The config moves between the machines the way a person moves it, by
 -- git in hand steps, through a repository upstream. Upstream is the
 -- remotes directory both machines share. The pushes are ordered, so
 -- each one is a fast-forward of the one before it.
 return scenario {
 	name = "two-machines-converge",
-	cites = { "C01-02", "C10-01", "C10-02", "C10-07" },
+	cites = { "C01-02", "C10-07" },
 	base = "lived-in",
 	only = "stub",
 
@@ -25,6 +32,7 @@ return scenario {
 			given.config [[
 				local niwa = require("@niwa")
 				niwa.github_release { repo = "drills/fd", bin = "fd" }
+				niwa.file("~/.fleet", { content = "one config, two machines\n" })
 			]],
 
 			-- 2
@@ -44,7 +52,11 @@ return scenario {
 			-- 4
 			run "niwa apply --yes",
 
-			-- 5 · alpha's stamp goes upstream
+			-- 5 · what alpha holds at each declared path, by digest
+			sh [[cd "$HOME" || exit 1
+				/usr/bin/shasum -a 256 .local/bin/fd .fleet >"$NIWA_DRILL_REMOTES/alpha.sums"]],
+
+			-- 6 · alpha's stamp goes upstream
 			sh [[cd "$HOME/.config/niwa" || exit 1
 				git add state || exit 1
 				git commit -qm "alpha applied" || exit 1
@@ -52,19 +64,23 @@ return scenario {
 		},
 
 		on "beta" {
-			-- 6
+			-- 7
 			sh [[git clone -q https://github.com/drills/config "$HOME/.config/niwa"]],
 
-			-- 7
+			-- 8
 			run "niwa apply --yes",
 
-			-- 8 · the lock beta applied from records the release by
+			-- 9 · beta holds alpha's bytes at every declared path
+			sh [[cd "$HOME" || exit 1
+				/usr/bin/shasum -a 256 -c --status "$NIWA_DRILL_REMOTES/alpha.sums"]],
+
+			-- 10 · the lock beta applied from records the release by
 			--     version and digest, and it came from alpha
 			expect.file("~/.config/niwa/niwa.lock"):contains(
 				'[github_release."drills/fd"]\nversion = "9.9.9"\nsha256 = "'
 			),
 
-			-- 9 · the apply left the lock byte for byte as beta cloned
+			-- 11 · the apply left the lock byte for byte as beta cloned
 			--     it, and the binary is the bytes that lock pins
 			sh [[cd "$HOME/.config/niwa" || exit 1
 				git diff --quiet HEAD -- niwa.lock || exit 1
@@ -72,10 +88,10 @@ return scenario {
 				sum=$(/usr/bin/shasum -a 256 "$HOME/.local/bin/fd") || exit 1
 				grep -qx "sha256 = \"${sum%% *}\"" niwa.lock]],
 
-			-- 10 · beta is the machine the script declares
+			-- 12 · beta is the machine the script declares
 			run "niwa plan",
 
-			-- 11 · beta's stamp goes upstream, on top of alpha's
+			-- 13 · beta's stamp goes upstream, on top of alpha's
 			sh [[cd "$HOME/.config/niwa" || exit 1
 				git add state || exit 1
 				git commit -qm "beta applied" || exit 1
@@ -83,10 +99,10 @@ return scenario {
 		},
 
 		on "alpha" {
-			-- 12
+			-- 14
 			sh [[git -C "$HOME/.config/niwa" pull -q --ff-only]],
 
-			-- 13 · the fleet reads from the two stamps alone. alpha wears
+			-- 15 · the fleet reads from the two stamps alone. alpha wears
 			--      the cursor. Each stamp names the commit its machine
 			--      applied, and each push after it is a commit that
 			--      machine trails: alpha by its own stamp and beta's,

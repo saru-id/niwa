@@ -16,8 +16,12 @@
 -- is upstream for both. The config moves between them by git in hand
 -- steps.
 --
--- The refusal is read on stderr, so the apply runs on pipes by hand.
--- Its files live outside the home, where no law reads them.
+-- beta applies twice, and both applies refuse. The first is a run
+-- step, so the ledger keeps its calls and the count after it can fail.
+-- The ledger drops every call a hand step's niwa makes. The second
+-- runs by hand on pipes, because the refusal is a claim about stderr
+-- and a run step reads its terminal, where the two streams merge. Its
+-- files live outside the home, where no law reads them.
 return scenario {
 	name = "a-moved-upstream-is-refused-not-followed",
 	cites = { "C10-02" },
@@ -60,18 +64,29 @@ return scenario {
 			-- 7
 			sh [[git clone -q https://github.com/drills/config "$HOME/.config/niwa"]],
 
-			-- 8 · the apply refuses, and stderr names both versions and
-			--     the command that moves the pin
+			-- 8 · the apply refuses, naming both versions and the
+			--     command that moves the pin
+			run "niwa apply --yes" {
+				exit = 1,
+				contains = {
+					"upstream now serves 9.9.9, the lock pins 9.9.8",
+					"niwa update drills/fd",
+				},
+			},
+
+			-- 9 · it downloaded nothing
+			expect.calls("curl -fsSL --output"):count(0),
+
+			-- 10 · the same refusal is on stderr
 			sh [[niwa apply --yes >"$TMPDIR/refused" 2>"$TMPDIR/refused-err"
 				test "$?" -eq 1 || exit 1
 				grep -qF 'upstream now serves 9.9.9, the lock pins 9.9.8' "$TMPDIR/refused-err" || exit 1
 				grep -qF 'niwa update drills/fd' "$TMPDIR/refused-err"]],
 
-			-- 9, 10 · nothing was downloaded and nothing was installed
-			expect.calls("curl -fsSL --output"):count(0),
+			-- 11 · nothing was installed
 			expect.file("~/.local/bin/fd"):absent(),
 
-			-- 11, 12 · the lock is the one beta cloned, byte for byte
+			-- 12, 13 · the lock is the one beta cloned, byte for byte
 			expect.file("~/.config/niwa/niwa.lock"):contains('version = "9.9.8"'),
 			sh [[cd "$HOME/.config/niwa" || exit 1
 				git diff --quiet HEAD -- niwa.lock || exit 1

@@ -1,6 +1,7 @@
 --!strict
 -- A config that names what only upstream can say waits on `update` to
--- pin it. A release and a mise toolchain with no pin plan as pending.
+-- pin it. A release and a mise toolchain with no pin, not yet on the
+-- machine, plan as pending. Neither is on this machine yet.
 -- A shared module with no pin cannot be planned at all, because its
 -- declarations are upstream, so the plan refuses with the fix named.
 -- update resolves all three into the lock: the release by version and
