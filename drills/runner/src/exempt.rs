@@ -2,20 +2,29 @@
 //! sound.
 //!
 //! A command a config hands to `exec` or `niwa.run` reaches its tools
-//! the way a shell does: `src/exec.rs` spawns `/bin/sh` by absolute path, so the
-//! shell itself never reaches a shim, and every bare name inside it
-//! resolves on PATH. A machine's PATH leads with the directory of
-//! shims, and a machine plants one shim per inventoried tool, so an
-//! interior tool nothing inventories resolves past that directory to
-//! the real `/usr/bin` or `/bin`. That is the exemption: it is the
-//! shape of the machine, not a rule anything enforces.
+//! the way a shell does. `src/exec.rs` spawns `/bin/sh` by absolute
+//! path for a `run`, and `src/api/custom.rs` does the same for a custom
+//! kind's `exec`, so the shell itself never reaches a shim, and every
+//! bare name inside it resolves on PATH. A machine's PATH leads with
+//! the directory of shims, and a machine plants one shim per
+//! inventoried tool, so an interior tool nothing inventories resolves
+//! past that directory to the real `/usr/bin` or `/bin`. That is the
+//! exemption: it is the shape of the machine, not a rule anything
+//! enforces.
 //!
 //! What keeps it sound is this guard. A user command naming an
 //! inventoried tool would reach a shim, and the ledger would hold that
 //! call beside the ones niwa made with nothing to tell them apart. So
 //! a scenario whose config names one is refused before its machine is
 //! built.
+//!
+//! The guard is not a sandbox. It does not read a command that a shell
+//! launcher inside the command runs: `sh -c`, `eval`, or the body of a
+//! loop. It does not read a separator that a Luau escape hides, and it
+//! says nothing about a tool nothing inventories. A scenario file is
+//! code a maintainer reviews, and these limits are left to that review.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use mlua::Table;
@@ -112,13 +121,13 @@ pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Opti
 
 pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
     for reached in reaches(source) {
-        let command = match reached {
-            Reached::Command(command) => command,
+        let (written, command) = match reached {
+            Reached::Command { written, read } => (written, read),
             Reached::Unread => {
                 return Some(Trouble::plain(
                     "a config reaches exec or run through something this file does not spell out"
                         .to_string(),
-                    "every command a config hands to exec or run is a parenthesized string the guard reads whole"
+                    "the guard reads a command only when one string literal is the whole argument, with no interpolation where a program's name goes"
                         .to_string(),
                 ));
             }
@@ -129,7 +138,7 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
         {
             return Some(Trouble {
                 origin: Origin::Niwa,
-                happened: format!("the command `{command}` holds {construct}"),
+                happened: format!("the command `{written}` holds {construct}"),
                 expected: "a command substitution runs a command of its own, and this guard reads the words a shell runs, not the ones it builds".to_string(),
                 seen: None,
                 next: Some(
@@ -138,7 +147,7 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
                 ),
             });
         }
-        for position in programs(command) {
+        for position in programs(&command) {
             let Some(word) = position else {
                 continue;
             };
@@ -149,7 +158,7 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
             if tools.contains(&named) {
                 return Some(Trouble {
                     origin: Origin::Niwa,
-                    happened: format!("the command `{command}` names {named}"),
+                    happened: format!("the command `{written}` names {named}"),
                     expected: "a user command may not name an inventoried tool; the ledger cannot tell that call from niwa's".to_string(),
                     seen: None,
                     next: Some(format!(
@@ -161,7 +170,7 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
                 return Some(Trouble {
                     origin: Origin::Niwa,
                     happened: format!(
-                        "the command `{command}` runs `{word}` where a program's name goes"
+                        "the command `{written}` runs `{word}` where a program's name goes"
                     ),
                     expected: "a command position resolves to a plain bare name, or the guard cannot know which program the shell runs: a quote, an escape or an expansion hides it".to_string(),
                     seen: None,
@@ -178,13 +187,18 @@ pub fn refused(source: &str, tools: &[&str]) -> Option<Trouble> {
 /// One `exec` or `run` a config reaches, with the command it runs when
 /// the guard can read one.
 enum Reached<'a> {
-    /// The text of a parenthesized `exec("...")` or `run("...")`
-    /// command, read whole.
-    Command(&'a str),
-    /// A call the guard could not read a command from: a command built
-    /// at runtime, or a call written without a parenthesized string
-    /// literal (a Luau string call, `read.exec "cmd"`, reaches the same
-    /// code with a command the parenthesis scan never sees).
+    /// A command the guard read whole: as the file writes it, and as
+    /// the guard reads it, with each interpolation in a backtick
+    /// literal read as an expansion.
+    Command {
+        written: &'a str,
+        read: Cow<'a, str>,
+    },
+    /// A call the guard could not read a command from. The argument is
+    /// not a string literal, or text is joined to the literal, or an
+    /// interpolation stands where a program's name goes. A Luau string
+    /// call, `read.exec "cmd"`, is unread too: it reaches the same code
+    /// with no parenthesis for the scan to find.
     Unread,
 }
 
@@ -196,11 +210,13 @@ const CALLS: [&str; 2] = ["exec", "run"];
 /// Every `exec` and `run` a config reaches, in source order, with the
 /// command it runs when the guard can read one.
 ///
-/// The scan reads either identifier where a shell command — not a
-/// string or a comment — is what follows it, so one written inside a
-/// string or named in a comment is passed over. A call reached any way
-/// other than a parenthesized string literal comes back unread, and
-/// the caller refuses rather than vouch for a command it never saw.
+/// The scan reads either identifier where it stands as a name in the
+/// code, so one written inside a string or named in a comment is passed
+/// over. A call the identifier reaches any way other than one string
+/// literal in parentheses comes back unread, and the caller refuses
+/// rather than vouch for a command it never saw. A call that never
+/// writes the identifier as a name is not reached at all: `niwa["run"]`
+/// spells it inside a string.
 fn reaches(source: &str) -> Vec<Reached<'_>> {
     let mut found = Vec::new();
     let bytes = source.as_bytes();
@@ -233,14 +249,79 @@ fn reaches(source: &str) -> Vec<Reached<'_>> {
 }
 
 /// The command a parenthesized `exec(...)` runs, read from the string
-/// literal that opens it. A command built any other way is unread.
+/// literal that opens it.
+///
+/// The literal must be the whole argument, so a `,` or the closing `)`
+/// follows it. Anything else, `..` for example, joins text to the
+/// command at runtime, and the command is unread. In a backtick
+/// literal an interpolation is text the file does not spell out either,
+/// so one where a program's name goes makes the command unread too.
 fn read_call(inside: &str) -> Reached<'_> {
     let opened = inside.trim_start();
     let Some(quote) = opened.chars().next().filter(|held| "\"'`".contains(*held)) else {
         return Reached::Unread;
     };
     let body = &opened[quote.len_utf8()..];
-    closing(body, quote).map_or(Reached::Unread, |close| Reached::Command(&body[..close]))
+    let Some(close) = closing(body, quote) else {
+        return Reached::Unread;
+    };
+    if !body[close + quote.len_utf8()..]
+        .trim_start()
+        .starts_with([',', ')'])
+    {
+        return Reached::Unread;
+    }
+    let written = &body[..close];
+    if quote != '`' {
+        return Reached::Command {
+            written,
+            read: Cow::Borrowed(written),
+        };
+    }
+    let read = interpolated(written);
+    if programs(&read).flatten().any(|word| word.contains(HOLE)) {
+        return Reached::Unread;
+    }
+    Reached::Command {
+        written,
+        read: Cow::Owned(read),
+    }
+}
+
+/// What the guard reads an interpolation as: an expansion. That is what
+/// it is to the shell, text the file does not spell out.
+const HOLE: &str = "$_";
+
+/// A backtick literal with each `{...}` interpolation read as `HOLE`.
+/// A backslash keeps the character after it, so `\{` stays a brace the
+/// shell receives.
+fn interpolated(written: &str) -> String {
+    let mut read = String::with_capacity(written.len());
+    let mut characters = written.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => {
+                read.push(character);
+                read.extend(characters.next());
+            }
+            '{' => {
+                let mut depth = 1;
+                for inner in characters.by_ref() {
+                    match inner {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                read.push_str(HOLE);
+            }
+            _ => read.push(character),
+        }
+    }
+    read
 }
 
 /// The index past a comment that opens at `at`: the rest of its line,
@@ -624,6 +705,61 @@ mod tests {
             trouble.happened.contains("does not spell out"),
             "{}",
             trouble.happened
+        );
+    }
+
+    /// A literal that only begins the command leaves the rest to be
+    /// built at runtime, and the guard reads the literal alone. So the
+    /// literal must be the whole argument, and anything joined to it
+    /// makes the command unread.
+    #[test]
+    fn a_command_built_past_its_first_literal_is_refused() {
+        for source in [
+            r#"niwa.run("" .. "brew install jq")"#,
+            r#"niwa.run("echo hi" .. x)"#,
+            r#"act.exec("echo " .. name, { creates = "~/x" })"#,
+        ] {
+            let trouble = refusal(source);
+            assert!(
+                trouble.happened.contains("does not spell out"),
+                "{source}: {}",
+                trouble.happened
+            );
+        }
+        assert!(sound(r#"niwa.run("echo hi", { creates = "~/x" })"#));
+        assert!(sound(r#"niwa.run( "echo hi" )"#));
+        assert!(sound(
+            r#"read.exec("rustup component list --installed").stdout"#
+        ));
+    }
+
+    /// An interpolation is text the shell receives and the file does
+    /// not spell out. Where a program's name goes it hides the program,
+    /// so the command is unread. In an argument it hides no program,
+    /// and the example fixture's own commands stay sound.
+    #[test]
+    fn an_interpolation_where_a_program_goes_is_refused() {
+        for source in [
+            "niwa.run(`{cmd}`)",
+            "niwa.run(`{cmd} install jq`)",
+            "act.exec(`echo hi && {cmd}`)",
+            "act.exec(`{prefix}/bin/brew install jq`)",
+        ] {
+            let trouble = refusal(source);
+            assert!(
+                trouble.happened.contains("does not spell out"),
+                "{source}: {}",
+                trouble.happened
+            );
+        }
+        assert!(sound("act.exec(`rustup component add {spec.name}`)"));
+        assert!(sound(
+            r#"niwa.run(`ssh-keygen -t ed25519 -N "" -f {niwa.home}/.ssh/id_ed25519`)"#
+        ));
+        assert!(sound("act.exec(`echo {brew}`)"));
+        assert_eq!(
+            refusal("act.exec(`echo {x}; brew install jq`)").happened,
+            "the command `echo {x}; brew install jq` names brew"
         );
     }
 

@@ -798,7 +798,9 @@ impl Machine {
     }
 
     /// Every file under one directory on the machine, by its full path.
-    /// A directory that is not there holds none.
+    /// A directory that is not there holds none. A link under it is the
+    /// error: the walk records a link and never follows it, so what it
+    /// points at is nothing this answer read.
     pub fn files(&self, dir: &Path) -> Result<Vec<PathBuf>, String> {
         let place = spelled(dir);
         let root = Root {
@@ -807,15 +809,21 @@ impl Machine {
             depth: None,
             apart: Vec::new(),
         };
-        match self.ask(&Request::Mark { roots: vec![root] }) {
-            Response::Mark(answered) => answered.map(|held| {
-                held.into_iter()
-                    .filter(|(_, entry)| matches!(entry.held, Held::File { .. }))
-                    .map(|(path, _)| PathBuf::from(path))
-                    .collect()
-            }),
-            otherwise => Err(unanswered(&otherwise)),
+        let held = match self.ask(&Request::Mark { roots: vec![root] }) {
+            Response::Mark(answered) => answered?,
+            otherwise => return Err(unanswered(&otherwise)),
+        };
+        let mut files = Vec::new();
+        for (path, entry) in held {
+            match entry.held {
+                Held::File { .. } => files.push(PathBuf::from(path)),
+                Held::Link { .. } => {
+                    return Err(format!("{path} is a link, and nothing is read through one"));
+                }
+                Held::Dir | Held::Other => {}
+            }
         }
+        Ok(files)
     }
 
     /// The first file under one directory on the machine holding the

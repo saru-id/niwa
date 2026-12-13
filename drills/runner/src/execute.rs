@@ -843,12 +843,19 @@ fn hand(machine: &Machine, command: &str, inventoried: &[&str]) -> Result<(), Tr
 /// out. A hand command can write the config too, and a module beside
 /// `init.luau` as well as `init.luau` itself, so the guard runs once
 /// more after every one of them over every `.luau` file under
-/// `~/.config/niwa`. What has to hold is the config niwa will read,
-/// not the one the scenario file shows. It is read off the machine
-/// through the transport, never off the host: on a guest the home is
-/// `/Users/<user>`, and reading that path on the runner's own disk
-/// would read the person's real config. A machine with no config yet
-/// has nothing to read; a config that could not be read is a Trouble.
+/// `~/.config/niwa`. niwa follows a link there and this walk does not,
+/// so a link anywhere under that directory is a Trouble. It is read off
+/// the machine through the transport, never off the host: on a guest
+/// the home is `/Users/<user>`, and reading that path on the runner's
+/// own disk would read the person's real config. A machine with no
+/// config yet has nothing to read; a config that could not be read is a
+/// Trouble.
+///
+/// Two configs niwa reads are not read here. A module `niwa.use`
+/// fetched lives in niwa's data directory, outside `~/.config/niwa`.
+/// A config file a `run` step's verb writes is read only when a later
+/// hand step brings the guard round again, and never before that verb
+/// reads it.
 fn rescan(machine: &Machine, inventoried: &[&str]) -> Option<Trouble> {
     let unread = |happened: String| {
         Some(Trouble::plain(
@@ -1631,6 +1638,29 @@ mod tests {
         assert_eq!(
             rescan(&machine, &["git"]).unwrap().happened,
             "the command `git init` names git"
+        );
+    }
+
+    /// niwa follows a link under its config directory, and the guard
+    /// reads nothing through one, so a link there is a refusal and not
+    /// a file passed over.
+    #[test]
+    fn a_link_under_the_config_is_refused() {
+        let machine = built();
+        let config = machine.home().join(".config/niwa");
+        std::fs::create_dir_all(&config).unwrap();
+        let elsewhere = machine.root().join("tmp/elsewhere.luau");
+        std::fs::write(
+            &elsewhere,
+            "niwa.run(\"git init\", { creates = \"~/x\" })\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&elsewhere, config.join("init.luau")).unwrap();
+        let trouble = rescan(&machine, &["brew"]).unwrap();
+        assert!(
+            trouble.happened.contains("is a link"),
+            "{}",
+            trouble.happened
         );
     }
 

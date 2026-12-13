@@ -45,11 +45,15 @@ pub struct Law {
 /// archives, the rest of niwa's per-machine state, and the stamp.
 ///
 /// A config may declare a `niwa.run` or a `niwa.once`, and this law
-/// carves out neither. A correct niwa reruns neither on a second
-/// apply: a once's marker is its guard, and C01-03 says a gated run
-/// fires the one time it matters and never again. So a second apply
-/// that moved what either wrote is a red this law is right to give.
-/// The marker itself lives in the journal, which is already carved.
+/// carves out neither. A once's marker is its guard, so a correct niwa
+/// never runs a once body twice, and the marker lives in the journal,
+/// which is already carved. A run is another matter. It runs again on
+/// every apply while its guard stays open: `unless = false`,
+/// `only_if = true`, or a `creates` path the command never makes
+/// (`src/exec.rs`). If such a run moves the machine, this law reads
+/// the second apply as a change and goes red. A scenario that declares
+/// one keeps its two applies apart with a step of its own, or does not
+/// declare it.
 ///
 /// C05-30 bounds that carve-out and is read by nothing here. A
 /// judgment cites C01-01 alone. A scenario that declares a once cites
@@ -90,10 +94,12 @@ const IDEMPOTENT: Law = Law {
 /// C09-05 is read by nothing here, and a judgment cites C09-03 alone.
 /// What a `run` or a `once` did outlives the undo, as C09-05 says it
 /// must, and this law would read it as left over. A scenario that
-/// declares one parts the apply from the undo with a step of its own,
-/// so this law does not pair them, and cites C09-05 by its own
-/// assertions: the undo's screen naming what it cannot take back, and
-/// what the body wrote still standing.
+/// declares one puts a step of its own between the apply and the undo,
+/// so this law does not pair them. Nothing checks that it does. A
+/// scenario that leaves the step out can go red here, never falsely
+/// green.
+/// It cites C09-05 by its own assertions: the undo's screen naming
+/// what it cannot take back, and what the body wrote still standing.
 const RESTORED: Law = Law {
     id: "L2",
     title: "undo restores what it claims",

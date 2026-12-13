@@ -323,13 +323,19 @@ exit 0, which is the row's own text.
 A law does not always read every row it is bound to. L1 reads C01-01
 and never C05-30. A config may declare a `niwa.once`, but its marker
 lives in the journal, which is carved, and a correct niwa runs the
-body once whatever the law reads. L2 reads C09-03 and never C09-05.
-What a `run` or a `once` did outlives the undo, as C09-05 says it
-must, so a scenario that declares one parts the apply from the undo
-with a step of its own, and L2 does not pair them. Such a scenario
-cites C05-30 and C09-05 by its own assertions: the marker in the
-journal, a log the body appends to counted by hand, and the undo's
-screen naming what it cannot take back. L4 reads C07-01 on every machine
+body once whatever the law reads. A `niwa.run` is different. It runs
+again on every apply while its guard stays open, for example
+`unless = false` or a `creates` path the command never makes. If it
+moves the machine, L1 reads the second apply as a change and goes
+red. L2 reads C09-03 and never C09-05. What a `run` or a `once` did
+outlives the undo, as C09-05 says it must, and L2 would read it as
+left over. So a scenario that declares one puts a step of its own
+between the two applies L1 would pair, and between the apply and the
+undo L2 would pair. That is a convention, and nothing checks it. A
+scenario that leaves the step out can go red, never falsely green.
+Such a scenario cites C05-30 and C09-05 by its own assertions: the
+marker in the journal, a log the body appends to counted by hand, and
+the undo's screen naming what it cannot take back. L4 reads C07-01 on every machine
 that still has a binary, and C07-05 only where a plan and the apply
 after it stood adjacent. What a run actually read is what the
 citation block prints.
@@ -495,11 +501,30 @@ its own: what its body runs arrives through a `niwa.run`.
 
 A `sh` step can write the config too, so the guard runs again after
 every one of them, over every `.luau` file under `~/.config/niwa`.
-A module beside `init.luau` is config niwa reads. What has to hold is
-the config niwa will read, not the one the scenario file shows.
+A module beside `init.luau` is config niwa reads. niwa follows a link
+there and the guard does not, so a link anywhere under that directory
+is refused. Two configs niwa reads are not read again. A module
+`niwa.use` fetched lives in niwa's data directory, outside
+`~/.config/niwa`. A config file a `run` step's verb writes, for
+example `niwa add`, is read only when a later `sh` step brings the
+guard round.
 
-A command the file does not spell out is refused too. A guard that
-cannot read a command cannot vouch for it.
+The guard reads a command only when one string literal in parentheses
+is the whole argument to `exec` or `run`. Text joined to the literal
+with `..` is built at runtime, so that command is refused. In a
+backtick literal an interpolation is text the file does not spell out
+either. One in an argument hides no program and is allowed. One where
+a program's name goes is refused.
+
+The guard is not a sandbox, and a scenario file is code a maintainer
+reviews. Some commands it does not read at all. A shell launcher
+inside a command, such as `sh -c`, `eval` or the body of a loop, runs
+words the guard never sees. A Luau escape such as `\n` can hide a
+separator from it. A call written `niwa["run"]` is never reached,
+because the scan passes over strings. Its job is narrower. A command
+a config spells out cannot name an inventoried tool, and a call the
+scan reaches but cannot read is refused rather than passed over. What
+it never reads is left to that review.
 
 ## Retiring a shell drill
 
