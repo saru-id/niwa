@@ -9,27 +9,33 @@ return contract {
 	tool = "xcode-select",
 
 	entries = {
-		-- The tools are already there on every drill machine, which
-		-- is what keeps the trigger-and-wait below out of the stub
-		-- world: waiting is a person at a dialog, and no scenario has
-		-- one.
+		-- The tools are there, unless a hand step laid the marker that
+		-- says they are not. The marker stands in for state a real Mac
+		-- keeps outside the home, because a stub machine is only its
+		-- home. The installer asks again after it triggers the
+		-- install, and the same marker answers it.
 		entry {
 			name = "tools-path",
 			cite = "install.sh:36",
 			argv = { "-p" },
-			respond = { exit = 0, stdout = "/Library/Developer/CommandLineTools\n" },
+			respond = {
+				{ when = laid("{home}/.drill-no-clt"), exit = 2 },
+				{
+					when = otherwise,
+					exit = 0,
+					stdout = "/Library/Developer/CommandLineTools\n",
+				},
+			},
 		},
 
-		-- Nothing reaches this: xcode-select -p answers on every image
-		-- a drill runs, so the installer never takes the --install
-		-- branch. It is here because install.sh's conditional has two
-		-- halves, and the inventory documents the call the else half
-		-- would make.
+		-- The install a person finishes at a dialog. Here it finishes
+		-- at once: the marker goes, so the next -p answers and the
+		-- installer's wait never sleeps.
 		entry {
 			name = "tools-install",
 			cite = "install.sh:38",
 			argv = { "--install" },
-			respond = { exit = 0 },
+			respond = { exit = 0, effect = { fs.remove("{home}/.drill-no-clt") } },
 		},
 	},
 }

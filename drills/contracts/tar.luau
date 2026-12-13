@@ -7,8 +7,10 @@ return contract {
 	fixtures = {
 		-- What the installer's archive holds. The installer chmods it
 		-- and moves it into ~/.local/bin, and the walk that follows a
-		-- config runs it, so it is a script that answers.
-		release = "#!/bin/sh\nprintf 'the release binary of the drill world\\n'\n",
+		-- config runs it. So it records how it was called: the
+		-- arguments, and whether its stdin is a terminal, on stdout,
+		-- where the installer's own screen shows it.
+		release = "#!/bin/sh\nstate='not a tty'\n[ -t 0 ] && state='a tty'\nprintf 'niwa %s · stdin is %s\\n' \"$*\" \"$state\"\n",
 	},
 
 	entries = {

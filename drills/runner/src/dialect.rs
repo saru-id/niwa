@@ -136,8 +136,15 @@ pub const RUN: &[&str] = &[
 pub const RUN_KILL: &[&str] = &["kill"];
 
 /// What the installer is told.
-pub const INSTALL_OPTIONS: &[(&str, Field)] =
-    &[("version", Optional), ("base", Optional), ("tty", Optional)];
+pub const INSTALL_OPTIONS: &[(&str, Field)] = &[
+    ("version", Optional),
+    ("base", Optional),
+    ("args", Optional),
+    ("tty", Optional),
+    ("exit", Optional),
+    ("contains", Optional),
+    ("lacks", Optional),
+];
 
 /// One check a scenario leaves behind with its shell drill.
 pub const RESIDUE: &[(&str, Field)] = &[("check", Required), ("rows", Required), ("why", Required)];

@@ -1205,19 +1205,32 @@ fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
             knobs.push((name.to_string(), value));
         }
     }
-    let spawned = machine.script(&script, &[], &knobs);
+    let args: Vec<String> = options
+        .args
+        .iter()
+        .map(|arg| needle(machine, arg))
+        .collect();
     let install = machine.deadlines().install;
     let transcript = match &options.screen {
-        Screen::Terminal(turns) => spawn::converse(spawned, turns, install)?,
-        Screen::Piped => spawn::piped(spawned, None, install)?,
+        Screen::Terminal(turns) => spawn::converse(
+            machine.script(&script, &args, &knobs, false),
+            turns,
+            install,
+        )?,
+        // Pipes are what `curl | sh` gives a person with no terminal
+        // behind it, and in CI. The session is dropped so the
+        // installer meets that and not the terminal the runner was
+        // started from.
+        Screen::Piped => spawn::piped(machine.script(&script, &args, &knobs, true), None, install)?,
     };
-    if transcript.code == 0 {
+    showed(machine, &transcript.text, &options.contains, &options.lacks)?;
+    if transcript.code == options.exit {
         return Ok(transcript.text);
     }
     Err(Trouble {
         origin: Origin::Machine,
         happened: format!("the installer exited {}", transcript.code),
-        expected: "the installer lands the binary and wires the PATH".to_string(),
+        expected: format!("the scenario expects exit {}", options.exit),
         seen: Some(transcript.text),
         next: None,
     })

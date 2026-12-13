@@ -56,17 +56,32 @@ export type RunOptions = {
 -- the one address a scenario cannot spell. A scenario that names it
 -- and no version installs the version that binary reports.
 --
+-- `args` is what follows `sh -s --` on the line a person runs, for
+-- example `{ "--config", "github:you/dotfiles" }`. `~/` in an argument
+-- is the machine's home, as it is in a needle.
+--
 -- `tty` reads as it does on a run. The installer walks on with a
 -- terminal and prints the steps without one, and it decides which by
--- opening `/dev/tty`. A machine at the far end always has one: the
--- runner reaches it over ssh, which gives every command a terminal.
--- So a real-world scenario whose machine already holds a config
--- answers the walk's question, or the installer waits for an answer
--- nobody is there to give.
+-- opening `/dev/tty`. `tty = false` on a stub machine runs it with no
+-- controlling terminal at all, which is what `curl | sh` gives a
+-- person in a shell with none and in CI, so `/dev/tty` does not open
+-- whether or not the runner itself has a terminal. A machine at the
+-- far end always has one: the runner reaches it over ssh, which gives
+-- every command a terminal. So a real-world scenario whose machine
+-- already holds a config answers the walk's question, or the
+-- installer waits for an answer nobody is there to give.
+--
+-- `exit` defaults to 0, and an installer that refuses as the scenario
+-- expects has not failed the step. `contains` and `lacks` hold its
+-- screen as they do a run's; on pipes that is stdout, then stderr.
 export type InstallOptions = {
 	version: string?,
 	base: string?,
+	args: { string }?,
 	tty: ({ Turn } | boolean)?,
+	exit: number?,
+	contains: { string }?,
+	lacks: { string }?,
 }
 
 -- Assertions about one path. `~` resolves inside the scenario's home,

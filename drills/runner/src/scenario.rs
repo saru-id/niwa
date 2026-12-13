@@ -153,16 +153,24 @@ pub struct Installing {
     pub version: Option<String>,
     /// `NIWA_RELEASE_BASE`: where releases are fetched from.
     pub base: Option<String>,
+    /// What follows `sh -s --` on the line a person runs, for example
+    /// `--config` and the repository. `~/` in one is the machine's
+    /// home, as it is in a needle.
+    pub args: Vec<String>,
     /// A terminal, or plain pipes.
     ///
     /// The installer walks on with a terminal and prints the steps
-    /// without one, and it decides which by opening `/dev/tty`. On a
-    /// machine at the far end of an ssh connection that is exact,
-    /// because the connection either asked for a pty or did not. On
-    /// this computer a piped run can still open the terminal the
-    /// runner itself was started from, so a scenario about the
-    /// printed steps belongs to a machine of its own.
+    /// without one, and it decides which by opening `/dev/tty`. A run
+    /// on pipes on this computer drops its controlling terminal first,
+    /// so `/dev/tty` opens on a pseudo-terminal and never on pipes,
+    /// whether or not the runner was started from a terminal.
     pub screen: Screen,
+    /// The exit the installer is held to. A refusal the scenario
+    /// expected is no failure of the step.
+    pub exit: i32,
+    /// Text the installer's screen must show, and text it must not.
+    pub contains: Vec<String>,
+    pub lacks: Vec<String>,
 }
 
 pub struct RunOptions {
@@ -1305,7 +1313,14 @@ fn install_of(step: &Table, id: &str) -> Result<Step, String> {
     Ok(Step::Install(Installing {
         version: word("version")?,
         base: word("base")?,
+        args: needles(&options, "args", id)?,
         screen: screen_of(&options, id)?,
+        exit: options
+            .get::<Option<i32>>("exit")
+            .map_err(|error| broke(id, &format!("an install step: exit: {error}")))?
+            .unwrap_or(0),
+        contains: needles(&options, "contains", id)?,
+        lacks: needles(&options, "lacks", id)?,
     }))
 }
 
@@ -1790,6 +1805,33 @@ mod tests {
         };
         assert!(options.version.is_none());
         assert!(options.base.is_none());
+        assert!(options.args.is_empty());
+        assert_eq!(options.exit, 0);
+        assert!(options.contains.is_empty() && options.lacks.is_empty());
+    }
+
+    /// The words after `sh -s --`, the exit a refusal ends with, and
+    /// what its screen shows, as the file spells them.
+    #[test]
+    fn an_install_step_reads_its_arguments_and_its_ending() {
+        let source = header(
+            "\tsteps = { install {\n\
+             \t\targs = { \"--config\", \"~/seed\" },\n\
+             \t\ttty = false,\n\
+             \t\texit = 1,\n\
+             \t\tcontains = { \"nothing was installed\" },\n\
+             \t\tlacks = { \"is at\" },\n\
+             \t} },",
+        );
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Install(options) = &scenario.steps[0] else {
+            panic!("the step is the installer");
+        };
+        assert_eq!(options.args, ["--config", "~/seed"]);
+        assert!(matches!(options.screen, Screen::Piped));
+        assert_eq!(options.exit, 1);
+        assert_eq!(options.contains, ["nothing was installed"]);
+        assert_eq!(options.lacks, ["is at"]);
     }
 
     /// It moves the machine, so it is no question a law may read

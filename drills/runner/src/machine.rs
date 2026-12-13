@@ -311,6 +311,9 @@ struct Identity {
 /// The root of a machine its scenario gave no name.
 const UNNAMED: &str = "machine";
 
+/// perl's own words for a new session, then the command it was handed.
+const DETACHED: &str = "use POSIX; die \"setsid: $!\\n\" unless POSIX::setsid() > 0; exec @ARGV or die \"exec: $!\\n\"";
+
 /// The host name a stub machine with no name of its own answers with.
 const HOST: &str = "drillhost";
 
@@ -801,16 +804,38 @@ impl Machine {
     /// not the scenario's own hand either: what it asks the machine
     /// for is niwa's day one, and the contracts answer for it the way
     /// they answer for a verb.
-    pub fn script(&self, script: &Path, args: &[&str], knobs: &[(String, String)]) -> Command {
+    ///
+    /// `headless` starts the script in a session of its own, which
+    /// has no controlling terminal, so `/dev/tty` does not open. A
+    /// child of this computer otherwise keeps the terminal the runner
+    /// was started from, and a script would take one path at a desk
+    /// and another in CI. std's `setsid` is unstable on the pinned
+    /// toolchain, and `pre_exec` is unsafe, so perl's `setsid` does
+    /// it; a session that will not drop is an exit, never a quiet run
+    /// with a terminal. A machine at the far end runs every command on
+    /// the terminal ssh gives it, so this is a local machine's.
+    pub fn script(
+        &self,
+        script: &Path,
+        args: &[String],
+        knobs: &[(String, String)],
+        headless: bool,
+    ) -> Command {
         let mut wiring = self.wiring();
         for (name, value) in knobs {
             wiring.push((name.clone(), value.into()));
         }
         let named = script.display().to_string();
-        let mut told = vec![named.as_str()];
-        told.extend_from_slice(args);
-        self.transport
-            .spawn(Path::new("/bin/sh"), &told, &wiring, self.root())
+        let mut told: Vec<&str> = Vec::new();
+        let program = if headless && matches!(self.transport, Transport::Local) {
+            told.extend(["-e", DETACHED, "/bin/sh"]);
+            Path::new("/usr/bin/perl")
+        } else {
+            Path::new("/bin/sh")
+        };
+        told.push(&named);
+        told.extend(args.iter().map(String::as_str));
+        self.transport.spawn(program, &told, &wiring, self.root())
     }
 
     /// Put these bytes on the machine, making the directories above

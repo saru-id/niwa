@@ -8,15 +8,26 @@
 return contract {
 	tool = "shasum",
 
+	fixtures = {
+		-- The checksum lists of a release whose archive was tampered
+		-- with. The installer names the list after the version and
+		-- the architecture, so a scenario reaches this one by asking
+		-- for version 6.6.6, and no other version does.
+		tampered = { "niwa-6.6.6-macos-arm64.tar.gz.sha256" },
+	},
+
 	entries = {
-		-- The download matches. What the two files hold does not
-		-- decide that here: this entry does, and a scenario about a
-		-- download that does not match is not one this world answers.
+		-- Whether the download matches. What the two files hold does
+		-- not decide that here: the list's name does. With --status
+		-- shasum prints nothing either way and answers by its exit.
 		entry {
 			name = "verify-release",
 			cite = "install.sh:60",
 			argv = { "-a", "256", "-c", "{list}", "--status" },
-			respond = { exit = 0 },
+			respond = {
+				{ when = fixture_holds("tampered", "{list}"), exit = 1 },
+				{ when = otherwise, exit = 0 },
+			},
 		},
 	},
 }
