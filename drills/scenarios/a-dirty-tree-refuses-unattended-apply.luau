@@ -9,6 +9,8 @@ return scenario {
 	base = "lived-in",
 	only = "stub",
 
+	retires = { "08.19", "08.19b", "08.20" },
+
 	steps = {
 		-- 1
 		given.config [[

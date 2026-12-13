@@ -1,0 +1,60 @@
+--!strict
+-- The stub twin of `machine-rename`. A stamp keys on the hardware id,
+-- and the name beside it is only what the machine is called today.
+-- The stub world answers one name, so the rename is staged from the
+-- other side: the machine's own stamp is filed under an old name,
+-- with the id the stub's registry reports. The next apply finds this
+-- machine's id under another name and says so, naming both files to
+-- rename, rather than quietly writing a second stamp.
+return scenario {
+	name = "a-renamed-machine-is-named-not-guessed",
+	cites = { "C10-06", "C10-10" },
+	base = "lived-in",
+	only = "stub",
+
+	retires = { "08.17", "08.18" },
+
+	steps = {
+		-- 1
+		given.config [[
+			local niwa = require("@niwa")
+			niwa.dock { autohide = true }
+		]],
+
+		-- 2 · the stamp under the name the machine wears
+		run "niwa apply --yes",
+
+		-- 3 · that stamp, filed under the name the machine wore before.
+		--     The id is read from the stamp niwa wrote, so it is the
+		--     one the registry answers and not one spelled here.
+		sh [[state="$HOME/.config/niwa/state"
+			own=$(grep machine_id "$state/drillhost.toml" | cut -d'"' -f2)
+			test -n "$own" || exit 1
+			rm "$state/drillhost.toml" || exit 1
+			printf '%s\n' \
+				"machine_id = \"$own\"" \
+				'name = "oldbox"' \
+				'applied = "2026-08-01T09:00:00Z"' \
+				'niwa = "0.1.0"' \
+				'resources = 2' \
+				>"$state/oldbox.toml"]],
+
+		-- 4 · the apply still lands, and names the old name, the new
+		--     one and both files to rename
+		run "niwa apply --yes" {
+			contains = {
+				[[this machine was "oldbox", now "drillhost": rename hosts/oldbox.luau and state/oldbox.toml to match]],
+			},
+		},
+
+		-- 5 · the note is on stdout. The pseudo-terminal merges the two
+		--     streams, so this step runs the same niwa on pipes and
+		--     reads stdout alone. Its file lives outside the home,
+		--     where no law reads it. The old stamp still carries this
+		--     machine's id, so this apply says it again.
+		sh [[niwa apply --yes >"$TMPDIR/rename" 2>/dev/null
+			test "$?" -eq 0 || exit 1
+			grep -q 'oldbox' "$TMPDIR/rename" || exit 1
+			grep -q 'drillhost' "$TMPDIR/rename"]],
+	},
+}
