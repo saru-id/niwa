@@ -129,50 +129,54 @@ return scenario {
 		-- 22 · 11.20
 		run "niwa apply --yes",
 
-		-- 23, 24 · 11.21, the one formula the starter adds. The receipt
+		-- 23 · beyond the drill · the starter applied a second time, with
+		--      nothing between, which L1 holds to changing nothing (C13-15)
+		run "niwa apply --yes",
+
+		-- 24, 25 · 11.21, the one formula the starter adds. The receipt
 		--          lies in the brew prefix, outside the home.
 		expect.calls("brew install luau-lsp"):count(1),
 		sh [[test -d "$HOMEBREW_PREFIX/Cellar/luau-lsp"]],
 
-		-- 25 · 11.23 · the starter settles, read on stdout
+		-- 26 · 11.23 · the starter settles, read on stdout
 		sh [[niwa >"$TMPDIR/settled" 2>/dev/null
 			test "$?" -eq 0 || exit 1
 			grep -q "in sync" "$TMPDIR/settled"]],
 
-		-- 26 · 11.29
+		-- 27 · 11.29
 		sh [[niwa export >/dev/null 2>&1
 			test "$?" -eq 1]],
 
-		-- 27 · 11.30, 11.31 · the document is on stdout
+		-- 28 · 11.30, 11.31 · the document is on stdout
 		sh [[niwa export --markdown >"$TMPDIR/export" 2>/dev/null
 			test "$?" -eq 0 || exit 1
 			grep -q '^# drillhost' "$TMPDIR/export" || exit 1
 			grep -q '^## cli' "$TMPDIR/export" || exit 1
 			grep -q 'brew.formula:jq' "$TMPDIR/export"]],
 
-		-- 28 · 11.32
+		-- 29 · 11.32
 		sh [[niwa migrate >"$TMPDIR/migrate" 2>/dev/null
 			test "$?" -eq 0 || exit 1
 			grep -q 'nothing to migrate' "$TMPDIR/migrate"]],
 
-		-- 29 · 11.33
+		-- 30 · 11.33
 		sh [[niwa self update >"$TMPDIR/self-update" 2>/dev/null
 			test "$?" -eq 1 || exit 1
 			grep -q 'no release channel' "$TMPDIR/self-update"]],
 
-		-- 30 · 11.34
+		-- 31 · 11.34
 		run "niwa uninstall",
 
-		-- 31 · 11.35 · the binary is gone. The machine's PATH holds its
+		-- 32 · 11.35 · the binary is gone. The machine's PATH holds its
 		--      own bin and the two system directories, and the binary
 		--      stood in that bin. L6 holds the same path.
 		sh [[! command -v niwa >/dev/null]],
 
-		-- 32, 33 · 11.35 · the watcher and the shared data are gone
+		-- 33, 34 · 11.35 · the watcher and the shared data are gone
 		expect.file("~/Library/LaunchAgents/rs.niwa.watcher.plist"):absent(),
 		expect.file("~/.local/share/niwa"):absent(),
 
-		-- 34, 35 · 11.36 · the journal and the applied file stay
+		-- 35, 36 · 11.36 · the journal and the applied file stay
 		expect.file("~/.local/state/niwa/journal.json"):contains("brew.formula:luau-lsp"),
 		sh [[grep -qx yes "$HOME/.applied"]],
 	},

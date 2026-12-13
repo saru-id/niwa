@@ -29,12 +29,15 @@ return scenario {
 
 		-- 2 · 11.12, 11.13, 11.14, 11.15 · piped, the screen is on
 		--     stdout and carries no key hints. The step reads no input,
-		--     so stdin is no terminal either.
-		sh [[niwa >"$TMPDIR/piped" 2>/dev/null
+		--     so stdin is no terminal either. The drill read only stdout
+		--     for the hints, but the key line is a prompt and prompts go
+		--     to stderr, so both streams are read for it.
+		sh [[niwa >"$TMPDIR/piped" 2>"$TMPDIR/piped-err"
 			test "$?" -eq 0 || exit 1
 			grep -q "niwa · drillhost · .* resources" "$TMPDIR/piped" || exit 1
 			grep -q "would change" "$TMPDIR/piped" || exit 1
-			! grep -q quit "$TMPDIR/piped"]],
+			! grep -q quit "$TMPDIR/piped" || exit 1
+			! grep -q quit "$TMPDIR/piped-err"]],
 
 		-- 3
 		run "niwa apply --yes",
