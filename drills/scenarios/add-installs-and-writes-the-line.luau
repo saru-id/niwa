@@ -5,7 +5,7 @@
 --
 -- `niwa fmt` then gives every module one style. A module a person
 -- indented by hand comes out indented the way niwa writes its own
--- lines.
+-- lines, and the module add wrote into comes out unchanged.
 return scenario {
 	name = "add-installs-and-writes-the-line",
 	cites = { "C03-19", "C08-06", "C08-13", "C08-22" },
@@ -53,10 +53,19 @@ return scenario {
 		sh [[printf 'local niwa = require("@niwa")\nniwa.dock {\n        autohide = true,\n}\n' \
 			>"$HOME/.config/niwa/modules/messy.luau"]],
 
-		-- 9, 10 · fmt gives it niwa's own indentation. The newlines in
-		--         the needle hold the line whole, so eight spaces of
-		--         indentation cannot pass for two.
+		-- 9 · the module add wrote its line into, as niwa left it. The
+		--     copy lives outside the home, where no law reads it.
+		sh [[cp "$HOME/.config/niwa/modules/cli.luau" "$TMPDIR/cli.before"]],
+
+		-- 10, 11 · fmt gives the hand-indented module niwa's own
+		--          indentation. The newlines in the needle hold the line
+		--          whole, so eight spaces of indentation cannot pass for
+		--          two.
 		run "niwa fmt",
 		expect.file("~/.config/niwa/modules/messy.luau"):contains("\n  autohide = true,\n"),
+
+		-- 12 · and leaves the module niwa wrote byte for byte as it
+		--      was, so a line niwa writes is already in the one style
+		sh [[cmp "$TMPDIR/cli.before" "$HOME/.config/niwa/modules/cli.luau"]],
 	},
 }

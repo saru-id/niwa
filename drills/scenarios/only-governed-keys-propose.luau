@@ -1,7 +1,8 @@
 --!strict
 -- A domain the config touches for one key is not a subscription to the
--- whole domain. An app churning a key nobody governs is silence, and
--- the governed key moving still proposes. The System Settings domains
+-- whole domain. An app churning a key nobody governs is silence when
+-- the key first appears and when it changes after that, and the
+-- governed key moving still proposes. The System Settings domains
 -- are watched whole, so a key nobody declared proposes once it moves
 -- past what the watcher first saw. An app's own private domain is
 -- never watched at all.
@@ -52,20 +53,28 @@ return scenario {
 		sh [[/usr/bin/plutil -replace cachetoken -string churned \
 			"$HOME/Library/Preferences/com.example.churner.plist"]],
 
-		-- 5 · silence
+		-- 5 · silence. The key is new, and a key's first appearance
+		--     is learned silently whatever the watcher covers.
 		run "niwa pull --all" { lacks = { "cachetoken" } },
 
-		-- 6 · the governed key moves
+		-- 6, 7 · the app churns the same key again, and it is still
+		--        silence. A watcher that covered the whole domain
+		--        would propose this change.
+		sh [[/usr/bin/plutil -replace cachetoken -string churned-again \
+			"$HOME/Library/Preferences/com.example.churner.plist"]],
+		run "niwa pull --all" { lacks = { "cachetoken" } },
+
+		-- 8 · the governed key moves
 		sh [[/usr/bin/plutil -replace theme -string light \
 			"$HOME/Library/Preferences/com.example.churner.plist"]],
 
-		-- 7, 8 · and proposes, which edits the line that declares it
+		-- 9, 10 · and proposes, which edits the line that declares it
 		sh [[niwa pull --all >"$TMPDIR/governed" 2>/dev/null
 			test "$?" -eq 0 || exit 1
 			grep -q 'com.example.churner theme .*dark → light' "$TMPDIR/governed"]],
 		expect.file("~/.config/niwa/modules/cli.luau"):contains([[theme = "light"]]),
 
-		-- 9 · a key in a System Settings domain nobody declared, and a
+		-- 11 · a key in a System Settings domain nobody declared, and a
 		--     key in an app's own private domain
 		sh [[finder="$HOME/Library/Preferences/com.apple.finder.plist"
 			private="$HOME/Library/Preferences/com.example.private.plist"
@@ -74,17 +83,17 @@ return scenario {
 			/usr/bin/plutil -create xml1 "$private" || exit 1
 			/usr/bin/plutil -replace mood -string calm "$private"]],
 
-		-- 10 · the watcher first sees both, and a key it has not seen
+		-- 12 · the watcher first sees both, and a key it has not seen
 		--      before is learned rather than proposed
 		run "niwa pull --all" { lacks = { "ShowPathbar", "mood" } },
 
-		-- 11 · both move
+		-- 13 · both move
 		sh [[/usr/bin/plutil -replace ShowPathbar -bool YES \
 				"$HOME/Library/Preferences/com.apple.finder.plist" || exit 1
 			/usr/bin/plutil -replace mood -string wild \
 				"$HOME/Library/Preferences/com.example.private.plist"]],
 
-		-- 12 · the settings domain proposes, and the private one is
+		-- 14 · the settings domain proposes, and the private one is
 		--      silence
 		sh [[niwa pull --all >"$TMPDIR/watched" 2>/dev/null
 			test "$?" -eq 0 || exit 1
