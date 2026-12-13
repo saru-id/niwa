@@ -26,7 +26,7 @@
 -- the home, where no law reads them.
 return scenario {
 	name = "a-tampered-archive-installs-nothing",
-	cites = { "C13-03" },
+	cites = { "C01-04", "C13-03", "C13-13" },
 	base = "lived-in",
 	only = "stub",
 

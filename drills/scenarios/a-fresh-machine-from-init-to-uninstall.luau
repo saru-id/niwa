@@ -19,6 +19,7 @@
 return scenario {
 	name = "a-fresh-machine-from-init-to-uninstall",
 	cites = {
+		"C01-02",
 		"C01-05",
 		"C03-22",
 		"C04-01",
@@ -28,6 +29,7 @@ return scenario {
 		"C06-02",
 		"C08-14",
 		"C10-08",
+		"C10-12",
 		"C11-04",
 		"C12-13",
 		"C13-01",
@@ -36,6 +38,7 @@ return scenario {
 		"C13-08",
 		"C13-09",
 		"C13-10",
+		"C13-13",
 		"C13-15",
 	},
 	base = "lived-in",

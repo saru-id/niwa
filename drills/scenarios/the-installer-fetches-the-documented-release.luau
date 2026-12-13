@@ -23,7 +23,7 @@
 -- directory, where `github:` reaches it through the forwarded git.
 return scenario {
 	name = "the-installer-fetches-the-documented-release",
-	cites = { "C01-04", "C13-04" },
+	cites = { "C01-04", "C13-03", "C13-04", "C13-13" },
 	base = "lived-in",
 	only = "stub",
 

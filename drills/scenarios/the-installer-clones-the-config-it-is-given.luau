@@ -27,7 +27,7 @@
 -- after the clone and is no part of the address.
 return scenario {
 	name = "the-installer-clones-the-config-it-is-given",
-	cites = { "C10-12" },
+	cites = { "C10-12", "C13-13" },
 	base = "lived-in",
 	only = "stub",
 
