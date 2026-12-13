@@ -270,11 +270,10 @@ impl Ground {
     ///
     /// `place` is the machine's position among the names its scenario
     /// declares. A scenario that declares none has one machine, at
-    /// position zero, with no name. That machine answers to the host
-    /// name and the hardware id every stub machine had before a
-    /// scenario could declare two, so no stamp and no snapshot moves.
-    /// Each later machine's id counts up from that one, so two
-    /// machines of one scenario never share an id.
+    /// position zero, with no name. That machine answers `drillhost`
+    /// and the hardware id ending in D411, the values every snapshot
+    /// and stamp fixture holds. Each later machine's id counts up from
+    /// that one, so two machines of one scenario never share an id.
     pub fn plot(&self, name: Option<&str>, place: usize) -> Plot {
         Plot {
             root: self.held.path().join(name.unwrap_or(UNNAMED)),
@@ -286,9 +285,10 @@ impl Ground {
         }
     }
 
-    /// Leave the ground standing after the scenario is done with it.
-    pub fn keep(self) {
-        let _ = self.held.keep();
+    /// Leave the ground standing after the scenario is done with it,
+    /// and say where it stands.
+    pub fn keep(self) -> String {
+        self.held.keep().display().to_string()
     }
 }
 
@@ -1484,9 +1484,9 @@ mod tests {
         format!("    | \"IOPlatformUUID\" = \"00000000-0000-0000-0000-{id}\"\n")
     }
 
-    /// A machine its scenario gave no name answers the way every stub
-    /// machine answered before a scenario could declare two, byte for
-    /// byte, so no stamp and no snapshot moves. Two named machines on
+    /// A machine its scenario gave no name answers `drillhost` and the
+    /// hardware id ending in D411, byte for byte, the values every
+    /// snapshot and stamp fixture holds. Two named machines on
     /// one ground answer with names and ids of their own, and share
     /// the one remotes directory.
     #[test]

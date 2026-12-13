@@ -272,10 +272,12 @@ struct Injected {
 /// plan steps left.
 ///
 /// `elsewhere` names the steps, by number, that ran on another machine
-/// of the scenario. Each leaves this machine as it found it, so no law
-/// reads one as this machine's verb, and two verbs it stands between
-/// are still adjacent. `marks` still holds one reading per step: a
-/// step elsewhere reads as this machine standing still.
+/// of the scenario. The walk reads this machine again after each of
+/// them and fails a step that changed it, so by here each one left
+/// this machine as it found it. No law reads one as this machine's
+/// verb, and two verbs it stands between are still adjacent. `marks`
+/// still holds one reading per step: a step elsewhere reads as this
+/// machine standing still.
 pub fn judge(
     machine: &Machine,
     steps: &[Step],

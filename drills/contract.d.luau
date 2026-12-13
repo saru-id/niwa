@@ -31,7 +31,7 @@ export type Effect = { kind: string }
 -- forwarded git to reach as upstream, `{root}` the directory the
 -- whole machine stands in, `{host}` the name the machine answers to,
 -- and `{hardware}` its hardware id. The machines of one scenario share
--- `{remotes}` and differ in the rest. Every fixture is a fact too: one
+-- `{remotes}` and `{uid}` and differ in the rest. Every fixture is a fact too: one
 -- that is a single word stands for that word, and a list stands for
 -- its words one per line. So is
 -- any placeholder that bound one word. A brace pair holding anything

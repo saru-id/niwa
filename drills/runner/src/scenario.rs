@@ -762,7 +762,7 @@ fn machines_of(header: &Table, id: &str) -> Result<Vec<String>, String> {
         (!shaped || name == "remotes").then(|| {
             format!(
                 "machines names \"{name}\", and a machine is named in lower-case letters, \
-                 digits and dashes, and never remotes"
+                 digits and dashes, starting with a letter, and never remotes"
             )
         })
     })?;
@@ -811,6 +811,21 @@ fn placed(step: &Table, machines: &[String], id: &str) -> Result<Option<(usize, 
     let held: Table = step
         .get("steps")
         .map_err(|error| broke(id, &format!("on \"{name}\": {error}")))?;
+    // A step handed in place of the list is a table too, and reading
+    // it as a list finds nothing in it. So is an empty list. Either
+    // would load and run nothing on the machine it names.
+    let one = held
+        .contains_key("kind")
+        .map_err(|error| broke(id, &format!("on \"{name}\": {error}")))?;
+    if one || held.raw_len() == 0 {
+        return Err(broke(
+            id,
+            &format!(
+                "on \"{name}\" holds no list of steps; write on \"{name}\" {{ step, … }} with at \
+                 least one step"
+            ),
+        ));
+    }
     Ok(Some((place, held)))
 }
 
@@ -2364,8 +2379,22 @@ mod tests {
                 "a scenario that declares machines kills no run",
             ),
             (
+                on(
+                    "\tsteps = { on \"alpha\" (run \"niwa apply --yes\"), on \"beta\" { run \"niwa plan\" } },",
+                ),
+                "on \"alpha\" holds no list of steps",
+            ),
+            (
+                on("\tsteps = { on \"alpha\" {}, on \"beta\" { run \"niwa plan\" } },"),
+                "on \"alpha\" holds no list of steps",
+            ),
+            (
                 header("\tonly = \"stub\",\n\tmachines = { \"remotes\" },\n\tsteps = {},"),
                 "machines names \"remotes\"",
+            ),
+            (
+                header("\tonly = \"stub\",\n\tmachines = { \"1a\" },\n\tsteps = {},"),
+                "starting with a letter",
             ),
             (
                 header("\tonly = \"stub\",\n\tmachines = { \"Alpha\" },\n\tsteps = {},"),

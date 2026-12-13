@@ -264,14 +264,22 @@ impl Seat {
 
 /// Leave the ground standing, and say where a person finds the machine
 /// a failure is about.
+///
+/// A stub scenario keeps its whole ground, every machine on it, so the
+/// ground is the place named, with the machine the failure is about
+/// when the scenario gave it a name.
 fn kept(ground: Option<Ground>, seats: Vec<Seat>, at: usize) -> String {
-    if let Some(ground) = ground {
-        ground.keep();
+    let seat = seats.into_iter().nth(at);
+    match ground {
+        Some(ground) => {
+            let place = ground.keep();
+            match seat.and_then(|seat| seat.name) {
+                Some(name) => format!("{place} ({name})"),
+                None => place,
+            }
+        }
+        None => seat.map_or_else(String::new, |seat| seat.machine.keep()),
     }
-    seats
-        .into_iter()
-        .nth(at)
-        .map_or_else(String::new, |seat| seat.machine.keep())
 }
 
 /// Each machine, with the reading taken before the first step.
@@ -330,6 +338,10 @@ fn walk(
             Ok(printed) => (printed, None),
             Err(trouble) => (None, Some(trouble)),
         };
+        let (elsewhere, reached) = match untouched(&seats, at) {
+            Ok(elsewhere) => (elsewhere, None),
+            Err(trouble) => (Vec::new(), Some(trouble)),
+        };
         // A refusal comes first: a step that failed because a tool
         // answered nothing would otherwise report the exit code and
         // bury the reason for it.
@@ -351,7 +363,8 @@ fn walk(
                     &seat.churned,
                     taken.as_ref().ok()?,
                 )
-            });
+            })
+            .or(reached);
         if let Some(trouble) = trouble {
             let origin = trouble.origin;
             record(
@@ -376,16 +389,9 @@ fn walk(
             );
         }
         screens.push(printed);
-        // A step runs on one machine, and nothing on a ground reaches
-        // another machine's places but through the remotes, which no
-        // mark walks. So every other machine stands where its last
-        // reading left it.
         let Ok(after) = taken else { continue };
-        for (other, seat) in seats.iter_mut().enumerate() {
-            if other != at {
-                let held = seat.marks.last().cloned().unwrap_or_default();
-                seat.marks.push(held);
-            }
+        for (other, held) in elsewhere {
+            seats[other].marks.push(held);
         }
         seats[at].marks.push(after.held);
         seats[at].churned = after.churn;
@@ -409,6 +415,56 @@ fn walk(
         );
     }
     lawful(scenario, source, ground, seats, &screens)
+}
+
+/// A fresh reading of every machine but the one at `at`, which a step
+/// just ran on, or the trouble of the first one that step changed.
+///
+/// The machines of a scenario stand side by side on one ground, so a
+/// hand step can reach another machine's places through the remotes'
+/// parent. A law reads two steps of one machine as adjacent when only
+/// steps elsewhere stand between them, which is true only while those
+/// steps leave it alone. So every other machine is read again after
+/// every step, and one that moved fails the step. A scenario with one
+/// machine has no other to read.
+fn untouched(seats: &[Seat], at: usize) -> Result<Vec<(usize, Mark)>, Trouble> {
+    let mut read = Vec::new();
+    for (other, seat) in seats.iter().enumerate() {
+        if other == at {
+            continue;
+        }
+        let name = seat.name.as_deref().unwrap_or("another machine");
+        let now = seat.machine.mark().map_err(|happened| {
+            Trouble::plain(
+                format!("{name} could not be read: {happened}"),
+                "every machine of the scenario can be read after every step".to_string(),
+            )
+        })?;
+        let moved = seat
+            .marks
+            .last()
+            .map(|before| snapshot::diff(before, &now.held))
+            .unwrap_or_default();
+        if !moved.is_empty() {
+            let changes: Vec<String> = moved.iter().map(snapshot::Change::spoken).collect();
+            return Err(Trouble {
+                happened: format!(
+                    "the step changed {name}, which it did not run on: {}",
+                    changes.join(", ")
+                ),
+                expected: "a step changes the machine it runs on and no other; the machines share \
+                           only the remotes"
+                    .to_string(),
+                seen: None,
+                next: Some(format!(
+                    "move the step into on \"{name}\", or reach {name} through the remotes"
+                )),
+                origin: Origin::Niwa,
+            });
+        }
+        read.push((other, now.held));
+    }
+    Ok(read)
 }
 
 /// What the ledger says about a scenario that got through its steps,
@@ -1809,6 +1865,108 @@ mod tests {
         );
         assert_eq!(trouble.next, Some(crate::harvest::Unaccounted::next()));
         assert!(trouble.origin == Origin::Niwa);
+    }
+
+    /// Two machines on one ground, each with a config. A step on beta
+    /// reaches alpha's home or the remotes, between two steps of
+    /// alpha's own. Only a step that changes alpha is refused.
+    fn across(id: &str, reach: &str) -> (tempfile::TempDir, PathBuf) {
+        let held = tempfile::tempdir().unwrap();
+        let source = held.path().join(format!("{id}.luau"));
+        std::fs::write(
+            &source,
+            format!(
+                "return scenario {{\n\
+                 \tname = \"{id}\",\n\
+                 \tcites = {{ \"C01-01\" }},\n\
+                 \tbase = \"lived-in\",\n\
+                 \tonly = \"stub\",\n\
+                 \tmachines = {{ \"alpha\", \"beta\" }},\n\
+                 \tsteps = {{\n\
+                 \t\ton \"alpha\" {{\n\
+                 \t\t\tgiven.config [[local niwa = require(\"@niwa\")]],\n\
+                 \t\t\tsh [[: >\"$HOME/.probe-file\"]],\n\
+                 \t\t}},\n\
+                 \t\ton \"beta\" {{\n\
+                 \t\t\tgiven.config [[local niwa = require(\"@niwa\")]],\n\
+                 \t\t\tsh [[{reach}]],\n\
+                 \t\t}},\n\
+                 \t\ton \"alpha\" {{ sh [[: >\"$HOME/.probe-file\"]] }},\n\
+                 \t}},\n\
+                 }}\n"
+            ),
+        )
+        .unwrap();
+        (held, source)
+    }
+
+    fn walked(source: &Path) -> Verdict {
+        let repo = Path::new(crate::REPO);
+        let contracts =
+            Contracts::load(&repo.join("drills/contracts"), crate::probe::tests::shim()).unwrap();
+        let scenario = crate::scenario::load(source).unwrap();
+        stub(
+            &scenario,
+            source,
+            &repo.join("target/debug/niwa"),
+            &contracts,
+        )
+    }
+
+    /// A hand step on beta can reach alpha's home through the ground
+    /// both stand on. The laws would judge alpha's two steps adjacent
+    /// across a change neither made, so the step that made it fails,
+    /// naming the machine it changed and what changed. The whole
+    /// ground is kept, and the report names it with the machine the
+    /// step ran on.
+    #[test]
+    fn a_step_that_changes_another_machine_fails_there() {
+        let (_held, source) = across(
+            "reaches-across",
+            "rm \"$NIWA_DRILL_REMOTES/../alpha/home/.probe-file\"",
+        );
+        let Verdict::Red(red) = walked(&source) else {
+            panic!("a step that changed another machine went green");
+        };
+        let kept = red
+            .rendered
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("the machine is kept at "))
+            .and_then(|place| place.strip_suffix(" (beta)"))
+            .map(PathBuf::from);
+        if let Some(kept) = &kept {
+            std::fs::remove_dir_all(kept).unwrap();
+        }
+        assert!(
+            red.rendered.contains("step 4 · on beta · sh"),
+            "{}",
+            red.rendered
+        );
+        assert!(
+            red.rendered
+                .contains("the step changed alpha, which it did not run on: - ~/.probe-file"),
+            "{}",
+            red.rendered
+        );
+        assert!(!red.may_retry);
+        let kept = kept.unwrap();
+        assert!(
+            kept.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("drill-reaches-across-")),
+            "{}",
+            kept.display()
+        );
+    }
+
+    /// The remotes are the one place both machines reach, so a step on
+    /// beta that writes there changes no machine.
+    #[test]
+    fn a_step_that_writes_the_remotes_changes_no_machine() {
+        let (_held, source) = across("reaches-upstream", ": >\"$NIWA_DRILL_REMOTES/.probe-file\"");
+        let verdict = walked(&source);
+        if let Verdict::Red(red) = &verdict {
+            panic!("{}", red.rendered);
+        }
     }
 
     #[test]

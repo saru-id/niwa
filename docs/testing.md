@@ -221,6 +221,13 @@ The machines share one thing, the remotes directory, which is upstream
 to all of them. A hand step moves the config between them with `git`,
 the way a person does.
 
+The machines stand side by side in one directory, so a hand step can
+still reach another machine's home through the parent of the remotes.
+The runner checks for that. After every step it reads every machine
+again, and a step that changed a machine it did not run on fails. The
+report names the step, the machine it ran on, the machine that changed
+and what changed.
+
 A step counts across every `on`, so step numbers read as written. A
 step runs in its machine's root, under that machine's environment, and
 an `expect` inside it reads that machine. In a scenario that declares
@@ -232,14 +239,17 @@ Machines stand only in the stub world, so such a scenario says
 `only = "stub"`. It wounds no tool and kills no run, because a wound
 binds one machine's tools and a kill freezes one machine's calls by
 number. Each of these is refused at load. A name is lower-case
-letters, digits and dashes, and never `remotes`.
+letters, digits and dashes, starts with a letter, and is never
+`remotes`. An `on` takes a list of one or more steps, and an `on`
+handed a single step or an empty list is refused at load.
 
 The laws judge each machine over its own readings. A step on another
-machine leaves this one as it found it, so two applies on either side
-of it still stand adjacent. The green line names the laws that judged
-each machine, machine by machine. A failure names the machine its
-step ran on, and the whole scenario's directory is kept, with every
-machine in it.
+machine has left this one as it found it, because the runner fails a
+step that did not, so two applies on either side of it still stand
+adjacent. The green line names the laws that judged each machine,
+machine by machine. A failure keeps the whole scenario's directory,
+with every machine in it. The report prints that directory and names
+the machine the step ran on.
 
 ## What a contract answers with
 
@@ -265,8 +275,8 @@ that is a list stands for its words one per line, which is what a
 tool answering with a list prints, and `fixture_holds` asks whether
 such a list holds a word. `laid(path)` asks whether a path leads to
 something when the call comes. A link counts only when what it points
-at stands, so a dangling link answers no. The path may be one an
-earlier call laid, so a tool answers for what niwa already did. It
+at stands, so a dangling link answers no. The path may be one niwa
+wrote earlier, so a tool answers for what niwa already did. It
 may also be a marker a hand step lays, to put the machine in a state
 the tool answers for differently. `ioreg` is one such tool: with its
 marker laid it answers with no platform UUID, so a scenario can hold
