@@ -37,8 +37,13 @@ return scenario {
 			niwa.brew.formula { "htop" }
 		]],
 
-		-- 5, 6 · staging names the removal and does not take it
-		run "niwa pull --all" { contains = { "interactive" } },
+		-- 5, 6 · staging names the removal on stdout and does not take
+		--        it. The drill read stdout alone, so this pull runs on
+		--        pipes by hand. Its file lives outside the home, where
+		--        no law reads it.
+		sh [[niwa pull --all >"$TMPDIR/staged" 2>/dev/null
+			test "$?" -eq 0 || exit 1
+			grep -q "interactive" "$TMPDIR/staged"]],
 		sh [[test -d "$HOMEBREW_PREFIX/Cellar/fd"]],
 
 		-- 7 · the walk asks, and a person accepts
@@ -73,17 +78,17 @@ return scenario {
 		--      the input stays open until stdout says the walk is
 		--      over: script ends niwa's input when its own ends, and
 		--      an input that ended first would answer nothing. Each
-		--      wait reads its file every twentieth of a second, and
-		--      gives up after eight seconds, inside the ten a hand
-		--      step may take. The files live outside the home, where
-		--      no law reads them.
+		--      wait reads its file every twentieth of a second. The two
+		--      share one deadline on the clock, at most six seconds
+		--      after the first read, so together they give up inside
+		--      the ten a hand step may take. The files live outside
+		--      the home, where no law reads them.
 		sh [[out="$TMPDIR/pull-stdout"
 			err="$TMPDIR/pull-stderr"
+			deadline=$(($(/bin/date +%s) + 6))
 			holds() {
-				tries=0
 				until grep -q "$1" "$2" 2>/dev/null; do
-					tries=$((tries + 1))
-					test "$tries" -le 160 || return 1
+					test "$(/bin/date +%s)" -lt "$deadline" || return 1
 					sleep 0.05
 				done
 			}

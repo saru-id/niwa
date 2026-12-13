@@ -48,18 +48,18 @@ return scenario {
 			/usr/bin/plutil -replace autohide -bool NO \
 				"$HOME/Library/Preferences/com.apple.dock.plist"]],
 
-		-- 5 · the pull exits clean and names what it held back. The
-		--     gate names the token's shape by its prefix and four
-		--     characters more, and nothing past them reaches the
-		--     screen. The needle starts after the tilde, because a
-		--     needle's `~/` is the machine's home spelled out, and the
-		--     screen keeps the tilde.
-		run "niwa pull --all" {
-			contains = {
-				"/.zshrc held back: line 2 looks like a GitHub personal access token (ghp_AbCd…); the rest of the pull proceeded",
-			},
-			lacks = { "ghp_AbCdE" },
-		},
+		-- 5 · the pull exits clean and names what it held back, on
+		--     stdout. The drill read stdout alone, so this pull, the
+		--     one that holds the token back, runs on pipes by hand.
+		--     The gate names the token's shape by its prefix and four
+		--     characters more, and nothing past them reaches either
+		--     stream. The files live outside the home, where no law
+		--     reads them.
+		sh [[niwa pull --all >"$TMPDIR/held" 2>"$TMPDIR/held-err"
+			test "$?" -eq 0 || exit 1
+			grep -qF "~/.zshrc held back: line 2 looks like a GitHub personal access token (ghp_AbCd…); the rest of the pull proceeded" \
+				"$TMPDIR/held" || exit 1
+			! grep -q "ghp_AbCdE" "$TMPDIR/held" "$TMPDIR/held-err"]],
 
 		-- 6, 7 · the source keeps the bytes it had, and no file in the
 		--        repository holds the token

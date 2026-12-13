@@ -40,8 +40,13 @@ return scenario {
 		-- 3
 		run "niwa apply --yes",
 
-		-- 4 · a converged machine has nothing to pull
-		run "niwa pull --all" { contains = { "nothing to pull" } },
+		-- 4 · a converged machine has nothing to pull, on stdout. The
+		--     drill read stdout alone, so this pull runs on pipes by
+		--     hand. Its file lives outside the home, where no law
+		--     reads it.
+		sh [[niwa pull --all >"$TMPDIR/converged" 2>/dev/null
+			test "$?" -eq 0 || exit 1
+			grep -q "nothing to pull" "$TMPDIR/converged"]],
 
 		-- 5 · a person edits the live file
 		sh [[printf 'export EDITOR=nvim\nalias ll="eza -l"\n' >"$HOME/.zshrc"]],
