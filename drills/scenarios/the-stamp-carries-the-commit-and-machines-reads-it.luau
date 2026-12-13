@@ -37,28 +37,29 @@ return scenario {
 		-- 3
 		run "niwa apply --yes",
 
-		-- 4, 5, 6, 7 · the stamp is a file under the machine's name.
-		--     The commit holds only the config, and the contract pins
-		--     git's identity and dates, so its hash is the same on
-		--     every run. A stamp carries the clock, so a commit with
-		--     one in its history would hash differently on every run.
-		--     This commit has none.
+		-- 4, 5, 6, 7 · the stamp is a file under the machine's name,
+		--     and it names a commit. Step 9 holds that commit to the
+		--     config's head.
 		expect.file("~/.config/niwa/state/drillhost.toml"):contains([[name = "drillhost"]]),
 		expect.file("~/.config/niwa/state/drillhost.toml"):contains("applied = "),
 		expect.file("~/.config/niwa/state/drillhost.toml"):contains("resources = 2"),
-		expect.file("~/.config/niwa/state/drillhost.toml"):contains([[config = "e5d24eb"]]),
+		expect.file("~/.config/niwa/state/drillhost.toml"):contains([[config = "]]),
 
 		-- 8 · the stamp the first apply left does not dirty the tree.
 		--     Nothing stands between the two applies, so L1 holds this
 		--     one to changing nothing the first did not.
 		run "niwa apply --yes",
 
-		-- 9 · the id the stamp keys on is the one niwa keeps in its
-		--     state directory. It is read here, after the second
-		--     apply, because a hand step between the two applies
-		--     would part them. The first apply wrote the id file the
-		--     second one read.
+		-- 9 · the commit the stamp names is the config's head, and the
+		--     id it keys on is the one niwa keeps in its state
+		--     directory. Both are read here, after the second apply,
+		--     because a hand step between the two applies would part
+		--     them. No commit lands between the two, and the first
+		--     apply wrote the id file the second one read.
 		sh [[stamp="$HOME/.config/niwa/state/drillhost.toml"
+			head=$(git -C "$HOME/.config/niwa" rev-parse --short HEAD) || exit 1
+			test -n "$head" || exit 1
+			grep -qx "config = \"$head\"" "$stamp" || exit 1
 			id=$(cat "$HOME/.local/state/niwa/machine-id") || exit 1
 			test -n "$id" || exit 1
 			grep -qx "machine_id = \"$id\"" "$stamp"]],
