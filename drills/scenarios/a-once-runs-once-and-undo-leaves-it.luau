@@ -10,6 +10,8 @@ return scenario {
 	base = "lived-in",
 	only = "stub",
 
+	retires = { "02.19b", "02.19c", "02.19d" },
+
 	steps = {
 		-- 1
 		given.config [[

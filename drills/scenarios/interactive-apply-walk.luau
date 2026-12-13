@@ -8,6 +8,8 @@ return scenario {
 	base = "lived-in",
 	only = "stub",
 
+	retires = { "02.24" },
+
 	steps = {
 		given.config [[
 			local niwa = require("@niwa")

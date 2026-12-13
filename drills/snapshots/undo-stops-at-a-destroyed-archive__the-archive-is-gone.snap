@@ -1,0 +1,10 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+~ undo would reverse 2 changes
+  file:~/.undo-newer
+  file:~/.undo-keeper
+✗ reading the archived copy for file:~/.undo-keeper failed
+  No such file or directory (os error 2)
+✗ 1 change reversed · 1 change not reversed · run `niwa undo` again once the cause is fixed

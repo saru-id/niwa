@@ -1,0 +1,12 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+ init ──────────────────────────────
+~ ~/.zshrc   content differs
+✓ 1 checked · 0 changed · 1 protected · [t]
+  file:~/.zshrc holds edits niwa never wrote: pull them home, or apply --force '~/.zshrc'
+ 
+ ~/.zshrc ──────────────────────────
+ - export EDITOR=vim # mine
+ + export EDITOR=nvim
