@@ -12,6 +12,12 @@
 -- digest alone could not see an install that went ahead. The inode
 -- can, because the installer moves a new file into place.
 --
+-- The shasum contract decides the mismatch by the checksum list's
+-- name and never compares bytes. What this holds is the installer's
+-- side: it asks for the comparison before it unpacks, and it stops on
+-- the answer. A failed detach also exits 1, so the step reads the
+-- refusal only the installer prints.
+--
 -- The installs run on pipes with no controlling terminal. A piped
 -- install's screen is stdout and then stderr, so the refusal is read
 -- once more by hand, on stderr alone. That second refusal runs from
@@ -23,6 +29,12 @@ return scenario {
 	cites = { "C13-03" },
 	base = "lived-in",
 	only = "stub",
+
+	retires = {
+		"12.7",
+		"12.8",
+		"12.9",
+	},
 
 	steps = {
 		-- 1 · the doctor the laws run reads a config
@@ -41,7 +53,7 @@ return scenario {
 		sh [[{ /usr/bin/stat -f '%i' "$HOME/.local/bin/niwa" &&
 			/usr/bin/shasum -a 256 "$HOME/.local/bin/niwa"; } >"$TMPDIR/before"]],
 
-		-- 4 · the tampered release is refused, and says so
+		-- 4 · 12.7 · the tampered release is refused, and says so
 		install {
 			version = "6.6.6",
 			base = "https://drills.invalid/release",
@@ -54,12 +66,12 @@ return scenario {
 		-- 5 · it never unpacked the archive
 		expect.calls("tar -xzf"):count(1),
 
-		-- 6 · the binary is the same file with the same bytes
+		-- 6 · 12.9 · the binary is the same file with the same bytes
 		sh [[{ /usr/bin/stat -f '%i' "$HOME/.local/bin/niwa" &&
 			/usr/bin/shasum -a 256 "$HOME/.local/bin/niwa"; } |
 			/usr/bin/cmp -s - "$TMPDIR/before"]],
 
-		-- 7 · the refusal is on stderr
+		-- 7 · 12.8 · the refusal is on stderr
 		sh [[NIWA_VERSION=6.6.6 NIWA_RELEASE_BASE=https://drills.invalid/release \
 			/bin/sh payload/install.sh >"$TMPDIR/refused" 2>"$TMPDIR/refused-err"
 			test "$?" -eq 1 || exit 1

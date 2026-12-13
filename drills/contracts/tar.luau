@@ -8,9 +8,12 @@ return contract {
 		-- What the installer's archive holds. The installer chmods it
 		-- and moves it into ~/.local/bin, and the walk that follows a
 		-- config runs it. So it records how it was called: the
-		-- arguments, and whether its stdin is a terminal, on stdout,
-		-- where the installer's own screen shows it.
-		release = "#!/bin/sh\nstate='not a tty'\n[ -t 0 ] && state='a tty'\nprintf 'niwa %s · stdin is %s\\n' \"$*\" \"$state\"\n",
+		-- arguments, and whether its stdin is a terminal. The line goes
+		-- to stdout, where the installer's own screen shows it, and to
+		-- the end of $TMPDIR/walk, where it stays even when the
+		-- installer hides the screen. That file is outside the home,
+		-- so no law reads it.
+		release = "#!/bin/sh\nstate='not a tty'\n[ -t 0 ] && state='a tty'\nprintf 'niwa %s · stdin is %s\\n' \"$*\" \"$state\" | tee -a \"$TMPDIR/walk\"\n",
 	},
 
 	entries = {

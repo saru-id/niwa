@@ -10,6 +10,12 @@
 -- The drill read stdout and stderr apart, so every verb whose words it
 -- read runs on pipes by hand and reads one stream alone. Their files
 -- live outside the home, where no law reads them.
+--
+-- Day one ran init, the first apply and a plan through the copy the
+-- installer laid, which was a copy of the binary under test. Here they
+-- run that binary itself. A verb through the installed copy is the
+-- real world's: day-one-rehearsal applies through the published
+-- release the installer laid.
 return scenario {
 	name = "a-fresh-machine-from-init-to-uninstall",
 	cites = {
@@ -58,6 +64,9 @@ return scenario {
 		"11.34",
 		"11.35",
 		"11.36",
+		"12.12",
+		"12.13",
+		"12.14",
 	},
 
 	steps = {
@@ -72,7 +81,7 @@ return scenario {
 			echo '{"installed_on_request":false}' \
 				>"$prefix/Cellar/oniguruma/6.9.9/INSTALL_RECEIPT.json"]],
 
-		-- 2 · 11.1
+		-- 2 · 11.1, 12.12
 		run "niwa init",
 
 		-- 3–9 · 11.2, the whole skeleton. The lock is beyond the drill:
@@ -126,60 +135,63 @@ return scenario {
 			git add -A || exit 1
 			git commit -qm starter]],
 
-		-- 22 · 11.20
+		-- 22 · 11.20, 12.13
 		run "niwa apply --yes",
 
-		-- 23, 24 · 11.21, the one formula the starter adds, read after
+		-- 23 · 12.14 · the rehearsal ends in sync
+		run "niwa plan",
+
+		-- 24, 25 · 11.21, the one formula the starter adds, read after
 		--          the first apply. The receipt lies in the brew prefix,
 		--          outside the home.
 		expect.calls("brew install luau-lsp"):count(1),
 		sh [[test -d "$HOMEBREW_PREFIX/Cellar/luau-lsp"]],
 
-		-- 25 · 11.23 · the first apply settled the starter, read on stdout
+		-- 26 · 11.23 · the first apply settled the starter, read on stdout
 		sh [[niwa >"$TMPDIR/settled" 2>/dev/null
 			test "$?" -eq 0 || exit 1
 			grep -q "in sync" "$TMPDIR/settled"]],
 
-		-- 26, 27 · beyond the drill · the starter applied twice more, with
+		-- 27, 28 · beyond the drill · the starter applied twice more, with
 		--          nothing between, which L1 holds to changing almost
 		--          nothing (C01-01)
 		run "niwa apply --yes",
 		run "niwa apply --yes",
 
-		-- 28 · 11.29
+		-- 29 · 11.29
 		sh [[niwa export >/dev/null 2>&1
 			test "$?" -eq 1]],
 
-		-- 29 · 11.30, 11.31 · the document is on stdout
+		-- 30 · 11.30, 11.31 · the document is on stdout
 		sh [[niwa export --markdown >"$TMPDIR/export" 2>/dev/null
 			test "$?" -eq 0 || exit 1
 			grep -q '^# drillhost' "$TMPDIR/export" || exit 1
 			grep -q '^## cli' "$TMPDIR/export" || exit 1
 			grep -q 'brew.formula:jq' "$TMPDIR/export"]],
 
-		-- 30 · 11.32
+		-- 31 · 11.32
 		sh [[niwa migrate >"$TMPDIR/migrate" 2>/dev/null
 			test "$?" -eq 0 || exit 1
 			grep -q 'nothing to migrate' "$TMPDIR/migrate"]],
 
-		-- 31 · 11.33
+		-- 32 · 11.33
 		sh [[niwa self update >"$TMPDIR/self-update" 2>/dev/null
 			test "$?" -eq 1 || exit 1
 			grep -q 'no release channel' "$TMPDIR/self-update"]],
 
-		-- 32 · 11.34
+		-- 33 · 11.34
 		run "niwa uninstall",
 
-		-- 33 · 11.35 · the binary is gone. The machine's PATH holds its
+		-- 34 · 11.35 · the binary is gone. The machine's PATH holds its
 		--      own bin and the two system directories, and the binary
 		--      stood in that bin. L6 holds the same path.
 		sh [[! command -v niwa >/dev/null]],
 
-		-- 34, 35 · 11.35 · the watcher and the shared data are gone
+		-- 35, 36 · 11.35 · the watcher and the shared data are gone
 		expect.file("~/Library/LaunchAgents/rs.niwa.watcher.plist"):absent(),
 		expect.file("~/.local/share/niwa"):absent(),
 
-		-- 36, 37 · 11.36 · the journal and the applied file stay
+		-- 37, 38 · 11.36 · the journal and the applied file stay
 		expect.file("~/.local/state/niwa/journal.json"):contains("brew.formula:luau-lsp"),
 		sh [[grep -qx yes "$HOME/.applied"]],
 	},
