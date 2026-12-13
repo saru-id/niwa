@@ -199,8 +199,9 @@ machine would be a scenario proving the opposite of what it declared.
 
 A contract writes its answers from the machine's own facts rather
 than from anything canned. The facts are `{home}`, `{uid}`,
-`{brew_prefix}`, `{remotes}`, every word a placeholder bound, and
-every fixture the tool names. A fixture that is one word stands for that word. One
+`{brew_prefix}`, `{remotes}`, `{root}`, every word a placeholder
+bound, and every fixture the tool names. `{root}` is the directory the
+whole machine stands in. A fixture that is one word stands for that word. One
 that is a list stands for its words one per line, which is what a
 tool answering with a list prints, and `fixture_holds` asks whether
 such a list holds a word. `laid(path)` asks whether anything stands at

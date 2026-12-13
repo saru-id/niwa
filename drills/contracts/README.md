@@ -72,6 +72,11 @@ environment in the contract does that:
   remotes directory. `{remotes}` is that directory. It stands beside
   the home, outside every root a mark walks, and a hand step finds it
   as `$NIWA_DRILL_REMOTES`.
+- `GIT_CEILING_DIRECTORIES={root}`, so git looks for a repository no
+  higher than the machine's root. The root is a temporary directory,
+  and the directory it stands in may sit inside a repository. A call
+  from a directory that is no repository fails rather than answering
+  for the one outside.
 - A pinned identity and pinned dates, with signing off, so a commit of
   the same bytes has the same hash on every run.
 

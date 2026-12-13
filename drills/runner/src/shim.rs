@@ -151,7 +151,12 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
             &control.join("calls.log"),
             &call(tool, args, None, None, step(control), hand),
         );
-        return hand_on(control, forward, args, &facts(held, &Bindings::new(), uid));
+        return hand_on(
+            control,
+            forward,
+            args,
+            &facts(held, &Bindings::new(), uid, control),
+        );
     }
     // The tool travels with the entry that matched. An entry only
     // matches when a contract names this tool, so a tool nothing
@@ -182,7 +187,7 @@ fn served(control: &Path, tool: &str, args: &[String]) -> Result<ExitCode, Strin
             ));
         }
     };
-    let facts = facts(held, bound, uid);
+    let facts = facts(held, bound, uid, control);
     let step = step(control);
     let behavior = inventory
         .behaviors
@@ -566,9 +571,16 @@ fn uid(control: &Path) -> Option<u32> {
 /// facts, the tool's single-word fixtures, and the words the
 /// invocation bound. A canned number or path would be true on one
 /// computer; these read the same for everybody who runs the drills.
-fn facts(tool: &Tool, bound: &Bindings, uid: u32) -> BTreeMap<String, String> {
+///
+/// The root is the directory the control directory stands in, which
+/// is the whole stub machine: its home, its bin, its remotes and its
+/// temporary directory.
+fn facts(tool: &Tool, bound: &Bindings, uid: u32, control: &Path) -> BTreeMap<String, String> {
     let mut facts = BTreeMap::new();
     facts.insert("uid".to_string(), uid.to_string());
+    if let Some(root) = control.parent() {
+        facts.insert("root".to_string(), root.display().to_string());
+    }
     for (name, variable) in [
         ("home", "HOME"),
         ("brew_prefix", "HOMEBREW_PREFIX"),
@@ -1066,9 +1078,25 @@ mod tests {
             knobs: Vec::new(),
             forward: None,
         };
-        let facts = facts(&tool, &Bindings::new(), 501);
+        let facts = facts(&tool, &Bindings::new(), 501, Path::new("/machine/drill"));
         assert_eq!(facts["outdated"], "neovim\nripgrep\n");
         assert_eq!(facts["nothing"], "");
+    }
+
+    /// The root is the whole machine, so a forwarded git told to look
+    /// no higher than it never answers for a repository outside.
+    #[test]
+    fn the_root_is_where_the_control_directory_stands() {
+        let tool = Tool {
+            name: "git".to_string(),
+            fixtures: BTreeMap::new(),
+            refusals: BTreeMap::new(),
+            entries: Vec::new(),
+            knobs: Vec::new(),
+            forward: None,
+        };
+        let facts = facts(&tool, &Bindings::new(), 501, Path::new("/machine/drill"));
+        assert_eq!(facts["root"], "/machine");
     }
 
     /// A marker is read when the call comes, so a hand step that lays

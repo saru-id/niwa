@@ -21,9 +21,10 @@ use crate::scenario::Wound;
 /// The facts every template may name, whatever the tool. `{home}` is
 /// the machine's home directory, `{uid}` the user id that owns it,
 /// `{brew_prefix}` the package prefix the machine's environment points
-/// at, and `{remotes}` the directory a hand step lays a repository in
-/// for a forwarded git to reach as upstream.
-const MACHINE_FACTS: [&str; 4] = ["home", "uid", "brew_prefix", "remotes"];
+/// at, `{remotes}` the directory a hand step lays a repository in for
+/// a forwarded git to reach as upstream, and `{root}` the directory
+/// the whole machine stands in.
+const MACHINE_FACTS: [&str; 5] = ["home", "uid", "brew_prefix", "remotes", "root"];
 
 /// The refusals a behavior can speak with. One name per behavior that
 /// says anything, so a contract cannot carry words nothing reaches.
@@ -1428,11 +1429,12 @@ mod tests {
     const GIT: std::time::Duration = std::time::Duration::from_secs(10);
 
     /// git, run the way a forwarded call runs it: the git contract's
-    /// environment, with these remotes written in, over a cleared
-    /// environment the way a scenario machine clears its own.
+    /// environment, with these remotes and the machine root they stand
+    /// in written in, over a cleared environment the way a scenario
+    /// machine clears its own.
     #[allow(
         clippy::literal_string_with_formatting_args,
-        reason = "`{remotes}` is a contract fact, which the shim writes in the same way"
+        reason = "`{remotes}` and `{root}` are contract facts, which the shim writes in the same way"
     )]
     fn git(home: &Path, remotes: &Path, args: &[&str]) -> crate::spawn::Transcript {
         let git = shipped()
@@ -1450,7 +1452,9 @@ mod tests {
         for (name, value) in &forward.env {
             command.env(
                 name,
-                value.replace("{remotes}", &remotes.display().to_string()),
+                value
+                    .replace("{remotes}", &remotes.display().to_string())
+                    .replace("{root}", &remotes.parent().unwrap().display().to_string()),
             );
         }
         crate::spawn::piped(command, None, GIT).ok().unwrap()
@@ -1528,6 +1532,34 @@ mod tests {
             !cloned.text.contains("--depth is ignored"),
             "{}",
             cloned.text
+        );
+    }
+
+    /// A machine's root is a temporary directory, and the directory it
+    /// stands in may sit inside somebody's repository. The forwarded
+    /// git looks for a repository no higher than the machine's root,
+    /// so a call from a home that is no repository says so rather
+    /// than answering for the repository outside.
+    #[test]
+    fn the_forwarded_git_sees_no_repository_above_the_machine() {
+        let scratch = tempfile::tempdir().unwrap();
+        let outside = scratch.path().display().to_string();
+        let root = scratch.path().join("machine");
+        let home = root.join("home");
+        let remotes = root.join("remotes");
+        std::fs::create_dir_all(&home).unwrap();
+        let made = git(&home, &remotes, &["-C", &outside, "init", "-q"]);
+        assert_eq!(made.code, 0, "{}", made.text);
+        let asked = git(
+            &home,
+            &remotes,
+            &["-C", &home.display().to_string(), "rev-parse", "--git-dir"],
+        );
+        assert_eq!(asked.code, 128, "{}", asked.text);
+        assert!(
+            asked.text.contains("not a git repository"),
+            "{}",
+            asked.text
         );
     }
 

@@ -24,6 +24,12 @@ return contract {
 			GIT_CONFIG_NOSYSTEM = "1",
 			GIT_CONFIG_GLOBAL = "/dev/null",
 			GIT_TERMINAL_PROMPT = "0",
+			-- A machine's root is a temporary directory, and the
+			-- directory it stands in may sit inside somebody's
+			-- repository. git looks for a repository no higher than
+			-- the root, so a call from a directory that is no
+			-- repository fails rather than answering for one outside.
+			GIT_CEILING_DIRECTORIES = "{root}",
 			GIT_AUTHOR_DATE = "2026-01-01T00:00:00+0000",
 			GIT_COMMITTER_DATE = "2026-01-01T00:00:00+0000",
 			-- git reads these pairs as config given on its own command
