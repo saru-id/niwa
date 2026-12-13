@@ -6,14 +6,17 @@
 -- puts the binary where a person's PATH will find it, executable.
 --
 -- The last two steps are the point: a lock that names a digest those
--- bytes do not have is refused, and nothing lands. The world serves
--- one constant asset, so what moves here is the pin and never the
--- bytes.
+-- bytes do not have is refused, and nothing lands. No hand step here
+-- lays the marker that makes the world serve an older release, so it
+-- serves one constant asset, and what moves here is the pin and never
+-- the bytes.
 return scenario {
 	name = "a-release-binary-lands-by-its-hash",
 	cites = { "C05-11" },
 	base = "lived-in",
 	only = "stub",
+
+	retires = { "09.13", "09.14", "09.15", "09.16" },
 
 	steps = {
 		-- 1
@@ -47,19 +50,24 @@ return scenario {
 		-- 9 · the machine reads converged
 		run "niwa plan",
 
-		-- 10, 11 · a pin naming a digest those bytes do not have is
-		--          refused, and the binary the apply would have
-		--          written is not written
+		-- 10, 11 · 09.13, 09.14 · a pin naming a digest those bytes do
+		--          not have is refused, and the refusal names the
+		--          digest on stderr. The drill read stderr alone, so
+		--          the apply runs on pipes by hand. Its files live
+		--          outside the home, where no law reads them.
 		sh [[rm -f $HOME/.local/bin/fd &&
 			rm -rf $HOME/.local/state/niwa/cache &&
 			/usr/bin/perl -0pi -e 's/(sha256 = ")[0-9a-f]+/${1}0000000000000000000000000000000000000000000000000000000000000000/s' \
 				$HOME/.config/niwa/niwa.lock]],
-		run "niwa apply --yes" { exit = 1, contains = { "sha256" } },
+		sh [[niwa apply --yes >"$TMPDIR/refused" 2>"$TMPDIR/refused-err"
+			test "$?" -eq 1 || exit 1
+			grep -q "sha256" "$TMPDIR/refused-err"]],
 
-		-- 12 · nothing was installed on a digest that did not match
+		-- 12 · 09.15 · nothing was installed on a digest that did not
+		--      match
 		expect.file("~/.local/bin/fd"):absent(),
 
-		-- 13, 14, 15 · and a fresh resolve heals the pin
+		-- 13, 14, 15 · 09.16 · and a fresh resolve heals the pin
 		run "niwa update",
 		run "niwa apply --yes",
 		expect.file("~/.local/bin/fd"):exists(),

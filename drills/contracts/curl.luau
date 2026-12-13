@@ -3,9 +3,12 @@
 -- fails the scenario that produced it.
 --
 -- No drill reaches the network, so every answer here is a fixture.
--- The one question this world answers two ways is whether a
--- repository is still there: the `gone` list names the URLs that are
--- not, and everything else is.
+-- This world answers two questions two ways. Whether a repository is
+-- still there: the `gone` list names the URLs that are not, and
+-- everything else is. And which release is the latest: the one this
+-- world serves, or the one before it while a hand step's marker
+-- stands in the remotes directory. Taking the marker away is upstream
+-- publishing the newer release.
 --
 -- The release this world serves is one asset per architecture and one
 -- constant string of bytes. niwa hashes what it downloaded and pins
@@ -28,6 +31,16 @@ return contract {
 		-- tell a tarball from a bare binary, and these are neither
 		-- gzip's, so the asset lands as the binary itself.
 		asset = "#!/bin/sh\nprintf 'the release binary of the drill world\\n'\n",
+		-- The release before it, its assets' URLs, and their bytes.
+		-- The bytes differ from the newer asset's, so a pin that
+		-- moves moves its digest, and a binary says which release it
+		-- came from.
+		previous = "9.9.8",
+		previous_assets = {
+			"https://drills.invalid/v9.9.8/fd-aarch64-apple-darwin",
+			"https://drills.invalid/v9.9.8/fd-x86_64-apple-darwin",
+		},
+		previous_asset = "#!/bin/sh\nprintf 'the drill world one release back\\n'\n",
 		-- What the installer's two downloads lay. Neither is read as
 		-- bytes by anything: shasum decides whether they match and
 		-- tar decides what comes out of the archive, and both answer
@@ -45,16 +58,34 @@ return contract {
 			cite = "src/release.rs:latest_release",
 			argv = { "-fsSL", "{url}" },
 			respond = {
-				exit = 0,
-				stdout = [[{"tag_name":"v{release}","assets":[{"name":"fd-v{release}-aarch64-apple-darwin","browser_download_url":"https://drills.invalid/fd-aarch64-apple-darwin"},{"name":"fd-v{release}-x86_64-apple-darwin","browser_download_url":"https://drills.invalid/fd-x86_64-apple-darwin"}]}]],
+				{
+					when = laid("{remotes}/.drill-previous-release"),
+					exit = 0,
+					stdout = [[{"tag_name":"v{previous}","assets":[{"name":"fd-v{previous}-aarch64-apple-darwin","browser_download_url":"https://drills.invalid/v9.9.8/fd-aarch64-apple-darwin"},{"name":"fd-v{previous}-x86_64-apple-darwin","browser_download_url":"https://drills.invalid/v9.9.8/fd-x86_64-apple-darwin"}]}]],
+				},
+				{
+					when = otherwise,
+					exit = 0,
+					stdout = [[{"tag_name":"v{release}","assets":[{"name":"fd-v{release}-aarch64-apple-darwin","browser_download_url":"https://drills.invalid/fd-aarch64-apple-darwin"},{"name":"fd-v{release}-x86_64-apple-darwin","browser_download_url":"https://drills.invalid/fd-x86_64-apple-darwin"}]}]],
+				},
 			},
 		},
 
+		-- The bytes follow the URL niwa asked for, so an asset of the
+		-- release before is that release's bytes whenever it is
+		-- fetched.
 		entry {
 			name = "download-asset",
 			cite = "src/release.rs:download",
 			argv = { "-fsSL", "--output", "{path}", "{url}" },
-			respond = { exit = 0, effect = { fs.write("{path}", "{asset}") } },
+			respond = {
+				{
+					when = fixture_holds("previous_assets", "{url}"),
+					exit = 0,
+					effect = { fs.write("{path}", "{previous_asset}") },
+				},
+				{ when = otherwise, exit = 0, effect = { fs.write("{path}", "{asset}") } },
+			},
 		},
 
 		-- The installer's two fetches. They are separate entries
