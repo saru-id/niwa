@@ -1,15 +1,13 @@
 --!strict
 -- Plain `niwa` answers in one screen. With no terminal on stdin, it
 -- is the screen alone: the headline, what would change, and no keys,
--- because nobody is there to press one. On a terminal a key is read in either case, so
--- an uppercase H still opens history, and a ticked manual step leaves
--- the waiting line.
+-- because nobody is there to press one. On a terminal a key is read
+-- in either case, so an uppercase H still opens history, and a ticked
+-- manual step leaves the waiting line.
 --
 -- The drill ran these on the starter config init wrote. The screen is
 -- the same plan, survey and status pass whatever wrote the config, so
--- the config here is written by hand. init also leaves the watcher's
--- plist, which the stub world's launchd never answers for, and the
--- doctor the laws inject would call that unhealthy.
+-- the config here is written by hand.
 return scenario {
 	name = "the-dashboard-piped-and-ticked",
 	cites = { "C12-13" },
