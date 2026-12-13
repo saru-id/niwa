@@ -50,36 +50,51 @@ return scenario {
 			},
 		},
 
-		-- 8, 9, 10 · the orphan is uninstalled and the declared formula
-		--           stays
+		-- 8, 9 · the orphan is uninstalled and the declared formula
+		--        stays
 		expect.calls("brew uninstall fd"):count(1),
-		sh [[test ! -d "$HOMEBREW_PREFIX/Cellar/fd"]],
-		sh [[test -d "$HOMEBREW_PREFIX/Cellar/htop"]],
+		sh [[test ! -d "$HOMEBREW_PREFIX/Cellar/fd" || exit 1
+			test -d "$HOMEBREW_PREFIX/Cellar/htop"]],
 
-		-- 11 · the same formula comes back by hand
+		-- 10 · the same formula comes back by hand
 		sh [[mkdir -p "$HOMEBREW_PREFIX/Cellar/fd/9.0.0" || exit 1
 			echo '{"installed_on_request":true}' \
 				>"$HOMEBREW_PREFIX/Cellar/fd/9.0.0/INSTALL_RECEIPT.json"]],
 
-		-- 12 · the question goes to stderr. The pseudo-terminal merges
+		-- 11 · the question goes to stderr. The pseudo-terminal merges
 		--      the two streams, so this step runs the walk the way
-		--      the drill did: a terminal on stdin through script,
-		--      stdout to a file and stderr to nowhere. The file holds
-		--      the proposal and no question. The answer is a skip,
-		--      which changes nothing on the machine. The pauses are the
-		--      drill's own. The terminal holds an answer that arrives
-		--      early until niwa reads it, and the second pause keeps
-		--      the input open while niwa reads. Two seconds of pauses
-		--      leave a loaded machine room inside the ten a hand step
-		--      may take. The file lives outside the home, where no law
-		--      reads it.
-		sh [[{ sleep 1; printf 's\n'; sleep 1; } |
+		--      the drill did: a terminal on stdin through script, and
+		--      each stream to a file of its own. stdout holds the
+		--      proposal and no question, and stderr holds the
+		--      question. The answer is a skip, which changes nothing
+		--      on the machine.
+		--
+		--      The answer goes in once the question is on stderr, and
+		--      the input stays open until stdout says the walk is
+		--      over: script ends niwa's input when its own ends, and
+		--      an input that ended first would answer nothing. Each
+		--      wait reads its file every twentieth of a second, and
+		--      gives up after eight seconds, inside the ten a hand
+		--      step may take. The files live outside the home, where
+		--      no law reads them.
+		sh [[out="$TMPDIR/pull-stdout"
+			err="$TMPDIR/pull-stderr"
+			holds() {
+				tries=0
+				until grep -q "$1" "$2" 2>/dev/null; do
+					tries=$((tries + 1))
+					test "$tries" -le 160 || return 1
+					sleep 0.05
+				done
+			}
+			{ holds "a.pply" "$err" && printf 's\n' && holds "nothing staged" "$out"; } |
 				/usr/bin/script -q /dev/null \
-				/bin/sh -c 'niwa pull >"$TMPDIR/pull-stdout" 2>/dev/null'
-			grep -q "fd" "$TMPDIR/pull-stdout" || exit 1
-			! grep -q "a.pply" "$TMPDIR/pull-stdout"]],
+				/bin/sh -c 'niwa pull >"$TMPDIR/pull-stdout" 2>"$TMPDIR/pull-stderr"'
+			grep -q "a.pply" "$err" || exit 1
+			grep -q "fd" "$out" || exit 1
+			! grep -q "a.pply" "$out"]],
 
-		-- 13 · the skipped proposal returns. An end of file answers
+		-- 12 · the skipped proposal returns. An end of file answers
 		--      nothing.
 		run "niwa pull" {
 			tty = {
@@ -89,7 +104,7 @@ return scenario {
 			},
 		},
 
-		-- 14, 15 · a never is kept in the journal, proposal and all
+		-- 13, 14 · a never is kept in the journal, proposal and all
 		run "niwa pull" {
 			tty = {
 				expect "brew: fd",
@@ -99,7 +114,7 @@ return scenario {
 		},
 		expect.file("~/.local/state/niwa/journal.json"):contains("add:brew.formula:fd"),
 
-		-- 16 · and the proposal is not made again
+		-- 15 · and the proposal is not made again
 		run "niwa pull" { contains = { "nothing to pull" }, lacks = { "fd" } },
 	},
 }
