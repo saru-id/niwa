@@ -12,11 +12,16 @@
 //! exemption: it is the shape of the machine, not a rule anything
 //! enforces.
 //!
-//! What keeps it sound is this guard. A user command naming an
-//! inventoried tool would reach a shim, and the ledger would hold that
-//! call beside the ones niwa made with nothing to tell them apart. So
-//! a scenario whose config names one is refused before its machine is
+//! What keeps it sound is this guard. A user command naming a tool
+//! niwa spawns would reach a shim, and the ledger would hold that call
+//! beside the ones niwa made with nothing to tell them apart. So a
+//! scenario whose config names one is refused before its machine is
 //! built.
+//!
+//! An interior contract is the other way in. It inventories a tool a
+//! config asked for and niwa never spawns, so a shim answers it and
+//! the ledger holds what the config's command asked. A user command
+//! may name such a tool: no call niwa makes could be mistaken for it.
 //!
 //! The guard is not a sandbox. It does not read a command that a shell
 //! launcher inside the command runs: `sh -c`, `eval`, or the body of a
@@ -106,16 +111,30 @@ const SUBSTITUTIONS: [&str; 4] = ["$(", "`", "<(", ">("];
 
 /// The first refusal this scenario's configs earn, if any.
 ///
-/// `tools` names every tool the machine plants a shim for. A contract
-/// file that holds only knobs plants nothing, so nothing a user
-/// command names can be mistaken for a call niwa made through it.
+/// `tools` names every tool niwa spawns itself: every tool the machine
+/// plants a shim for but the interior ones. A contract file that holds
+/// only knobs plants nothing, so nothing a user command names can be
+/// mistaken for a call niwa made through it.
 pub fn unsound<'a>(steps: &[Step], tools: impl Iterator<Item = &'a str>) -> Option<Trouble> {
     let tools: Vec<&str> = tools.collect();
-    steps.iter().find_map(|step| {
-        let Step::Config(source) = step else {
-            return None;
-        };
-        refused(source, &tools)
+    steps.iter().find_map(|step| match step {
+        Step::Config(source) => refused(source, &tools),
+        // A fixture is a whole config tree, and niwa reads every module
+        // in it, so every `.luau` file in it is read here.
+        Step::Fixture(name) => match crate::scenario::fixture(name) {
+            Ok(files) => files
+                .iter()
+                .filter(|(path, _)| path.extension().is_some_and(|held| held == "luau"))
+                .find_map(|(_, source)| refused(source, &tools)),
+            Err(happened) => Some(Trouble::plain(
+                happened,
+                format!(
+                    "given.fixture lays a config tree from {}",
+                    crate::scenario::FIXTURES
+                ),
+            )),
+        },
+        _ => None,
     })
 }
 
@@ -770,6 +789,29 @@ mod tests {
         assert_eq!(
             refusal(r#"act.exec("echo \"one\"; brew install jq")"#).happened,
             r#"the command `echo \"one\"; brew install jq` names brew"#
+        );
+    }
+
+    /// A fixture is a whole config tree, and every module in it is
+    /// read. The example's own commands name the interior tools, so the
+    /// tree is sound while those stay out of the list and refused the
+    /// moment one is in it.
+    #[test]
+    fn every_module_of_a_fixture_is_read() {
+        let steps = [Step::Fixture("example".to_string())];
+        assert!(unsound(&steps, TOOLS.iter().copied()).is_none());
+        assert_eq!(
+            unsound(&steps, ["nvim"].into_iter()).unwrap().happened,
+            "the command `nvim --headless '+Lazy! sync' +qa` names nvim"
+        );
+        assert!(
+            unsound(
+                &[Step::Fixture("absent".to_string())],
+                TOOLS.iter().copied()
+            )
+            .unwrap()
+            .happened
+            .contains("absent")
         );
     }
 

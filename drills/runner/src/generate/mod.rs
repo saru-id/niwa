@@ -266,7 +266,7 @@ mod tests {
     fn every_case_of_every_seed_loads_and_holds() {
         let contracts =
             Contracts::load(&Path::new(REPO).join("drills/contracts"), PathBuf::new()).unwrap();
-        let inventoried: Vec<&str> = contracts.inventoried().collect();
+        let spawned: Vec<&str> = contracts.spawned().collect();
         let known = pool_lines();
         for number in 0..SEEDS {
             let seed = format!("sweep-{number}");
@@ -298,7 +298,7 @@ mod tests {
                 // one, and a generated case must never be the one it
                 // refuses.
                 assert!(
-                    crate::exempt::refused(&config, &inventoried).is_none(),
+                    crate::exempt::refused(&config, &spawned).is_none(),
                     "{stem} would be refused before its machine was built"
                 );
                 for line in config

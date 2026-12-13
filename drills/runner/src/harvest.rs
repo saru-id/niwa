@@ -1032,14 +1032,23 @@ mod tests {
 
     /// A shape written down as one a config's own command reached is
     /// accounted for wherever it turns up, the drills and a scenario's
-    /// machine alike.
+    /// machine alike. So is a shape an interior contract holds, with
+    /// nothing written down.
     #[test]
     fn a_ledger_holding_only_written_down_shapes_is_accounted_for() {
-        let ledger = [asked("rustup", &["component", "list", "--installed"])];
+        let ledger = [asked("pbcopy", &["-pboard", "general"])];
         let shapes = folded(&ledger, &contracts(), "a-scenario", &[]);
-        let exempt = crate::exempt::load(&Path::new(REPO).join(crate::exempt::LIST)).unwrap();
+        let exempt = [crate::exempt::Exempt {
+            tool: "pbcopy".to_string(),
+            argv: vec!["-pboard".to_string(), "general".to_string()],
+            drill: "a-drill".to_string(),
+            line: "niwa.run(\"pbcopy -pboard general\")".to_string(),
+        }];
         assert!(unaccounted(&shapes, &exempt).is_none());
         assert!(unaccounted(&shapes, &[]).is_some());
+        let ledger = [asked("rustup", &["component", "list", "--installed"])];
+        let shapes = folded(&ledger, &contracts(), "a-scenario", &[]);
+        assert!(unaccounted(&shapes, &[]).is_none());
     }
 
     #[test]

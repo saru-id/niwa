@@ -116,6 +116,11 @@ pub struct Tool {
     /// the scenario's own hand makes to this tool is handed over too,
     /// whatever its argv.
     pub forward: Option<Forward>,
+    /// Set when a config asked for this tool and niwa never spawns it
+    /// itself. A user command may name such a tool: niwa makes no call
+    /// of its own to it, so every line the ledger holds for it is one
+    /// a config's command made.
+    pub interior: bool,
 }
 
 /// The real program a tool's calls are handed to, and what it is run

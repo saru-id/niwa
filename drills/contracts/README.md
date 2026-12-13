@@ -105,6 +105,22 @@ holds a hand step.
 installer dialog rather than answering. `drills doctor` reports
 missing tools when a person runs it. No gate runs the doctor.
 
+## The tools a config asks for
+
+`nvim.luau`, `ssh-keygen.luau` and `rustup.luau` say
+`interior = true`. niwa never spawns these tools. The example config
+runs them through `niwa.run` and a custom kind's `exec`, and the shell
+those start finds the shim on the machine's PATH. Each entry cites the
+config line that reaches it, `tests/fixtures/example/modules/dev.luau`
+and a line number, and the freeze test holds that line to a command
+running the tool. A user command may name an interior tool; the guard
+refuses only a tool niwa spawns itself.
+
+`rustup` answers for state. An add lays a file under
+`~/.rustup/drill`, and the list answers by whether that file stands,
+so the custom kind's check reads what its apply did. The state is on
+the machine, where a law reads it, and never in the shim.
+
 ## The tool that has no contract
 
 The editor has no file here and can never have one. `src/verbs/pull.rs`

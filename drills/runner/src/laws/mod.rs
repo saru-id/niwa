@@ -714,9 +714,10 @@ fn inert(step: &Step) -> bool {
     if let Step::Run { command, .. } = step {
         return matches!(command.get(1).map(String::as_str), Some("plan" | "check"));
     }
-    // A config rewrites what is declared, and an `sh` step exists to
-    // move the machine, so two verbs either stands between are two
-    // verbs with a change in between. Every other kind only asks.
+    // A config or a fixture rewrites what is declared, and an `sh`
+    // step exists to move the machine, so two verbs any of them stands
+    // between are two verbs with a change in between. Every other kind
+    // only asks.
     step.asks()
 }
 
@@ -1053,16 +1054,22 @@ mod tests {
     }
 
     /// A config between two applies is a different config, and the
-    /// row is about applying the same one twice.
+    /// row is about applying the same one twice. A fixture lays a whole
+    /// config, so it parts them the same way.
     #[test]
     fn a_config_between_two_applies_parts_them() {
         let (_root, mark) = machine(&[]);
-        let steps = [apply(0), Step::Config(String::new()), apply(0)];
-        assert!(absent(&idempotent(
-            &steps,
-            &[],
-            std::slice::from_ref(&mark)
-        )));
+        for between in [
+            Step::Config(String::new()),
+            Step::Fixture("example".to_string()),
+        ] {
+            let steps = [apply(0), between, apply(0)];
+            assert!(absent(&idempotent(
+                &steps,
+                &[],
+                std::slice::from_ref(&mark)
+            )));
+        }
     }
 
     /// `--force` overwrites what the apply before it protected, so the

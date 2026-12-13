@@ -127,6 +127,14 @@ pseudo-terminal, `snapshot` holds the whole screen against a frozen one,
 and `expect.file` asks about a path the run should have left. The rest
 of this section is those assertions in full.
 
+`given.fixture "name"` lays a whole config tree instead: every file
+under `tests/fixtures/<name>` lands under `~/.config/niwa`, modules,
+host files, lock and all. A config that is a repository a person
+reads, such as the example, is tested as the files it is rather than
+as a copy pasted into one `init.luau`. The guard below reads every
+module of the tree when the scenario loads, as it reads a
+`given.config`.
+
 `expect.file(path)` answers five questions: `exists`, `absent`,
 `mode(bits)`, `contains(text)` and `lacks(text)`. The last two read the
 file's own bytes, so a scenario can hold a preference file to the value
@@ -571,13 +579,24 @@ interior tool nothing inventories resolves past that directory to the
 real `/usr/bin` or `/bin`. Nothing enforces that. It is the shape of
 the machine.
 
-The exemption holds only while no user command names an inventoried
-tool. Such a call would reach a shim, and the ledger would hold it
+The exemption holds only while no user command names a tool niwa
+spawns. Such a call would reach a shim, and the ledger would hold it
 beside the calls niwa made with nothing to tell them apart. So the
 runner reads every command a scenario's config spells out, and refuses
-the scenario before its machine is built when one names an inventoried
-tool. The day a config wants the real tool in a user command, that
-tool earns a `PATH` segment of its own on the machine.
+the scenario before its machine is built when one names such a tool.
+The day a config wants the real tool in a user command, that tool
+earns a `PATH` segment of its own on the machine.
+
+A tool a config asks for and niwa never spawns gets a contract of its
+own, marked `interior = true`. The example config runs `nvim`,
+`ssh-keygen` and `rustup` this way. A machine plants a shim for each
+like any other, so no stub scenario reaches the real one, and the
+ledger holds what the config's command asked. The guard lets a user
+command name an interior tool: niwa makes no call of its own to it, so
+no line in the ledger can be mistaken for one. Each entry cites the
+config line that reaches it, as `path.luau:line`, and the freeze test
+holds that line to a command the guard reads as running the tool. An
+entry of any other tool cites niwa's own code and never a config.
 
 The guard reads a command the way a shell does. It steps over the
 variables a command sets for itself and over a wrapper such as `env`
@@ -750,8 +769,9 @@ shut.
 A command a config runs is no exception under a harvest. Harvest
 shims every executable on the drill's own `PATH`, so an interior tool
 that a scenario machine would resolve past its shims is caught here.
-Drill 10 reaches `nvim`, `ssh-keygen` and `rustup` twice that way, and
-a harvest reports each of those shapes as new.
+Drill 10 reaches `nvim`, `ssh-keygen` and `rustup` that way. The
+interior contracts hold those shapes, and `EXEMPT.luau` names them as
+well while drill 10 produces them.
 
 `drills harvest --check` writes nothing and answers one question: is
 every shape the drills produced either held by a contract entry or

@@ -37,6 +37,7 @@ pub const CONTRACT: &[(&str, Field)] = &[
     ("entries", Optional),
     ("knobs", Optional),
     ("forward", Optional),
+    ("interior", Optional),
 ];
 
 /// The real program a tool's forwarded entries hand their calls to.

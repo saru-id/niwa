@@ -454,6 +454,7 @@ mod tests {
             refusals: std::collections::BTreeMap::new(),
             knobs: Vec::new(),
             forward: None,
+            interior: false,
             entries: shapes
                 .iter()
                 .enumerate()

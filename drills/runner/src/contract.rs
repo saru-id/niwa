@@ -90,6 +90,16 @@ impl Contracts {
             .map(|tool| tool.name.as_str())
     }
 
+    /// Every inventoried tool niwa spawns itself, which is every one but
+    /// the interior tools. A user command may not name one of these:
+    /// the ledger could not tell that call from niwa's.
+    pub fn spawned(&self) -> impl Iterator<Item = &str> {
+        self.tools
+            .iter()
+            .filter(|tool| !tool.entries.is_empty() && !tool.interior)
+            .map(|tool| tool.name.as_str())
+    }
+
     /// Every environment variable a machine runs under, from the one
     /// contract file that names knobs instead of invocations.
     pub fn knobs(&self) -> impl Iterator<Item = &Knob> {
@@ -288,7 +298,11 @@ fn read(header: &Table, id: &str) -> Result<Tool, String> {
     let refusals = refusals_of(header, &facts, id)?;
     let knobs = knobs_of(header, id)?;
     let forward = forward_of(header, &facts, id)?;
-    let entries = entries_of(header, &fixtures, &facts, id)?;
+    let interior = header
+        .get::<Option<bool>>("interior")
+        .map_err(|error| luau::broke(id, &format!("interior: {error}")))?
+        .unwrap_or(false);
+    let entries = entries_of(header, &fixtures, &facts, interior, id)?;
     if forward.is_none()
         && let Some(entry) = entries
             .iter()
@@ -309,6 +323,7 @@ fn read(header: &Table, id: &str) -> Result<Tool, String> {
         entries,
         knobs,
         forward,
+        interior,
     })
 }
 
@@ -474,6 +489,7 @@ fn entries_of(
     header: &Table,
     fixtures: &BTreeMap<String, Fixture>,
     facts: &BTreeSet<String>,
+    interior: bool,
     id: &str,
 ) -> Result<Vec<Entry>, String> {
     let mut entries: Vec<Entry> = Vec::new();
@@ -486,7 +502,7 @@ fn entries_of(
     for entry in listed.sequence_values::<Table>() {
         let entry = entry
             .map_err(|error| luau::broke(id, &format!("an entry is not an entry: {error}")))?;
-        let entry = entry_of(&entry, fixtures, facts, id)?;
+        let entry = entry_of(&entry, fixtures, facts, interior, id)?;
         // A report points at one entry by its name, so two entries
         // sharing one name leave a refusal naming a line that could
         // be either of them.
@@ -537,6 +553,7 @@ fn entry_of(
     entry: &Table,
     fixtures: &BTreeMap<String, Fixture>,
     facts: &BTreeSet<String>,
+    interior: bool,
     id: &str,
 ) -> Result<Entry, String> {
     luau::only(
@@ -547,6 +564,7 @@ fn entry_of(
     )?;
     let name = luau::text(entry, "name", "an entry", id)?;
     let cite = cite_of(&luau::text(entry, "cite", "an entry", id)?, &name, id)?;
+    configured(&cite, interior, &name, id)?;
     let kinds = kinds_of(entry, &name, id)?;
     let listed: Table = entry
         .get("argv")
@@ -930,6 +948,35 @@ fn cite_of(cite: &str, name: &str, id: &str) -> Result<String, String> {
     ))
 }
 
+/// An interior tool is one a config asked for, so its entries cite
+/// the config line that reaches it, by number. Every other tool is
+/// one niwa or its installer spawns, so its entries cite that code
+/// and never a config: a config line is no evidence of what niwa
+/// does.
+fn configured(cite: &str, interior: bool, name: &str, id: &str) -> Result<(), String> {
+    let (path, symbol) = cite.split_once(':').unwrap_or_default();
+    let config = std::path::Path::new(path)
+        .extension()
+        .is_some_and(|held| held == "luau");
+    if interior && !(config && symbol.parse::<usize>().is_ok()) {
+        return Err(luau::broke(
+            id,
+            &format!(
+                "entry {name} cites \"{cite}\", and an interior entry cites the config line that reaches it, as path.luau:line"
+            ),
+        ));
+    }
+    if !interior && config {
+        return Err(luau::broke(
+            id,
+            &format!(
+                "entry {name} cites the config line \"{cite}\", and only an interior tool is reached from a config"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn respond_of(
     table: &Table,
     facts: &BTreeSet<String>,
@@ -1054,6 +1101,80 @@ mod tests {
                 "{tool}: {named} cites {cite}, and nothing there names it"
             );
         }
+    }
+
+    /// Freeze, the interior half: an interior entry cites a config the
+    /// drills carry, and the line it names is a command the guard reads
+    /// as running that tool. A config line that stopped asking for the
+    /// tool leaves an entry nothing reaches.
+    #[test]
+    fn every_interior_cite_is_a_command_naming_its_tool() {
+        let root = Path::new(REPO);
+        let contracts = shipped();
+        let interior: Vec<&Tool> = contracts
+            .tools
+            .iter()
+            .filter(|tool| tool.interior)
+            .collect();
+        assert!(!interior.is_empty());
+        for tool in interior {
+            for entry in &tool.entries {
+                let (path, line) = entry.cite.split_once(':').unwrap();
+                assert!(
+                    path.starts_with("tests/fixtures/"),
+                    "{}: {} cites {path}, which is no config the drills carry",
+                    tool.name,
+                    entry.name
+                );
+                let source = std::fs::read_to_string(root.join(path)).unwrap();
+                let held = source.lines().nth(line.parse::<usize>().unwrap() - 1);
+                let named = held
+                    .and_then(|held| crate::exempt::refused(held, &[tool.name.as_str()]))
+                    .map(|trouble| trouble.happened);
+                assert!(
+                    named.is_some_and(|happened| happened.ends_with(&format!("names {}", tool.name))),
+                    "{}: {} cites {}, and that line runs no {}",
+                    tool.name,
+                    entry.name,
+                    entry.cite,
+                    tool.name
+                );
+            }
+        }
+    }
+
+    /// An interior entry names the config line that reaches it, and
+    /// any other entry names niwa's code. Each cite is held to its own
+    /// kind when the file is read.
+    #[test]
+    fn an_interior_entry_cites_a_config_line_and_no_other_does() {
+        let entry = |cite: &str| {
+            format!(
+                "\tentries = {{ entry {{ name = \"x\", cite = \"{cite}\", argv = {{}}, respond = {{ exit = 0 }} }} }},"
+            )
+        };
+        let interior = |cite: &str| header(&format!("\tinterior = true,\n{}", entry(cite)));
+        assert!(
+            refusal(&interior("src/brew.rs:install"))
+                .contains("an interior entry cites the config line that reaches it")
+        );
+        assert!(
+            refusal(&interior("tests/fixtures/example/modules/dev.luau:run"))
+                .contains("as path.luau:line")
+        );
+        assert!(
+            evaluate(
+                &interior("tests/fixtures/example/modules/dev.luau:20"),
+                "brew"
+            )
+            .is_ok()
+        );
+        assert!(
+            refusal(&header(&entry(
+                "tests/fixtures/example/modules/dev.luau:20"
+            )))
+            .contains("only an interior tool is reached from a config")
+        );
     }
 
     /// Does this cite still point at the code that makes the call?

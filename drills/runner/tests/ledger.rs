@@ -32,6 +32,7 @@ const INVENTORY: &str = r#"{
       "fixtures": {},
       "refusals": {},
       "knobs": [],
+      "interior": false,
       "entries": [
         {
           "name": "outdated-quiet",

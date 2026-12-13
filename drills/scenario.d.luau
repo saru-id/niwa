@@ -253,8 +253,12 @@ declare expect: ((text: string) -> Turn) & {
 declare function on(machine: string): ({ Step }) -> Step
 
 -- Write the config on the machine before the steps that need it.
+-- `config` writes one `init.luau`. `fixture` lays a whole config tree
+-- from `tests/fixtures/<name>` as `~/.config/niwa`, and the guard reads
+-- every module in it when the scenario loads.
 declare given: {
 	config: (source: string) -> Step,
+	fixture: (name: string) -> Step,
 }
 
 -- One command the scenario runs on the machine by its own hand: make

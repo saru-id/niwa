@@ -5,10 +5,14 @@
 -- `src/exec.rs` spawns `/bin/sh` by absolute path, so the shell never
 -- reaches a shim, but every bare name inside the command resolves on
 -- PATH. On a scenario machine that resolution walks past the shims,
--- because a machine plants one shim per inventoried tool and none of
--- these is inventoried. A harvest shims every executable on the
--- drill's own PATH instead, so it sees them all, and this file is
--- where each is written down.
+-- because a machine plants one shim per inventoried tool, and a tool
+-- here has none unless an interior contract names it. A harvest shims
+-- every executable on the drill's own PATH instead, so it sees them
+-- all, and this file is where each is written down.
+--
+-- The four shapes below are drill 10's. An interior contract holds
+-- each of them too, so the harvest accounts for each one twice, and
+-- either one is enough. These four go when drill 10 goes.
 --
 -- These are not tools niwa spawns. Every one of those has a contract
 -- entry and a cite. These are tools a config asked for, and the

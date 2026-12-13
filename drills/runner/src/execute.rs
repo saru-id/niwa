@@ -317,14 +317,14 @@ fn walk(
     // screen. `screens[n]` belongs to step n + 1, and a step that
     // printed nothing holds nothing.
     let mut screens: Vec<Option<String>> = Vec::new();
-    let inventoried: Vec<&str> = contracts.inventoried().collect();
+    let spawned: Vec<&str> = contracts.spawned().collect();
     for (index, (step, &at)) in scenario.steps.iter().zip(&scenario.on).enumerate() {
         let seat = &seats[at];
         let machine = &seat.machine;
         let outcome = machine
             .at_step(index + 1, killed_after(step), step.is_hand())
             .map_err(|happened| Trouble::plain(happened, "the shim reads the step".to_string()))
-            .and_then(|()| perform(step, machine, &scenario.id, &inventoried, index + 1));
+            .and_then(|()| perform(step, machine, &scenario.id, &spawned, index + 1));
         let taken = machine.mark();
         let (printed, refused) = match outcome {
             Ok(printed) => (printed, None),
@@ -560,7 +560,7 @@ fn unrunnable(
     }
     // What a config hands to the shell decides whether the ledger can
     // be read at all.
-    if let Some(trouble) = crate::exempt::unsound(&scenario.steps, contracts.inventoried()) {
+    if let Some(trouble) = crate::exempt::unsound(&scenario.steps, contracts.spawned()) {
         return Some((
             "reading the commands this scenario's config runs".to_string(),
             trouble,
@@ -975,6 +975,7 @@ fn violated(machine: &Machine) -> Option<Trouble> {
 fn spoken(step: &Step) -> String {
     match step {
         Step::Config(_) => "given.config".to_string(),
+        Step::Fixture(name) => format!("given.fixture \"{name}\""),
         Step::Sh(command) => format!("sh \"{command}\""),
         Step::Install(_) => "install { … }".to_string(),
         Step::Run { command, .. } => format!("run \"{}\"", command.join(" ")),
@@ -1012,12 +1013,13 @@ fn perform(
     step: &Step,
     machine: &Machine,
     id: &str,
-    inventoried: &[&str],
+    spawned: &[&str],
     at: usize,
 ) -> Result<Option<String>, Trouble> {
     match step {
         Step::Config(source) => write_config(machine, source).map(|()| None),
-        Step::Sh(command) => hand(machine, command, inventoried).map(|()| None),
+        Step::Fixture(name) => lay_fixture(machine, name).map(|()| None),
+        Step::Sh(command) => hand(machine, command, spawned).map(|()| None),
         Step::Install(options) => install(machine, options).map(Some),
         Step::Run { command, options } => run(machine, command, options, id, at).map(Some),
         Step::File { path, present } => assert_file(machine, path, *present).map(|()| None),
@@ -1040,7 +1042,7 @@ fn perform(
 /// It runs on pipes and reads nothing: a command that waited for input
 /// would hold the whole scenario until its deadline, and no step of a
 /// scenario is there to be answered.
-fn hand(machine: &Machine, command: &str, inventoried: &[&str]) -> Result<(), Trouble> {
+fn hand(machine: &Machine, command: &str, spawned: &[&str]) -> Result<(), Trouble> {
     let transcript = spawn::piped(machine.shell(command), None, machine.deadlines().hand)?;
     if transcript.code != 0 {
         return Err(Trouble {
@@ -1051,7 +1053,7 @@ fn hand(machine: &Machine, command: &str, inventoried: &[&str]) -> Result<(), Tr
             next: None,
         });
     }
-    rescan(machine, inventoried).map_or(Ok(()), Err)
+    rescan(machine, spawned).map_or(Ok(()), Err)
 }
 
 /// The guard again, over the config as the machine now holds it.
@@ -1073,7 +1075,7 @@ fn hand(machine: &Machine, command: &str, inventoried: &[&str]) -> Result<(), Tr
 /// A config file a `run` step's verb writes is read only when a later
 /// hand step brings the guard round again, and never before that verb
 /// reads it.
-fn rescan(machine: &Machine, inventoried: &[&str]) -> Option<Trouble> {
+fn rescan(machine: &Machine, spawned: &[&str]) -> Option<Trouble> {
     let unread = |happened: String| {
         Some(Trouble::plain(
             happened,
@@ -1091,7 +1093,7 @@ fn rescan(machine: &Machine, inventoried: &[&str]) -> Option<Trouble> {
         match machine.text(path) {
             Ok(None) => {}
             Ok(Some(source)) => {
-                if let Some(trouble) = crate::exempt::refused(&source, inventoried) {
+                if let Some(trouble) = crate::exempt::refused(&source, spawned) {
                     return Some(trouble);
                 }
             }
@@ -1188,6 +1190,29 @@ fn write_config(machine: &Machine, source: &str) -> Result<(), Trouble> {
                 "the config lands at ~/.config/niwa/init.luau".to_string(),
             )
         })
+}
+
+/// A whole config tree, laid file by file as the machine's config.
+///
+/// It goes through the transport, the way a `given.config` does, so
+/// the same step lands the same tree on any machine.
+fn lay_fixture(machine: &Machine, name: &str) -> Result<(), Trouble> {
+    let unlaid = |happened: String| {
+        Trouble::plain(
+            happened,
+            format!(
+                "the fixture lands at ~/.config/niwa from {}/{name}",
+                crate::scenario::FIXTURES
+            ),
+        )
+    };
+    let config = machine.home().join(".config/niwa");
+    for (inside, text) in crate::scenario::fixture(name).map_err(unlaid)? {
+        machine
+            .send(text.as_bytes(), &config.join(inside))
+            .map_err(unlaid)?;
+    }
+    Ok(())
 }
 
 fn run(

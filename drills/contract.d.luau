@@ -139,6 +139,11 @@ export type Knob = {
 -- forwarded entry hands its call to. A call the scenario's own hand
 -- makes to a tool with a `forward` is handed over too, whatever its
 -- argv.
+--
+-- `interior = true` marks a tool a config asked for and niwa never
+-- spawns itself. A user command may name it, and each of its entries
+-- cites the config line that reaches it, as `path.luau:line`. Every
+-- other entry cites niwa's own code and never a config.
 export type Contract = {
 	tool: string,
 	fixtures: { [string]: string | { string } }?,
@@ -146,6 +151,7 @@ export type Contract = {
 	entries: { Entry }?,
 	knobs: { Knob }?,
 	forward: Forward?,
+	interior: boolean?,
 }
 
 declare function contract(held: Contract): Contract

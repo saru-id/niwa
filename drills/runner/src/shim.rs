@@ -1082,6 +1082,7 @@ mod tests {
             entries: Vec::new(),
             knobs: Vec::new(),
             forward: None,
+            interior: false,
         };
         let facts = facts(&tool, &Bindings::new(), 501, Path::new("/machine/drill"));
         assert_eq!(facts["outdated"], "neovim\nripgrep\n");
@@ -1099,6 +1100,7 @@ mod tests {
             entries: Vec::new(),
             knobs: Vec::new(),
             forward: None,
+            interior: false,
         };
         let facts = facts(&tool, &Bindings::new(), 501, Path::new("/machine/drill"));
         assert_eq!(facts["root"], "/machine");
@@ -1120,6 +1122,7 @@ mod tests {
             entries: Vec::new(),
             knobs: Vec::new(),
             forward: None,
+            interior: false,
         };
         let facts = machine(&[("home", &home.path().display().to_string())]);
         let marker = Predicate::Laid {

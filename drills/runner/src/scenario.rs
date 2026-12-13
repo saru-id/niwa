@@ -72,6 +72,9 @@ pub struct Wound {
 pub enum Step {
     /// Write this `init.luau` on the machine.
     Config(String),
+    /// Lay a whole config tree from `tests/fixtures/<name>` as the
+    /// machine's `~/.config/niwa`.
+    Fixture(String),
     Run {
         command: Vec<String>,
         options: RunOptions,
@@ -126,7 +129,11 @@ impl Step {
             | Self::Tree { .. }
             | Self::Mode { .. }
             | Self::Calls { .. } => true,
-            Self::Config(_) | Self::Run { .. } | Self::Sh(_) | Self::Install(_) => false,
+            Self::Config(_)
+            | Self::Fixture(_)
+            | Self::Run { .. }
+            | Self::Sh(_)
+            | Self::Install(_) => false,
         }
     }
 
@@ -195,6 +202,51 @@ pub enum Turn {
     Send(String),
 }
 
+/// Where the fixtures a scenario lays live, from the repository root.
+pub const FIXTURES: &str = "tests/fixtures";
+
+/// Every file of one fixture, by its path inside the fixture, with its
+/// text, in path order.
+///
+/// A link is refused. niwa follows a link under its config and the
+/// guard does not, so a fixture that held one would lay a config the
+/// guard never read. Every file is text, because a config tree is.
+pub fn fixture(name: &str) -> Result<Vec<(std::path::PathBuf, String)>, String> {
+    fn walk(
+        root: &Path,
+        at: &Path,
+        found: &mut Vec<(std::path::PathBuf, String)>,
+    ) -> Result<(), String> {
+        let unread = |error: std::io::Error| format!("{}: {error}", at.display());
+        for entry in std::fs::read_dir(at).map_err(unread)? {
+            let path = entry.map_err(unread)?.path();
+            let kind = std::fs::symlink_metadata(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?
+                .file_type();
+            if kind.is_symlink() {
+                return Err(format!(
+                    "{} is a link, and a fixture holds none",
+                    path.display()
+                ));
+            }
+            if kind.is_dir() {
+                walk(root, &path, found)?;
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            let inside = path.strip_prefix(root).map_err(|error| error.to_string())?;
+            found.push((inside.to_path_buf(), text));
+        }
+        Ok(())
+    }
+    let root = Path::new(crate::REPO).join(FIXTURES).join(name);
+    let mut found = Vec::new();
+    walk(&root, &root, &mut found)?;
+    found.sort();
+    Ok(found)
+}
+
 pub fn load(path: &Path) -> Result<Scenario, String> {
     let id = path
         .file_stem()
@@ -239,6 +291,15 @@ pub fn vocabulary(lua: &Lua) -> mlua::Result<Table> {
             let step = lua.create_table()?;
             step.set("kind", "config")?;
             step.set("source", source)?;
+            Ok(step)
+        })?,
+    )?;
+    given.set(
+        "fixture",
+        lua.create_function(|lua, name: String| {
+            let step = lua.create_table()?;
+            step.set("kind", "fixture")?;
+            step.set("name", name)?;
             Ok(step)
         })?,
     )?;
@@ -1160,6 +1221,24 @@ fn step_of(step: &Table, id: &str) -> Result<Step, String> {
     let kind = text(step, "kind", "a step", id)?;
     match kind.as_str() {
         "config" => Ok(Step::Config(text(step, "source", "a config step", id)?)),
+        "fixture" => {
+            let name = text(step, "name", "a fixture step", id)?;
+            // The name is one directory under tests/fixtures, so it can
+            // never reach above it.
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|held| held.is_ascii_lowercase() || held.is_ascii_digit() || held == '-')
+            {
+                return Err(broke(
+                    id,
+                    &format!(
+                        "given.fixture \"{name}\" is no fixture name: lower-case letters, digits and dashes"
+                    ),
+                ));
+            }
+            Ok(Step::Fixture(name))
+        }
         "sh" => Ok(Step::Sh(text(step, "command", "an sh step", id)?)),
         "text" => Ok(Step::Text {
             path: text(step, "path", "a text assertion", id)?,
@@ -1625,6 +1704,29 @@ mod tests {
         let source = header("\tsteps = { { kind = \"text\", path = \"~/x\", needle = \"y\" } },");
         let refused = refusal(&source);
         assert!(refused.contains("no held"), "{refused}");
+    }
+
+    /// A fixture is named by one directory under tests/fixtures, and a
+    /// name that could reach above it is refused when the file is read.
+    /// The tree it names is every file under that directory.
+    #[test]
+    fn a_fixture_step_names_one_directory_under_the_fixtures() {
+        let source = header("\tsteps = { given.fixture \"example\" },");
+        let scenario = evaluate(&source, "walk").ok().unwrap();
+        let Step::Fixture(name) = &scenario.steps[0] else {
+            panic!("the step is a fixture");
+        };
+        assert_eq!(name, "example");
+        let laid = fixture(name).unwrap();
+        assert!(laid.iter().any(|(path, _)| path == Path::new("init.luau")));
+        assert!(
+            laid.iter()
+                .any(|(path, _)| path == Path::new("modules/dev.luau"))
+        );
+        for name in ["../example", "", "Example"] {
+            let source = header(&format!("\tsteps = {{ given.fixture \"{name}\" }},"));
+            assert!(refusal(&source).contains("is no fixture name"), "{name}");
+        }
     }
 
     /// The scenario's own hand on the machine, in the file and in the
