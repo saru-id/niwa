@@ -14,13 +14,18 @@
 --
 -- The install step names the version, so the addresses can spell it.
 -- What a person gets is the installer's default, which moves with
--- every release. The release workflow refuses a tag whose version the
--- default does not carry, so the default is the version the binary
--- under test reports. A hand step runs the installer with no version
--- and holds the release it fetches to that report. It leaves its
--- session first, as the install step does, and kills that session
--- whole after eight seconds: the runner's kill at the hand step's ten
--- second deadline reaches nothing that left its session.
+-- every release. The site's own test holds that default to the
+-- crate's version on every commit, and the release workflow holds it
+-- again at the tag. So the default is the version the binary under
+-- test reports, and this scenario holds the two to one number on
+-- every commit as well. A hand step runs the installer with no version
+-- and holds both the release it announces and the address it fetched
+-- to that report. The address is read in the ledger file itself, on
+-- the line the hand marked, because `expect.calls` drops a hand step's
+-- calls. The step leaves its session first, as the install step does,
+-- and kills that session whole after eight seconds: the runner's kill
+-- at the hand step's ten second deadline reaches nothing that left its
+-- session.
 --
 -- The repository the config names is upstream in the remotes
 -- directory, where `github:` reaches it through the forwarded git.
@@ -85,15 +90,18 @@ return scenario {
 		expect.file("~/.config/niwa/init.luau"):contains("from the fleet"),
 
 		-- 12 · 12.3 · with no version named, the installer fetches the
-		--      release the binary under test reports. It runs with no
-		--      controlling terminal and with the config in place, so it
-		--      prints the steps that come next and runs nothing.
+		--      release the binary under test reports, from the
+		--      documented address. It runs with no controlling terminal
+		--      and with the config in place, so it prints the steps that
+		--      come next and runs nothing.
 		sh [[unset NIWA_VERSION NIWA_RELEASE_BASE
 			version="$(niwa --version)" || exit 1
 			version="${version#niwa }"
 			/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or exit 125; $SIG{ALRM} = sub { kill "KILL", 0 }; alarm 8; system @ARGV; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
 				/bin/sh payload/install.sh </dev/null >"$TMPDIR/default" 2>"$TMPDIR/default-err" || exit 1
 			grep -qxF "fetching niwa-$version-macos-$(uname -m).tar.gz" "$TMPDIR/default" || exit 1
-			grep -qxF "niwa $version is at ~/.local/bin/niwa" "$TMPDIR/default"]],
+			grep -qxF "niwa $version is at ~/.local/bin/niwa" "$TMPDIR/default" || exit 1
+			grep -F "\"https://niwa.rs/release/niwa-$version-macos-$(uname -m).tar.gz\"" "$NIWA_DRILL_DIR/calls.log" |
+				grep -qF '"hand":true']],
 	},
 }
