@@ -43,8 +43,8 @@ pub const HAND: &str = "hand";
 pub struct Record {
     /// The binary the wrapper hands the run to.
     pub niwa: String,
-    /// The shim itself, named so the wrapper links to a path that
-    /// outlives any copy of the shim a drill makes and deletes.
+    /// The machine's own shim, which the wrapper links every tool on
+    /// the drill's PATH to.
     pub shim: String,
 }
 

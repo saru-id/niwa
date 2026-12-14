@@ -56,7 +56,7 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Resu
         .prefix("drill-harvest-")
         .tempdir()
         .map_err(|error| refusal(&format!("the harvest machine was not built: {error}")))?;
-    let wrapper = stand(root.path(), contracts.shim())?;
+    let wrapper = stand(root.path(), contracts.shim(), niwa)?;
     let control = root.path().join("drill");
     let trace = control.join("trace.log");
     let bin = root.path().join("bin");
@@ -77,11 +77,7 @@ pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Resu
         // not be reachable in the second.
         let _ = std::fs::remove_file(&trace);
         let _ = std::fs::remove_dir_all(&bin);
-        // A drill that uninstalls niwa removes the copy; the next
-        // drill gets a fresh one.
-        std::fs::copy(niwa, root.path().join("niwa"))
-            .map_err(|error| refusal(&format!("the binary was not copied: {error}")))?;
-        let code = walk(&drill, &wrapper, &control)?;
+        let code = walk(&drill, &wrapper)?;
         let calls = read(&trace)?;
         println!("  {named} · {} calls · exit {code}", calls.len());
         if code != 0 {
@@ -442,7 +438,7 @@ fn short(failed: &[String], silent: &[String]) -> Option<String> {
 /// The wrapper and every link the wrapper lays lead to the machine's
 /// own shim, as a scenario machine's tools do, so a rebuild during the
 /// harvest cannot leave a link leading nowhere.
-fn stand(root: &Path, built: &Path) -> Result<PathBuf, String> {
+fn stand(root: &Path, built: &Path, niwa: &Path) -> Result<PathBuf, String> {
     let control = root.join("drill");
     for directory in [&control, &root.join("bin"), &root.join("wrap")] {
         std::fs::create_dir_all(directory)
@@ -450,12 +446,15 @@ fn stand(root: &Path, built: &Path) -> Result<PathBuf, String> {
     }
     let shim = crate::transport::shim(root);
     crate::machine::stand_in(built, &shim).map_err(|happened| refusal(&happened))?;
+    // The drill hands over to a copy inside the harvest machine, never
+    // to the checkout's own build: `niwa uninstall` removes the binary
+    // it is running as, and the developer's build must survive a
+    // harvest.
+    let copy = root.join("niwa");
+    std::fs::copy(niwa, &copy)
+        .map_err(|error| refusal(&format!("the binary was not copied: {error}")))?;
     let record = serde_json::to_string(&Record {
-        // The drills hand over to a copy inside the harvest machine,
-        // never to the checkout's own build: `niwa uninstall` removes
-        // the binary it is running as, and the developer's build must
-        // survive a harvest.
-        niwa: root.join("niwa").display().to_string(),
+        niwa: copy.display().to_string(),
         shim: shim.display().to_string(),
     })
     .map_err(|error| refusal(&format!("the record did not render: {error}")))?;
@@ -494,11 +493,10 @@ fn drills() -> Result<Vec<PathBuf>, String> {
 /// One drill, under a deadline like everything else the drills spawn.
 /// Its own output is dropped; a failure still reaches the screen on
 /// stderr, which is where a drill reports one.
-fn walk(drill: &Path, wrapper: &Path, control: &Path) -> Result<i32, String> {
+fn walk(drill: &Path, wrapper: &Path) -> Result<i32, String> {
     let mut child = Command::new("/bin/sh")
         .arg(drill)
         .env("NIWA_BIN", wrapper)
-        .env("NIWA_DRILL_DIR", control)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()

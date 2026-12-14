@@ -376,10 +376,6 @@ fn recorded(control: &Path) -> Option<Record> {
 /// inside the drill's own environment and hands the run to the real
 /// binary with the shim directory first on the PATH. Every other name
 /// is a tool niwa reached that way.
-///
-/// A drill that copies the binary under test copies this shim, so the
-/// wrapper role is reached by every such copy too, and the run still
-/// lands on the real niwa.
 fn recording(control: &Path, tool: &str, args: &[String], record: &Record) -> ExitCode {
     let Some(bin) = control.parent().map(|root| root.join("bin")) else {
         return refuse(tool, args, "the control directory has no machine", None);
@@ -418,16 +414,7 @@ fn by_hand(control: &Path) -> bool {
 /// the shim directory goes in front of it.
 fn wrap(bin: &Path, record: &Record, args: &[String]) -> ExitCode {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let niwa = match stand_in(record) {
-        Ok(niwa) => niwa,
-        Err(error) => {
-            eprintln!("✗ putting the real binary in the shim's place");
-            eprintln!("  {} could not be replaced: {error}", record.niwa);
-            eprintln!("  run cargo run -q -p drills-runner --bin drills -- harvest again");
-            eprintln!("  nothing was done: the drill saw no niwa at all");
-            return ExitCode::from(REFUSED);
-        }
-    };
+    let niwa = PathBuf::from(&record.niwa);
     if let Err(error) = populate(bin, Path::new(&record.shim), &path) {
         eprintln!("✗ standing the drill's tools up as shims");
         eprintln!("  {} could not be filled: {error}", bin.display());
@@ -448,30 +435,6 @@ fn wrap(bin: &Path, record: &Record, args: &[String]) -> ExitCode {
     );
     eprintln!("  nothing was done: the drill saw no niwa at all");
     ExitCode::from(REFUSED)
-}
-
-/// The binary the wrapper hands the run to.
-///
-/// The harness's own wrapper is a symlink to the shim and hands over
-/// directly. A copy is a drill that copied the binary under test, and
-/// the copy puts the real binary in its own place first: what the
-/// drill installed is then a niwa, so a verb that removes the binary
-/// removes the copy, and the drill reads the same under a harvest as
-/// it does without one. The running image survives the unlink; the
-/// new file at the same path is what exec picks up.
-///
-/// Both paths are resolved before they are compared: macOS reports a
-/// process's own path as the one it was launched by, and the harness
-/// launches the wrapper through a symlink.
-fn stand_in(record: &Record) -> std::io::Result<PathBuf> {
-    let running = std::fs::canonicalize(std::env::current_exe()?)?;
-    let shim = std::fs::canonicalize(&record.shim)?;
-    if running == shim {
-        return Ok(PathBuf::from(&record.niwa));
-    }
-    std::fs::remove_file(&running)?;
-    std::fs::copy(&record.niwa, &running)?;
-    Ok(running)
 }
 
 /// One symlink per executable name already on the PATH, so every
