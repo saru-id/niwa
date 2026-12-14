@@ -549,12 +549,24 @@ fn an_override_only_the_plan_pass_sees_keeps_the_plan_answer() {
     assert_eq!(autohide_writes(home.path()), 1);
 }
 
+/// A custom kind whose check asks the stub `count` with the spec's
+/// value, so `count.log` holds one line per check.
+const COUNT_KIND: &str = "local niwa = require(\"@niwa\")\n\
+     return niwa.resource(\"probe.thing\", {\n\
+       check = function(h, s) return h.exec(\"count \" .. s.value).code == 1 end,\n\
+       apply = function(h, s) end,\n\
+       describe = function(s) return \"thing \" .. s.value end,\n\
+       reverse = false,\n\
+     })\n";
+
 /// The pass before the plan asks the machine nothing and prints
 /// nothing: the machine's name is read once, and a line the config
 /// prints appears once. A custom check runs where the plan pass
 /// declares the resource, with the module's spec and then with the
 /// host's at the module's place, and with the host's spec at the
-/// host's place, where the run already holds the answer.
+/// host's place, where the run already holds the answer. The quiet
+/// pass named the winner the plan pass declares, so the config plans
+/// once: a second plan pass would log both checks again.
 #[test]
 fn the_plan_asks_the_machine_once_and_prints_once() {
     let home = overriding(
@@ -563,17 +575,7 @@ fn the_plan_asks_the_machine_once_and_prints_once() {
         "local thing = require(\"@self/modules/kinds\")\nthing { name = \"t\", value = \"host\" }\n",
         false,
     );
-    write(
-        home.path(),
-        "modules/kinds.luau",
-        "local niwa = require(\"@niwa\")\n\
-         return niwa.resource(\"probe.thing\", {\n\
-           check = function(h, s) return h.exec(\"count \" .. s.value).code == 1 end,\n\
-           apply = function(h, s) end,\n\
-           describe = function(s) return \"thing \" .. s.value end,\n\
-           reverse = false,\n\
-         })\n",
-    );
+    write(home.path(), "modules/kinds.luau", COUNT_KIND);
     let plan = with_stubs(home.path(), &["plan"]);
     assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
     assert_eq!(logged(home.path(), "scutil.log"), 1);
@@ -954,13 +956,16 @@ fn a_host_declaration_behind_a_changed_result_keeps_the_command_running() {
     assert_eq!(autohide_writes(home.path()), 0);
 }
 
-/// A known limit: the quiet pass reads the host's value as true, built
-/// from `present`, and every real pass declares false, the module's
-/// own value. The module's declaration answers with the verdict for
-/// the value the quiet pass read, which never lands, so a command
-/// behind it runs on every apply.
+/// The quiet pass reads the host's value as true, built from
+/// `present`, and every real pass declares false, the module's own
+/// value. The plan pass that answered the module's declaration with
+/// the verdict for true is thrown away, and the config plans again
+/// with no winner for the key. The module's declaration answers with
+/// its own verdict, as it does with no early answers: the command runs
+/// on the first apply only, and the key is written once. The host's
+/// run of `/usr/bin/false` stays in every plan.
 #[test]
-fn a_command_behind_a_key_the_quiet_pass_reads_wrong_runs_every_apply() {
+fn a_command_behind_a_key_the_quiet_pass_reads_wrong_runs_once() {
     let home = overriding(
         "local dock = niwa.dock { autohide = false }\n\
          if dock.changed then\n  niwa.run('echo ran >>\"$HOME/runs.log\"')\nend\n",
@@ -970,8 +975,77 @@ fn a_command_behind_a_key_the_quiet_pass_reads_wrong_runs_every_apply() {
     );
     for round in 1..=3 {
         applied(home.path());
-        assert_eq!(runs(home.path()), round);
+        assert_eq!(runs(home.path()), 1, "apply {round}");
+        assert_eq!(autohide_writes(home.path()), 1, "apply {round}");
     }
     assert_eq!(autohide(home.path()), Some(false));
-    assert_eq!(autohide_writes(home.path()), 1);
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(2));
+    let plan = stdout(&plan);
+    assert!(plan.contains("run:/usr/bin/false"), "{plan}");
+    assert!(plan.contains("1 would change"), "{plan}");
+}
+
+/// Three plan passes at most. The first answers the module's Dock key
+/// with the host's value the quiet pass read, which the plan pass does
+/// not declare. The second drops that winner, so the module's result
+/// reads its own change, and the host's file, built from that result,
+/// no longer matches the winner the second pass answered the module's
+/// file with. The third has no winners, and plans as a run with no
+/// early answers. A custom check logs one line per plan pass, and the
+/// line the config prints appears once.
+#[test]
+fn a_plan_pass_that_disagrees_twice_plans_a_third_time_without_winners() {
+    let home = overriding(
+        "local shared = require(\"@self/modules/shared\")\n\
+         local thing = require(\"@self/modules/kinds\")\n\
+         thing { name = \"t\", value = \"pass\" }\n\
+         local r = niwa.dock { autohide = false }\n\
+         shared.put(r)\n\
+         local y = niwa.file(\"~/.y\", { content = \"module\" })\n\
+         niwa.file(\"~/.y-\" .. tostring(y.changed), { content = \"x\" })\n\
+         print(\"config loaded\")\n",
+        "local shared = require(\"@self/modules/shared\")\n\
+         local p = niwa.run('/usr/bin/false', { unless = false, optional = true })\n\
+         niwa.dock { autohide = p.present }\n\
+         niwa.file(\"~/.y\", { content = shared.get().changed and \"a\" or \"b\" })\n",
+        false,
+    );
+    write(home.path(), "modules/shared.luau", SHARED);
+    write(home.path(), "modules/kinds.luau", COUNT_KIND);
+    set_autohide(home.path(), true);
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+    assert_eq!(logged(home.path(), "count.log"), 3);
+    let plan = stdout(&plan);
+    assert_eq!(plan.matches("config loaded").count(), 1, "{plan}");
+    assert!(plan.contains(".y-true"), "{plan}");
+    assert!(!plan.contains(".y-false"), "{plan}");
+    applied(home.path());
+    assert_eq!(made(home.path(), ".y-"), [".y-true"]);
+    assert_eq!(
+        std::fs::read_to_string(home.path().join(".y")).unwrap(),
+        "a"
+    );
+    assert_eq!(autohide(home.path()), Some(false));
+}
+
+/// A known limit: a wrong winner can make the first plan pass fail
+/// before the pass can be checked. The quiet pass reads the host's
+/// value as true, the machine holds false, and the module's result
+/// reads the change to true, so the config raises its error. The run
+/// fails. With no early answers the result reads unchanged, and the
+/// run plans and applies.
+#[test]
+fn a_config_a_wrong_winner_makes_fail_fails_the_plan() {
+    let home = overriding(
+        "local r = niwa.dock { autohide = false }\nif r.changed then error(\"boom\") end\n",
+        "local p = niwa.run('/usr/bin/false', { unless = false, optional = true })\n\
+         niwa.dock { autohide = p.present }\n",
+        false,
+    );
+    set_autohide(home.path(), false);
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(1));
+    assert!(stderr(&plan).contains("boom"), "{}", stderr(&plan));
 }

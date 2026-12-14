@@ -54,6 +54,17 @@ pub fn run_pass(
     engine: Option<Rc<Engine>>,
     facts: &crate::facts::Facts,
 ) -> Result<Analysis, Error> {
+    run_config(paths, engine, facts, false)
+}
+
+/// `run_pass`, with the config's `print` silenced when `silent` holds,
+/// for a pass whose run of the config already printed once.
+fn run_config(
+    paths: &Paths,
+    engine: Option<Rc<Engine>>,
+    facts: &crate::facts::Facts,
+    silent: bool,
+) -> Result<Analysis, Error> {
     if !paths.config.join("init.luau").is_file() {
         return Err(Error::ConfigMissing {
             dir: paths.config.clone(),
@@ -69,7 +80,12 @@ pub fn run_pass(
         Some(engine) if !engine.is_planning() => Limits::execute(),
         _ => Limits::default(),
     };
-    let runtime = Runtime::new(paths, &limits, |lua| crate::api::build(lua, &ctx, facts))?;
+    let runtime = Runtime::new(paths, &limits, |lua| {
+        if silent {
+            silence(lua)?;
+        }
+        crate::api::build(lua, &ctx, facts)
+    })?;
     runtime.run_entry()?;
 
     let declarations = state.borrow().declarations.clone();
@@ -146,9 +162,9 @@ pub fn secrets_used(paths: &Paths) -> Option<Vec<(String, Option<String>)>> {
 /// run: when it raises an error or finds a conflict it names no
 /// winner, and the plan pass reports what is wrong. A host declaration
 /// that depends on a result can make it name a winner the real passes
-/// do not declare, or miss one they do. The plan pass then answers
-/// with the verdict of a spec no pass writes, or with the
-/// declaration's own.
+/// do not declare, or miss one they do. `plan_pass` plans again
+/// without a winner it named wrongly. A declaration whose winner it
+/// missed answers with its own verdict.
 fn host_winners(
     paths: &Paths,
     facts: &crate::facts::Facts,
@@ -160,10 +176,7 @@ fn host_winners(
         engine: None,
     };
     let ran = Runtime::new(paths, &Limits::default(), |lua| {
-        lua.globals().set(
-            "print",
-            lua.create_function(|_, _: mlua::MultiValue| Ok(()))?,
-        )?;
+        silence(lua)?;
         crate::api::build(lua, &ctx, facts)
     })
     .and_then(|runtime| runtime.run_entry());
@@ -179,31 +192,76 @@ fn host_winners(
         .collect()
 }
 
+/// A config's `print` that prints nothing.
+fn silence(lua: &mlua::Lua) -> mlua::Result<()> {
+    lua.globals().set(
+        "print",
+        lua.create_function(|_, _: mlua::MultiValue| Ok(()))?,
+    )
+}
+
 /// The plan-pass prologue every reading verb shares: journal, the
 /// quiet run, a plan-mode engine, one run of the config, and the
 /// display plan. `only` and `skip_privileged` are what the execute
 /// pass will hold, when a plan precedes one.
+///
+/// A pass that answered a declaration with a winner the pass itself
+/// does not declare, at that place with that spec, is thrown away
+/// whole, and the config plans again. The second pass drops those
+/// winners. If it too answers with a winner it does not declare, the
+/// third drops every winner. A pass with no winners answers nothing
+/// early, so it cannot disagree, and no run plans more than three
+/// times. Each pass has its own engine and its own run of the config,
+/// so a discarded pass leaves nothing behind. It asks the machine
+/// again, and its `print` is silent.
 pub fn plan_pass(
     out: &crate::out::Out,
     paths: &Paths,
     only: Option<&str>,
     skip_privileged: bool,
 ) -> Result<(crate::model::action::Plan, Analysis), Error> {
-    let journal = crate::journal::Journal::load(&paths.state)?;
     let facts = crate::facts::Facts::gather(paths);
-    let engine = Rc::new(Engine::new(
-        crate::engine::Mode::Plan {
-            winners: host_winners(paths, &facts),
-            only: only.map(ToString::to_string),
-            skip_privileged,
-        },
-        paths.clone(),
-        journal,
-        out.clone(),
-    )?);
-    let analysis = run_pass(paths, Some(Rc::clone(&engine)), &facts)?;
-    let plan = plan_of(engine, &analysis.overridden());
-    Ok((plan, analysis))
+    let mut winners = host_winners(paths, &facts);
+    let mut pass = 0;
+    loop {
+        pass += 1;
+        let engine = Rc::new(Engine::new(
+            crate::engine::Mode::Plan {
+                winners: winners.clone(),
+                only: only.map(ToString::to_string),
+                skip_privileged,
+            },
+            paths.clone(),
+            crate::journal::Journal::load(&paths.state)?,
+            out.clone(),
+        )?);
+        let analysis = run_config(paths, Some(Rc::clone(&engine)), &facts, pass > 1)?;
+        let plan = plan_of(engine, &analysis.overridden());
+        let wrong: std::collections::HashSet<_> = plan
+            .answered
+            .iter()
+            .map(|item| &item.declaration.identity)
+            .filter(|identity| {
+                winners.get(*identity).is_some_and(|winner| {
+                    !analysis.effective.iter().any(|declared| {
+                        declared.identity == winner.identity
+                            && declared.unit == winner.unit
+                            && declared.provenance == winner.provenance
+                            && declared.spec == winner.spec
+                    })
+                })
+            })
+            .cloned()
+            .collect();
+        if wrong.is_empty() {
+            return Ok((plan, analysis));
+        }
+        if pass == 1 {
+            winners.retain(|identity, _| !wrong.contains(identity));
+        } else {
+            winners.clear();
+        }
+    }
 }
 
 /// Turn a finished plan pass into the display plan: one item per
