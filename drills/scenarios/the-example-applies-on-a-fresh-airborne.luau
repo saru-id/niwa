@@ -39,11 +39,10 @@
 -- the second apply, step 28, to the calls it may not make. L1 reads
 -- what the third apply, step 35, changed against what step 28 left.
 --
--- The second and third applies are not still. The module sets the
--- Dock's autohide to true and the host file sets it to false. While
--- work stays pending, every apply writes that key twice and restarts
--- the Dock. That is a niwa defect, and no step here reads the Dock's
--- restarts past the first apply.
+-- The module sets the Dock's autohide to true and the host file sets
+-- it to false. Work stays pending after the first apply, so the second
+-- and third applies run their execute pass, and that pass meets both
+-- declarations. Neither apply writes the key or restarts the Dock.
 return scenario {
 	name = "the-example-applies-on-a-fresh-airborne",
 	cites = {
@@ -243,5 +242,10 @@ return scenario {
 
 		-- 35 · the apply L1 pairs with step 28
 		run "niwa apply --yes --no-privileged --verify",
+
+		-- 36, 37 · the host file's override was written in the apply
+		--          at step 11 and in neither apply after it
+		expect.calls("killall Dock"):unchanged_since(step(11)),
+		expect.calls("killall cfprefsd"):unchanged_since(step(11)),
 	},
 }
