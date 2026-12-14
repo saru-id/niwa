@@ -3,7 +3,7 @@
 These are the checks no gate runs. Most of them need something no
 machine the drills boot can give: an Apple ID, a screen somebody is
 looking at, a terminal a person is typing into. The rest are waiting
-for a real-world drill to take them over, one check at a time. Run
+for a scenario to take them over, one check at a time. Run
 them by hand on a machine you own before a release, and record the
 date and result in the release notes. The `drills/[0-9]*.sh` glob
 never matches this directory.
@@ -34,3 +34,14 @@ never matches this directory.
 6. **OSC 8 locations.** In Ghostty or iTerm, `niwa explain` renders
    the source location as a clickable link; over ssh with a plain
    TERM it is plain text.
+7. **The analyzer.** On a machine with `luau-analyze` on its PATH,
+   add a line that runs but does not type check to a config `niwa
+   init` made, such as `local count: number = "two"`. `niwa check`
+   prints the analyzer's own words and exits non-zero. Without the
+   analyzer, the cargo test `check_says_plainly_when_the_analyzer_is_missing`
+   holds the one sentence that says the deeper checks were skipped.
+8. **Homebrew is not locked.** Declare one formula and nothing else,
+   and run `niwa update`. It answers `nothing to update · the lock
+   already agrees`, and writes no formula into `niwa.lock`. The lockfile
+   section of the site's page on machines says the same: Homebrew
+   formulae and casks install whatever they say today.

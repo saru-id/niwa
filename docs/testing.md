@@ -54,8 +54,8 @@ The manual tier is the checks no gate runs, and
 repository boots can check: a real App Store install, because no Apple
 ID enters a disposable machine; a Settings pane opening from a deep
 link; a notification visibly posted; a screen rendering in the
-terminals a person uses. The rest are waiting for a real-world
-scenario, and the list shrinks one check at a time as one arrives.
+terminals a person uses. The rest are waiting for a scenario, and
+the list shrinks one check at a time as one arrives.
 The privileged-steps check went that way: what it asked a person to
 read is what `privileged-prompt-once` and `no-privileged-skip` now
 read on a machine of their own.
@@ -985,7 +985,8 @@ nobody re-derives it:
 - **`once` under interruption.** The marker lands after the body, so
   a run killed between the two repeats the body on the next apply:
   at-least-once, stated in the API docs. Driving a kill into that
-  window is timing-dependent; the manual tier carries it.
+  window is timing-dependent. No scenario drives it, and no person
+  could time a kill to it by hand.
 - **Custom `reverse` through undo.** Validated at definition,
   journaled irreversible by name; the handler is not driven from undo
   at this version, because undo runs without a Lua VM.
