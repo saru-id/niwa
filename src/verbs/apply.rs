@@ -58,7 +58,8 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
     let _lock = Lock::take(&paths.state)?;
 
     // Pass one: predict.
-    let (mut intent, _) = super::plan_pass(out, &paths)?;
+    let (mut intent, _) =
+        super::plan_pass(out, &paths, options.only.as_deref(), options.no_privileged)?;
 
     scope_to_only(&mut intent, options.only.as_deref())?;
 
@@ -96,8 +97,8 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
             skip_privileged: options.no_privileged,
             only: options.only.clone(),
             declined,
-            overridden: std::mem::take(&mut intent.overridden),
         },
+        std::mem::take(&mut intent.resolution),
         paths.clone(),
         journal,
         out.clone(),
@@ -315,7 +316,7 @@ fn sandbox_rehearsal(out: &Out, real: &Paths) -> Result<ExitCode, Error> {
 }
 
 fn rehearse(out: &Out, paths: &Paths) -> Result<ExitCode, Error> {
-    let (intent, _) = super::plan_pass(out, paths)?;
+    let (intent, _) = super::plan_pass(out, paths, None, false)?;
 
     let mut journal = Journal::load(&paths.state)?;
     let lock = crate::lockfile::Lockfile::load(paths)?;
@@ -535,7 +536,7 @@ fn checklist_line(declaration: &crate::model::Declaration) -> String {
 /// silence, and name the resource and source line of anything that
 /// still reports a change.
 fn verify(out: &Out, paths: &Paths, ignore_privileged: bool, only: Option<&str>) -> ExitCode {
-    let second = super::plan_pass(out, paths).map(|(plan, _)| plan);
+    let second = super::plan_pass(out, paths, only, ignore_privileged).map(|(plan, _)| plan);
     let second = match second {
         Ok(second) => second,
         Err(error) => {

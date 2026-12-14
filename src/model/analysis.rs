@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::action::Resolution;
 use super::{Declaration, Identity, Provenance};
 
 #[derive(Debug)]
@@ -28,22 +29,9 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    /// Every declaration a host file overrides, by identity and place:
-    /// the ones whose spec is not the spec their identity resolved to.
-    /// A declaration that only repeats the winner folds, and is not here.
+    /// Every declaration a host file overrides, by identity and place.
     pub fn overridden(&self) -> HashSet<(String, String)> {
-        let resolved: HashMap<&Identity, &super::Value> = self
-            .effective
-            .iter()
-            .map(|declaration| (&declaration.identity, &declaration.spec))
-            .collect();
-        self.all
-            .iter()
-            .filter(|declaration| {
-                resolved
-                    .get(&declaration.identity)
-                    .is_some_and(|spec| **spec != declaration.spec)
-            })
+        self.losers()
             .map(|declaration| {
                 (
                     declaration.identity.to_string(),
@@ -51,6 +39,40 @@ impl Analysis {
                 )
             })
             .collect()
+    }
+
+    /// What this run knows of the override, for the pass after it:
+    /// each identity's winner, and the identities a host file
+    /// overrides.
+    pub fn resolution(&self) -> Resolution {
+        Resolution {
+            winners: self
+                .effective
+                .iter()
+                .map(|declaration| (declaration.identity.clone(), declaration.clone()))
+                .collect(),
+            overridden: self
+                .losers()
+                .map(|declaration| declaration.identity.clone())
+                .collect(),
+            kept: Vec::new(),
+        }
+    }
+
+    /// The declarations whose spec is not the spec their identity
+    /// resolved to. A declaration that only repeats the winner folds,
+    /// and is not here.
+    fn losers(&self) -> impl Iterator<Item = &Declaration> {
+        let resolved: HashMap<&Identity, &super::Value> = self
+            .effective
+            .iter()
+            .map(|declaration| (&declaration.identity, &declaration.spec))
+            .collect();
+        self.all.iter().filter(move |declaration| {
+            resolved
+                .get(&declaration.identity)
+                .is_some_and(|spec| **spec != declaration.spec)
+        })
     }
 }
 
@@ -196,6 +218,28 @@ mod tests {
             analysis.overridden(),
             HashSet::from([("defaults:d:k".to_string(), "test.luau:5".to_string())])
         );
+    }
+
+    #[test]
+    fn the_resolution_names_each_winner_and_only_the_overridden_keys() {
+        let declarations = vec![
+            declaration("d:k", 1, Unit::Module("a".to_string()), 5),
+            declaration("d:same", 1, Unit::Module("a".to_string()), 6),
+            declaration("d:k", 2, Unit::Host("laptop".to_string()), 3),
+            declaration("d:same", 1, Unit::Host("laptop".to_string()), 4),
+        ];
+        let resolution = analyze(&declarations).resolution();
+        let overridden = Identity::new(Kind::Defaults, "d:k");
+        assert_eq!(resolution.overridden, HashSet::from([overridden.clone()]));
+        assert_eq!(resolution.winners.len(), 2);
+        assert_eq!(
+            resolution
+                .winners
+                .get(&overridden)
+                .map(|winner| &winner.unit),
+            Some(&Unit::Host("laptop".to_string()))
+        );
+        assert!(resolution.kept.is_empty());
     }
 
     #[test]

@@ -11,9 +11,10 @@
 
 use std::time::Duration;
 
-use mlua::{Function, Lua, Table};
+use mlua::{Function, IntoLua as _, Lua, Table};
 
-use crate::model::{Declaration, Identity, Kind};
+use crate::engine::Custom;
+use crate::model::{Declaration, Identity, Kind, Value};
 
 use super::spec::SpecCtx;
 use super::{Ctx, freeze, provenance, result_table, settle, unit_of};
@@ -146,32 +147,42 @@ fn declare_custom(
         return settle(lua, ctx, &declaration);
     };
 
-    if let Some(truth) = engine
+    let target = match engine
         .custom_gate(&declaration)
         .map_err(mlua::Error::external)?
     {
-        ctx.record(declaration);
-        return result_table(lua, ctx, &truth);
-    }
+        Custom::Answered(truth) => {
+            ctx.record(declaration);
+            return result_table(lua, ctx, &truth);
+        }
+        Custom::Settle(target) => target,
+    };
+    // A kind is defined once a run, so the winner's handlers are these.
+    // Only its spec differs, and the handlers read it as a table.
+    let target_spec = if target.spec == declaration.spec {
+        resource_spec.clone()
+    } else {
+        table_of(lua, &target.spec)?
+    };
 
-    let described: String = handlers.describe.call(resource_spec.clone())?;
+    let described: String = handlers.describe.call(target_spec.clone())?;
     // Both passes ask the kind's own check, through the read handle:
     // its reads are memoised like every query, so one run sees one
     // consistent world. The acting handle never caches — effects run.
     let in_sync: bool = handlers
         .check
-        .call((read_handle(lua, ctx)?, resource_spec.clone()))?;
+        .call((read_handle(lua, ctx)?, target_spec.clone()))?;
 
     let truth = if engine.is_planning() {
-        engine.custom_planned(&declaration, in_sync, &described)
+        engine.custom_planned(&target, in_sync, &described)
     } else {
         if !in_sync {
             handlers
                 .apply
-                .call::<()>((exec_handle(lua)?, resource_spec.clone()))?;
+                .call::<()>((exec_handle(lua)?, target_spec))?;
         }
         engine
-            .custom_applied(&declaration, &described, !in_sync)
+            .custom_applied(&target, &described, !in_sync)
             .map_err(mlua::Error::external)?
     };
     ctx.record(declaration);
@@ -248,4 +259,34 @@ fn exec_handle(lua: &Lua) -> mlua::Result<Table> {
     )?;
     freeze(lua, &handle)?;
     Ok(handle)
+}
+
+/// A canonical spec as a table again, with the same fields. A spec
+/// is made from a table, so its value is a map or a list.
+fn table_of(lua: &Lua, value: &Value) -> mlua::Result<Table> {
+    let table = lua.create_table()?;
+    match value {
+        Value::List(items) => {
+            for item in items {
+                table.push(lua_of(lua, item)?)?;
+            }
+        }
+        Value::Map(fields) => {
+            for (key, field) in fields {
+                table.set(key.as_str(), lua_of(lua, field)?)?;
+            }
+        }
+        Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => {}
+    }
+    Ok(table)
+}
+
+fn lua_of(lua: &Lua, value: &Value) -> mlua::Result<mlua::Value> {
+    match value {
+        Value::Bool(flag) => flag.into_lua(lua),
+        Value::Int(number) => number.into_lua(lua),
+        Value::Float(number) => number.into_lua(lua),
+        Value::Str(text) => text.as_str().into_lua(lua),
+        Value::List(_) | Value::Map(_) => table_of(lua, value).map(mlua::Value::Table),
+    }
 }

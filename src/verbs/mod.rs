@@ -54,28 +54,11 @@ pub fn run_pass(
     engine: Option<Rc<Engine>>,
     facts: &crate::facts::Facts,
 ) -> Result<Analysis, Error> {
-    if !paths.config.join("init.luau").is_file() {
-        return Err(Error::ConfigMissing {
-            dir: paths.config.clone(),
-        });
-    }
-    let state = Rc::new(RefCell::new(RunState::default()));
-    let ctx = Ctx {
-        state: Rc::clone(&state),
-        paths: paths.clone(),
-        engine,
-    };
-    let limits = match &ctx.engine {
-        Some(engine) if !engine.is_planning() => Limits::execute(),
-        _ => Limits::default(),
-    };
-    let runtime = Runtime::new(paths, &limits, |lua| crate::api::build(lua, &ctx, facts))?;
-    runtime.run_entry()?;
-
-    let declarations = state.borrow().declarations.clone();
+    let (state, loaded) = evaluate(paths, engine, facts, false)?;
+    let declarations = state.declarations;
     let mut analysis = analyze(&declarations);
-    analysis.results_read = state.borrow().results_read;
-    analysis.loaded = runtime.loaded();
+    analysis.results_read = state.results_read;
+    analysis.loaded = loaded;
     if !analysis.conflicts.is_empty() {
         return Err(Error::Conflicts(analysis.conflicts));
     }
@@ -137,20 +120,81 @@ pub fn secrets_used(paths: &Paths) -> Option<Vec<(String, Option<String>)>> {
     Some(used)
 }
 
-/// The plan-pass prologue every reading verb shares: journal, a
-/// plan-mode engine, one run of the config, and the display plan.
+/// One run of the config's code: what it collected, and the chunks
+/// that loaded. With `silent`, the config's own `print` says nothing.
+fn evaluate(
+    paths: &Paths,
+    engine: Option<Rc<Engine>>,
+    facts: &crate::facts::Facts,
+    silent: bool,
+) -> Result<(RunState, Vec<String>), Error> {
+    if !paths.config.join("init.luau").is_file() {
+        return Err(Error::ConfigMissing {
+            dir: paths.config.clone(),
+        });
+    }
+    let state = Rc::new(RefCell::new(RunState::default()));
+    let ctx = Ctx {
+        state: Rc::clone(&state),
+        paths: paths.clone(),
+        engine,
+    };
+    let limits = match &ctx.engine {
+        Some(engine) if !engine.is_planning() => Limits::execute(),
+        _ => Limits::default(),
+    };
+    let runtime = Runtime::new(paths, &limits, |lua| {
+        if silent {
+            lua.globals().set(
+                "print",
+                lua.create_function(|_, _: mlua::MultiValue| Ok(()))?,
+            )?;
+        }
+        crate::api::build(lua, &ctx, facts)
+    })?;
+    runtime.run_entry()?;
+    let loaded = runtime.loaded();
+    let collected = std::mem::take(&mut *state.borrow_mut());
+    Ok((collected, loaded))
+}
+
+/// The quiet pass before a plan pass: one run of the config as `check`
+/// runs it, with no engine. It compares nothing, runs no command and
+/// looks up no secret, and every result it reads says nothing changed.
+/// It reads the plan pass's facts and prints nothing, so a person sees
+/// one run. It hands on what each identity resolves to, because a
+/// module's declaration is settled before the host file loads.
+fn resolve(
+    paths: &Paths,
+    facts: &crate::facts::Facts,
+) -> Result<crate::model::action::Resolution, Error> {
+    let (state, _) = evaluate(paths, None, facts, true)?;
+    Ok(analyze(&state.declarations).resolution())
+}
+
+/// The plan-pass prologue every reading verb shares: journal, the
+/// quiet pass, a plan-mode engine, one run of the config, and the
+/// display plan. `only` and `skip_privileged` are the scope the
+/// execute pass will hold, when a plan precedes one.
 pub fn plan_pass(
     out: &crate::out::Out,
     paths: &Paths,
+    only: Option<&str>,
+    skip_privileged: bool,
 ) -> Result<(crate::model::action::Plan, Analysis), Error> {
     let journal = crate::journal::Journal::load(&paths.state)?;
+    let facts = crate::facts::Facts::gather(paths);
+    let resolution = resolve(paths, &facts)?;
     let engine = Rc::new(Engine::new(
-        crate::engine::Mode::Plan,
+        crate::engine::Mode::Plan {
+            only: only.map(ToString::to_string),
+            skip_privileged,
+        },
+        resolution,
         paths.clone(),
         journal,
         out.clone(),
     )?);
-    let facts = crate::facts::Facts::gather(paths);
     let analysis = run_pass(paths, Some(Rc::clone(&engine)), &facts)?;
     let plan = plan_of(engine, &analysis.overridden());
     Ok((plan, analysis))
@@ -159,12 +203,16 @@ pub fn plan_pass(
 /// Turn a finished plan pass into the display plan: one item per
 /// identity, the last host declaration winning over modules, in
 /// first-declared order. The items `overridden` names, by identity
-/// and place, are set aside with their verdicts for the execute pass.
+/// and place, are kept aside with their verdicts for the execute
+/// pass, which also learns each identity's winner from the items.
 pub fn plan_of(
     engine: Rc<Engine>,
     overridden: &std::collections::HashSet<(String, String)>,
 ) -> crate::model::action::Plan {
-    let items = Rc::try_unwrap(engine).map_or_else(|_| Vec::new(), Engine::into_items);
+    let (items, resolved) = Rc::try_unwrap(engine).map_or_else(
+        |_| (Vec::new(), std::collections::HashSet::new()),
+        Engine::into_parts,
+    );
     let mut order: Vec<crate::model::Identity> = Vec::new();
     let mut groups: std::collections::HashMap<
         crate::model::Identity,
@@ -178,15 +226,15 @@ pub fn plan_of(
         groups.entry(identity).or_default().push(item);
     }
     // The model owns the precedence rule; this fold only applies it.
-    let mut held = Vec::new();
-    let items = order
+    let mut kept = Vec::new();
+    let items: Vec<crate::model::action::Item> = order
         .into_iter()
         .filter_map(|identity| {
             let mut group = groups.remove(&identity)?;
             let index =
                 crate::model::analysis::wins(group.iter().map(|item| &item.declaration.unit))?;
             let winner = group.swap_remove(index);
-            held.extend(group.into_iter().filter(|item| {
+            kept.extend(group.into_iter().filter(|item| {
                 overridden.contains(&(
                     item.declaration.identity.to_string(),
                     item.declaration.provenance.to_string(),
@@ -195,9 +243,17 @@ pub fn plan_of(
             Some(winner)
         })
         .collect();
+    let winners = items
+        .iter()
+        .map(|item| (item.declaration.identity.clone(), item.declaration.clone()))
+        .collect();
     crate::model::action::Plan {
         items,
-        overridden: held,
+        resolution: crate::model::action::Resolution {
+            winners,
+            overridden: resolved,
+            kept,
+        },
     }
 }
 

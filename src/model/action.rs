@@ -3,7 +3,9 @@
 //! provider, so providers and orchestrators can both name a verdict
 //! without depending on one another.
 
-use super::Declaration;
+use std::collections::{HashMap, HashSet};
+
+use super::{Declaration, Identity};
 
 pub enum Action {
     /// Nothing to do; the machine already agrees.
@@ -23,9 +25,29 @@ pub struct Item {
 
 pub struct Plan {
     pub items: Vec<Item>,
-    /// The declarations a host file overrides, each with the verdict
-    /// the plan pass gave it. The fold leaves them out of `items`.
-    pub overridden: Vec<Item>,
+    /// How the execute pass settles the identities a host file
+    /// overrides, so it answers the config as the plan pass did.
+    pub resolution: Resolution,
+}
+
+/// How a pass settles the declarations of an identity a host file
+/// overrides. A quiet run of the config before the plan pass gives the
+/// plan pass its resolution, and the plan gives the execute pass one.
+#[derive(Default)]
+pub struct Resolution {
+    /// The declaration each identity resolves to.
+    pub winners: HashMap<Identity, Declaration>,
+    /// The identities a host file overrides. Each settles once, as its
+    /// winner, where a pass first declares it, and every declaration
+    /// of it answers the config with that one result.
+    pub overridden: HashSet<Identity>,
+    /// Declarations the plan pass settled as their own, each with the
+    /// verdict it gave. The fold leaves them out of `items`. The
+    /// execute pass leaves each as it stands and answers with that
+    /// verdict. Only an override no earlier pass saw lands here: the
+    /// quiet pass did not make the host's declaration, and the plan
+    /// pass reached this one before it.
+    pub kept: Vec<Item>,
 }
 
 impl Plan {

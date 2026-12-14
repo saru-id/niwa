@@ -32,7 +32,7 @@ fn dashboard(out: &Out) -> Result<ExitCode, Error> {
         }
     }
 
-    let (plan, analysis) = super::plan_pass(out, &paths)?;
+    let (plan, analysis) = super::plan_pass(out, &paths, None, false)?;
     let pending = plan.pending();
 
     let journal = Journal::load(&paths.state)?;
