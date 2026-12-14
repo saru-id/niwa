@@ -201,7 +201,11 @@ installer would open the terminal the runner was started from, and
 take one path at a desk and another in CI. A session that will not
 drop fails the step as the runner's trouble, never as the installer's
 exit. At the step's deadline the runner kills the whole session, so
-no child the installer started outlives the step. An install step
+no child the installer started outlives the step. macOS's `mktemp`
+reads `TMPDIR` only when the system names no temporary directory for
+the user, so the installer's work directory lands in that one, outside
+the machine, and a step killed at its deadline leaves it there,
+because the kill skips the installer's exit trap. An install step
 carries no hand mark, so `expect.calls` counts every call the
 installer made, and every call the niwa it started made.
 
