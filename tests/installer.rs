@@ -190,7 +190,7 @@ fn boundary_of(script: &[u8]) -> Result<(), String> {
         }
     });
     let update = "update BOUNDARY in tests/installer.rs to what the script now does, \
-                  and the residue on 12.11e in the claims matrix with it";
+                  and the note on rows C01-04 and C13-03 of the claims matrix with it";
     let mut named: Vec<(&str, usize, &str)> = BOUNDARY
         .iter()
         .map(|(line, arrived, first, _)| (*line, *arrived, *first))

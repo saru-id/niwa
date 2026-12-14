@@ -202,10 +202,11 @@ which is what `curl | sh` gives a person in CI. Without that, a piped
 installer would open the terminal the runner was started from, and
 take one path at a desk and another in CI. A session that will not
 drop fails the step as the runner's trouble, never as the installer's
-exit. At the step's deadline the runner kills the whole session, so
-no child the installer started outlives the step. macOS's `mktemp`
-reads `TMPDIR` only when the system names no temporary directory for
-the user. So the installer's work directory lands in the user's own
+exit. At the step's deadline the runner kills the installer's process
+group, which leads that session. So a child the installer started in
+the group does not outlive the step, and the installer moves no child
+to another group. macOS's `mktemp` reads `TMPDIR` only when the
+system names no temporary directory for the user. So the installer's work directory lands in the user's own
 temporary directory, outside the machine. The installer's exit trap
 removes it. A kill at the deadline skips that trap and leaves it
 there. An install step carries no hand mark, so `expect.calls` counts every call the
@@ -869,36 +870,35 @@ copied into it as `drill/scenario.luau`: the batch itself lives under
 ## Harvesting the contracts
 
 `drills harvest <dir>` writes the contracts' raw material. It runs
-every shell drill with the shim standing in for each tool on that
-drill's own PATH, records what niwa asked for, and writes a summary
-and one `<tool>.luau.proposed` per tool into the directory named. A
-proposal is not a contract: a person names each entry, cites the niwa
-code that makes the call, and decides which words are placeholders.
+the one shell drill left, drill 14, with the shim standing in for each
+tool on the drill's own PATH, records what niwa asked for, and writes
+a summary and one `<tool>.luau.proposed` per tool into the directory
+named. A proposal is not a contract: a person names each entry, cites
+the niwa code that makes the call, and decides which words are
+placeholders.
 
-Harvest names any drill that recorded nothing, because an empty trace
-is how a broken interposition looks. It also names every entry the
-drills never reached, because dead inventory is a claim about niwa
-that nothing holds up any more.
-
-A shim only answers for the tools the contracts name; an interior tool
-nothing inventories reaches its real binary instead, as
-[The shell interior](#the-shell-interior) sets out. Re-running the
-harvest after a change to what niwa spawns is what keeps that hole
-shut.
-
-A command a config runs is no exception under a harvest. Harvest
-shims every executable on the drill's own `PATH`, so an interior tool
-that a scenario machine would resolve past its shims is caught here.
+Drill 14 applies two hundred files, and its config runs no command. So
+the harvest sees four shapes, the calls niwa makes to name the machine
+and read its system, and it cannot see a call a config's command makes.
+A drill that recorded nothing is named, because an empty trace is how
+a broken interposition looks. The summary also lists the entries the
+drill never reached. With one drill that is almost every entry, so the
+list does not mark dead inventory.
 
 `drills harvest --check` writes nothing and answers one question: does
-a contract hold every shape the drills produced? A shape no contract
-holds is a refusal, whether niwa spawned the tool or a config's own
-command reached it. There is no list of excused shapes: a tool a
-config's command reaches gets an interior contract, citing the config
-line, like the three the example config reaches. A scenario's machine
-holds its own ledger to the same question after its last step. `make
-verify` runs the check, which is what makes a new spawn visible the
-day it lands.
+a contract hold every shape the drill produced? A shape no contract
+holds is a refusal. It also reads `install.sh` and holds every tool the
+installer names to a contract entry, or to the shell's own kit. `make
+verify` runs the check.
+
+What holds the rest is each scenario. A scenario's machine holds its
+own ledger to the same question after its last step, so a call niwa
+makes to an inventoried tool in a shape no contract holds is red. A
+tool a config's command reaches gets an interior contract, citing the
+config line, like the three the example config reaches. A tool nothing
+inventories resolves past the shims to the real one, as
+[The shell interior](#the-shell-interior) sets out, and no ledger
+holds that call.
 
 ## Time knobs
 

@@ -967,7 +967,7 @@ fn unfired(held: &str, declared: &[Behaving]) -> Option<Trouble> {
 /// not the only world: a machine where the real tool answers has
 /// nothing to refuse at the call, and the ledger it leaves is what
 /// says what was asked. So the ledger is folded into shapes here and
-/// held to the check `make verify` runs over the shell drills, which
+/// held to the check `make verify` runs over the shell drill, which
 /// is the same function, so a shape that goes red in one gate cannot
 /// pass the other.
 fn unheld(machine: &Machine, contracts: &Contracts, id: &str) -> Option<Trouble> {

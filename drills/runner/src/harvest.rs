@@ -1,6 +1,6 @@
-//! `drills harvest`: run the shell drills with every tool on their
-//! PATH standing in as a shim, and propose contract entries from what
-//! niwa actually asked for.
+//! `drills harvest`: run the shell drill with every tool on its PATH
+//! standing in as a shim, and propose contract entries from what niwa
+//! actually asked for.
 //!
 //! A proposal is never a contract. Harvest says what was seen and how
 //! often; a person names each entry, cites the niwa code that makes
@@ -44,13 +44,13 @@ struct Traced {
     argv: Vec<String>,
 }
 
-/// Walk the shell drills with the shim in every tool's place.
+/// Walk the shell drill with the shim in every tool's place.
 ///
 /// `check` answers one question instead of writing proposals: does a
-/// contract hold every shape the drills produced? That is what lets a
-/// harvest stand in a gate. A shape no contract holds is red, whether
-/// niwa spawned the tool or a config's command reached it, so a new
-/// spawn shows up here the day it lands.
+/// contract hold every shape the drill produced? That is what lets a
+/// harvest stand in a gate. A shape no contract holds is red. The drill
+/// reaches only the paths its config takes, so a new spawn shows up
+/// here only on those paths.
 pub fn run(into: &Path, niwa: &Path, contracts: &Contracts, check: bool) -> Result<(), String> {
     let root = tempfile::Builder::new()
         .prefix("drill-harvest-")
@@ -146,7 +146,7 @@ impl Unaccounted {
 /// Every shape no contract holds.
 ///
 /// This is the whole of the enforcement, and both gates run it: `make
-/// verify` over what the shell drills asked for, and a scenario over
+/// verify` over what the shell drill asked for, and a scenario over
 /// the ledger its own machine kept. One function, so a shape that goes
 /// red in one gate cannot pass the other.
 pub fn unaccounted(shapes: &[Shape]) -> Option<Unaccounted> {
@@ -883,9 +883,9 @@ mod tests {
     }
 
     /// Freeze: every tool the installer runs is inventoried or is one
-    /// of the shell's own. The drills reach the installer through
-    /// stubs of their own, so this static pass is the only thing that
-    /// sees a tool it grew.
+    /// of the shell's own. No shell drill runs the installer, so a
+    /// harvest never sees the calls it makes, and this static pass is
+    /// what sees a tool it grew.
     #[test]
     fn every_tool_the_installer_runs_is_accounted_for() {
         let held = inventoried();

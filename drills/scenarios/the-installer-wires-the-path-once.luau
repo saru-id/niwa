@@ -105,9 +105,11 @@ return scenario {
 		--      binary and without a profile. The step runs under the
 		--      machine's own PATH, shims first, so a tool a contract
 		--      names would answer from a shim if the cut script called
-		--      it. Byte 500 is one cut. Every other cut is
-		--      the cargo test a_cut_off_installer_runs_only_its_named_boundary,
-		--      which names the sixteen that run a command.
+		--      it. Byte 500 is one cut. The cargo test
+		--      a_cut_off_installer_runs_only_its_named_boundary makes
+		--      the rest that can run something: every line end, and
+		--      every byte of each line outside the function body. It
+		--      names the sixteen that run a command.
 		sh [[mkdir "$TMPDIR/fresh-home" || exit 1
 			head -c 500 payload/install.sh | HOME="$TMPDIR/fresh-home" /bin/sh >/dev/null 2>&1
 			test ! -e "$TMPDIR/fresh-home/.local/bin/niwa" || exit 1

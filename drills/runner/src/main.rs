@@ -3,7 +3,7 @@
 //!
 //! It is not a cargo test target. `replay <file>` and `--world real`
 //! do not fit a test harness's arguments, and `make check` must stay
-//! fast, so the scenarios run beside the shell drills instead.
+//! fast, so the scenarios run beside the shell drill instead.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -99,7 +99,7 @@ enum Verb {
         #[arg(long)]
         into: Option<PathBuf>,
     },
-    /// Run the shell drills with the shim in place, and propose
+    /// Run the shell drill with the shim in place, and propose
     /// contract entries from what niwa asked for
     Harvest {
         /// Where the summary and the proposals are written

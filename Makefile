@@ -75,8 +75,8 @@ retire:
 	cargo build --workspace
 	@./target/debug/drills retire --all
 
-# A contract holds every call the shell drills made, whether niwa
-# spawned the tool or a config's own command reached it.
+# A contract holds every call drill 14's niwa made, and every tool
+# install.sh names.
 interior:
 	cargo build --workspace
 	@NIWA_BIN="$(CURDIR)/target/debug/niwa" ./target/debug/drills harvest --check

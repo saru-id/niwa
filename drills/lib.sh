@@ -37,8 +37,11 @@ mkdir -p "$NIWA_MANAGED_PREFS"
 export HOMEBREW_PREFIX="$SANDBOX/brew"
 mkdir -p "$HOMEBREW_PREFIX/Cellar" "$HOMEBREW_PREFIX/Caskroom"
 
-# Stubs for every tool that could reach the real machine. A call to
-# one of these hits a harmless no-op, never the real thing.
+# Stubs for the tools that reach a service, the keychain, the network
+# or the machine's name. A call to one of these hits a harmless no-op,
+# never the real thing. Every other tool is the real one, `defaults`
+# among them: the drill's config declares only files, and its niwa
+# reaches none of them that change the machine.
 STUBS="$SANDBOX/stubs"
 mkdir -p "$STUBS"
 for tool in killall launchctl osascript ioreg; do
