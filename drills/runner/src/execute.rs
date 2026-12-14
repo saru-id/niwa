@@ -6,7 +6,7 @@ use crate::contract::Contracts;
 use crate::inventory::{Behaving, Call, Violation};
 use crate::laws::snapshot;
 use crate::laws::{Cited, Judgment, Law};
-use crate::machine::{Ground, Machine, Standing, World};
+use crate::machine::{DETACH_FAILED, Ground, Machine, Standing, World};
 use crate::probe::Mark;
 use crate::report::{Failure, Origin, Trouble};
 use crate::scenario::{Installing, RunOptions, Scenario, Screen, Step};
@@ -1223,7 +1223,20 @@ fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
         // behind it, and in CI. The session is dropped so the
         // installer meets that and not the terminal the runner was
         // started from.
-        Screen::Piped => spawn::piped(machine.script(&script, &args, &knobs, true), None, install)?,
+        Screen::Piped => {
+            let ran = spawn::piped(machine.script(&script, &args, &knobs, true), None, install)?;
+            if ran.code == DETACH_FAILED {
+                return Err(Trouble {
+                    origin: Origin::Machine,
+                    happened: "the runner could not start the installer in a session of its own"
+                        .to_string(),
+                    expected: "a piped installer runs with no controlling terminal".to_string(),
+                    seen: Some(ran.text),
+                    next: None,
+                });
+            }
+            ran
+        }
     };
     showed(machine, &transcript.text, &options.contains, &options.lacks)?;
     if transcript.code == options.exit {

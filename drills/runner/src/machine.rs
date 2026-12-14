@@ -312,7 +312,16 @@ struct Identity {
 const UNNAMED: &str = "machine";
 
 /// perl's own words for a new session, then the command it was handed.
-const DETACHED: &str = "use POSIX; die \"setsid: $!\\n\" unless POSIX::setsid() > 0; exec @ARGV or die \"exec: $!\\n\"";
+/// A session that will not drop, or a command that will not start,
+/// exits `DETACH_FAILED`.
+const DETACHED: &str = "use POSIX; unless (POSIX::setsid() > 0) { print STDERR \"setsid: $!\\n\"; exit 125 } exec @ARGV; print STDERR \"exec: $!\\n\"; exit 125";
+
+/// The exit of a detach that failed before the installer started.
+/// `install.sh` exits 1 for every refusal of its own, and perl's `die`
+/// exits with the error number, which for a refused `setsid` is 1 as
+/// well. 125 is the code a wrapper takes for its own failure, as `env`
+/// and `nice` do, and none of the tools the installer runs uses it.
+pub const DETACH_FAILED: i32 = 125;
 
 /// The host name a stub machine with no name of its own answers with.
 const HOST: &str = "drillhost";
@@ -1548,6 +1557,35 @@ mod tests {
         );
         assert_eq!(alpha.places.remotes, beta.places.remotes);
         assert_ne!(alpha.root(), beta.root());
+    }
+
+    /// The detach the piped installer runs under, handed `sh -c`.
+    fn detached(perl: &[&str], command: &str) -> crate::spawn::Transcript {
+        let mut spawned = Command::new("/usr/bin/perl");
+        spawned
+            .args(perl)
+            .args(["-e", DETACHED, "/bin/sh", "-c", command])
+            .env_clear();
+        crate::spawn::piped(spawned, None, Duration::from_secs(10))
+            .ok()
+            .unwrap()
+    }
+
+    /// A detach that works hands back the command's own exit. One that
+    /// fails exits a code of its own, and the installer never exits
+    /// with it. A session leader may not start a new session, so a
+    /// perl that already leads one and then runs the detach is refused.
+    #[test]
+    fn a_failed_detach_exits_a_code_of_its_own() {
+        assert_eq!(detached(&[], "exit 1").code, 1);
+        let leader = [
+            "-e",
+            "use POSIX; POSIX::setsid() > 0 or die; exec @ARGV or die",
+            "/usr/bin/perl",
+        ];
+        let refused = detached(&leader, "exit 0");
+        assert_eq!(refused.code, DETACH_FAILED);
+        assert!(refused.text.starts_with("setsid: "), "{}", refused.text);
     }
 
     /// A real machine is measured as it runs. A verb told to hurry is
