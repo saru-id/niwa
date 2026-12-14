@@ -940,17 +940,33 @@ fn argv_of(
 /// `path:symbol`, and both halves present. The unit test below holds
 /// the halves to a file that exists and a symbol that is in it; this
 /// only refuses a shape no test could resolve.
+///
+/// The path is written from the repository root with no `.`, `..` or
+/// empty part. `configured` judges a cite by how its path begins, and
+/// `./tests/fixtures/…` names a config file without beginning the way
+/// one does.
 fn cite_of(cite: &str, name: &str, id: &str) -> Result<String, String> {
-    let shaped = cite
+    let Some((path, symbol)) = cite
         .split_once(':')
-        .is_some_and(|(path, symbol)| !path.is_empty() && !symbol.is_empty());
-    if shaped {
-        return Ok(cite.to_string());
+        .filter(|(path, symbol)| !path.is_empty() && !symbol.is_empty())
+    else {
+        return Err(luau::broke(
+            id,
+            &format!("entry {name} cites \"{cite}\", and a cite is path:symbol"),
+        ));
+    };
+    if path
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(luau::broke(
+            id,
+            &format!(
+                "entry {name} cites \"{cite}\", and a cite's path is written from the repository root with no `.`, `..` or empty part"
+            ),
+        ));
     }
-    Err(luau::broke(
-        id,
-        &format!("entry {name} cites \"{cite}\", and a cite is path:symbol"),
-    ))
+    Ok(format!("{path}:{symbol}"))
 }
 
 /// An interior tool is one a config asked for, so its entries cite
@@ -1144,6 +1160,30 @@ mod tests {
             refusal(&header(&entry("tests/fixtures/example/niwa.lock:15")))
                 .contains("only an interior tool is reached from a config")
         );
+    }
+
+    /// A cite's path is judged by how it begins, so a path that is not
+    /// already normal could name a config without beginning like one.
+    #[test]
+    fn a_cite_path_that_is_not_normal_is_refused() {
+        let entry = |cite: &str| {
+            header(&format!(
+                "\tentries = {{ entry {{ name = \"x\", cite = \"{cite}\", argv = {{}}, respond = {{ exit = 0 }} }} }},"
+            ))
+        };
+        for cite in [
+            "./tests/fixtures/example/niwa.lock:15",
+            "src/../tests/fixtures/example/niwa.lock:15",
+            "src//brew.rs:install",
+            "src/./brew.rs:install",
+            "/src/brew.rs:install",
+        ] {
+            assert!(
+                refusal(&entry(cite)).contains("no `.`, `..` or empty part"),
+                "{cite}"
+            );
+        }
+        assert!(evaluate(&entry("src/brew.rs:install"), "brew").is_ok());
     }
 
     /// Does this cite still point at the code that makes the call?

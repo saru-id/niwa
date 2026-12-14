@@ -660,11 +660,16 @@ a program's name goes, because `hash -p` binds a bare name to a path
 of its own.
 
 Each interior entry cites the config line that reaches it, as
-`path.luau:line`. The freeze test holds that line to a command that
-runs the tool by its bare name with words the entry holds, so two
-entries that swapped their cites go red. An entry of any other tool
-cites niwa's own code, and never a config or any other file under
-`tests/fixtures/`.
+`path.luau:line`. The freeze test holds that line to a command whose
+program word, read as the guard reads it, is the tool's bare name,
+with words after it that the entry holds. So two entries that swapped
+their cites go red, and so does a line that only names the tool as an
+argument of another program. An entry of any other tool cites niwa's
+own code, and never a config or any other file under
+`tests/fixtures/`. Every cite's path is written from the repository
+root with no `.`, `..` or empty part, so a path is judged by how it
+begins, and a contract that writes one otherwise is refused when it
+loads.
 
 The guard reads a command the way a shell does. It steps over the
 variables a command sets for itself and over a keyword such as `if`,

@@ -529,13 +529,17 @@ const KEYWORDS: [&str; 8] = ["if", "then", "elif", "else", "while", "until", "do
 /// returned as written, for the caller to resolve and judge.
 fn program_word(piece: &str) -> (Option<&str>, Option<&str>) {
     let words: Vec<&str> = piece.split_ascii_whitespace().collect();
-    crate::shell::program(without_redirects(&words).into_iter(), |word| {
-        if KEYWORDS.contains(&word) {
-            crate::shell::Reading::Before
-        } else {
-            crate::shell::Reading::Program
-        }
-    })
+    crate::shell::program(without_redirects(&words).into_iter(), keyword)
+}
+
+/// A keyword is a word the walk steps over; every other word stands
+/// where a program's name goes.
+fn keyword(word: &str) -> crate::shell::Reading {
+    if KEYWORDS.contains(&word) {
+        crate::shell::Reading::Before
+    } else {
+        crate::shell::Reading::Program
+    }
 }
 
 /// A command's words the way a shell splits them: on blanks outside
@@ -620,11 +624,40 @@ mod tests {
 
     const INTERIOR: [&str; 3] = ["nvim", "ssh-keygen", "rustup"];
 
+    /// What a cited line asks this tool for: the words after the
+    /// program, in each command on the line whose program word is the
+    /// tool's bare name. A line that only mentions the tool, as an
+    /// argument of another program, asks it for nothing.
+    fn asked(line: &str, tool: &str) -> Vec<Vec<String>> {
+        reaches(line)
+            .into_iter()
+            .filter_map(|reached| match reached {
+                Reached::Command { read, .. } => Some(read.into_owned()),
+                Reached::Unread => None,
+            })
+            .flat_map(|read| {
+                split_commands(&read)
+                    .into_iter()
+                    .filter_map(|piece| {
+                        let words = shell_words(piece);
+                        let held: Vec<&str> = words.iter().map(String::as_str).collect();
+                        let (program, _) =
+                            crate::shell::program(without_redirects(&held).into_iter(), keyword);
+                        let program = program.filter(|word| *word == tool)?;
+                        let at = held.iter().position(|word| std::ptr::eq(*word, program))?;
+                        Some(words[at + 1..].to_vec())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// Freeze, the interior half of `every_cite_resolves`: an interior
     /// entry cites a config the drills carry, and the line it names is
-    /// a command running that tool by its bare name with words the
-    /// entry holds. A line that stopped asking for the tool, or asks it
-    /// for something else, leaves an entry nothing reaches.
+    /// a command whose program word is that tool's bare name, with
+    /// words after it the entry holds. A line that stopped asking for
+    /// the tool, or asks it for something else, leaves an entry nothing
+    /// reaches.
     #[test]
     fn every_interior_cite_is_a_command_its_entry_holds() {
         let root = std::path::Path::new(REPO);
@@ -653,25 +686,10 @@ mod tests {
                     .lines()
                     .nth(line.parse::<usize>().unwrap() - 1)
                     .unwrap_or_default();
-                let asked: Vec<Vec<String>> = reaches(held)
-                    .into_iter()
-                    .filter_map(|reached| match reached {
-                        Reached::Command { read, .. } => Some(read.into_owned()),
-                        Reached::Unread => None,
-                    })
-                    .flat_map(|read| {
-                        split_commands(&read)
-                            .into_iter()
-                            .map(shell_words)
-                            .collect::<Vec<_>>()
-                    })
-                    .filter_map(|words| {
-                        let at = words.iter().position(|word| *word == tool.name)?;
-                        Some(words[at + 1..].to_vec())
-                    })
-                    .collect();
                 assert!(
-                    asked.iter().any(|args| entry.binds(args).is_some()),
+                    asked(held, &tool.name)
+                        .iter()
+                        .any(|args| entry.binds(args).is_some()),
                     "{}: {} cites {}, and that line asks {} for none of what the entry holds",
                     tool.name,
                     entry.name,
@@ -680,6 +698,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A cited line holds a tool only where the tool is the program.
+    #[test]
+    fn a_cited_line_asks_only_the_program_it_runs() {
+        assert_eq!(
+            asked(
+                r#"niwa.run("nvim --headless '+Lazy! sync' +qa", { creates = "~/x" })"#,
+                "nvim"
+            ),
+            [["--headless", "+Lazy! sync", "+qa"]]
+        );
+        assert_eq!(
+            asked(r#"niwa.run(">log nvim --headless")"#, "nvim"),
+            [["--headless"]]
+        );
+        assert!(
+            asked(
+                r#"niwa.run("echo nvim --headless '+Lazy! sync' +qa")"#,
+                "nvim"
+            )
+            .is_empty()
+        );
+        assert!(asked(r#"niwa.run("cat nvim")"#, "nvim").is_empty());
     }
 
     /// The splitter the freeze test reads a cited line with.

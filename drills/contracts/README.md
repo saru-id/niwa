@@ -113,7 +113,7 @@ runs them through `niwa.run` and a custom kind's `exec`, and the shell
 those start finds the shim on the machine's PATH. Each entry cites the
 config line that reaches it, `tests/fixtures/example/modules/dev.luau`
 and a line number, and the freeze test holds that line to a command
-running the tool by its bare name with words the entry holds. A user
+whose program is the tool's bare name, with words the entry holds. A user
 command may name an interior tool by its bare name, which resolves to
 the shim. The guard refuses a path to it, a wrapper in front of it, and
 a tool niwa spawns itself. `docs/testing.md` lists what else it
