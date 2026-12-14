@@ -13,9 +13,9 @@ return contract {
 		-- says they are not. The marker stands in for the tools' own
 		-- directory, which a real Mac keeps outside the home, under
 		-- /Library/Developer. A stub machine has no stand-in for that
-		-- directory, so the marker lies in the home. The installer
-		-- asks again after it triggers the install, and the same
-		-- marker answers it.
+		-- directory, so a hand step lays the marker in the home. The
+		-- installer asks again after it triggers the install, and the
+		-- same marker answers it.
 		entry {
 			name = "tools-path",
 			cite = "install.sh:36",
