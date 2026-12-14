@@ -703,8 +703,8 @@ may not be named in any of them. For an interior tool, write these
 instead:
 
 - `command -v <tool>` hands the tool to `command`. Run the tool by its
-  bare name in a form its contract holds, or test for a file it
-  leaves, as in `test -x $HOME/.local/bin/nvim`.
+  bare name in a form its contract holds, or test the path the tool
+  is installed at, as in `test -x $HOME/.local/bin/nvim`.
 - `env VAR=x <tool>` hands the tool to `env`. Write the assignment in
   front of the tool: `VAR=x nvim`.
 - `nohup`, `time` or `exec` in front of the tool hands it to that
