@@ -22,6 +22,10 @@
 -- The ledger can: the archive and its checksum come from the mirror,
 -- and no archive came from the default after the second install.
 --
+-- After the installs, the first 500 bytes of the installer run by hand
+-- with a fresh home under the machine's temporary directory. No law
+-- reads that directory.
+--
 -- The config arrives after the installs. The apply runs the binary
 -- under test from the machine's bin. What the installs laid at
 -- ~/.local/bin/niwa is the tar entry's own fixture, a recorder, and no
@@ -40,16 +44,7 @@ return scenario {
 		"12.6",
 		"12.10",
 		"12.11",
-	},
-
-	-- A cut-off installer is no install step: the shell reads a stream
-	-- that stops, and no option of the step cuts one.
-	residue = {
-		{
-			check = "12.11e",
-			rows = { "C01-04", "C13-03" },
-			why = "test:a_cut_off_installer_runs_only_its_named_boundary feeds `/bin/sh -x` the installer cut at every line end and at every byte of every line outside the function body, with PATH naming one empty directory and an empty home, and holds that no cut leaves a file in the test's directories and that the cuts that run a command are exactly the sixteen its `BOUNDARY` names. The boundary: in `set -eu`, the cuts after `s` and `se` try programs of those names, the cuts after `set` and `set ` run `set` alone, which prints every shell variable, and the cuts after `set -` and `set -e` run those; in `main() {`, the cuts after `m`, `ma`, `mai` and `main` try programs of those names; in the last line, `main \"$@\"`, the cuts after `m`, `ma` and `mai` try programs of those names, the cuts after `main` and `main ` run the whole installer with no arguments, so an install given --config installs without the config, and the line without its newline runs it with its arguments",
-		},
+		"12.11e",
 	},
 
 	steps = {
@@ -104,16 +99,30 @@ return scenario {
 		):count(1),
 		expect.calls("curl -fsSL --max-time 300"):count(3),
 
-		-- 16
+		-- 16 · 12.11e · a cut-off stream installs nothing. The first 500
+		--      bytes of the installer go to a shell with a fresh home,
+		--      as the drill sent them, and the home stays without the
+		--      binary and without a profile. The step runs under the
+		--      machine's own PATH, shims first, so a tool a contract
+		--      names would answer from a shim if the cut script called
+		--      it. Byte 500 is one cut. Every other cut is
+		--      the cargo test a_cut_off_installer_runs_only_its_named_boundary,
+		--      which names the sixteen that run a command.
+		sh [[mkdir "$TMPDIR/fresh-home" || exit 1
+			head -c 500 payload/install.sh | HOME="$TMPDIR/fresh-home" /bin/sh >/dev/null 2>&1
+			test ! -e "$TMPDIR/fresh-home/.local/bin/niwa" || exit 1
+			test ! -e "$TMPDIR/fresh-home/.zshrc"]],
+
+		-- 17
 		given.config [[
 			local niwa = require("@niwa")
 			niwa.file("~/.installed-here", { content = "day one" })
 		]],
 
-		-- 17
+		-- 18
 		run "niwa apply --yes",
 
-		-- 18
+		-- 19
 		expect.file("~/.installed-here"):exists(),
 	},
 }
