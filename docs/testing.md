@@ -677,7 +677,8 @@ own code, and never a config or any other file under
 `tests/fixtures/`. Every cite's path is written from the repository
 root with no `.`, `..` or empty part, so a path is judged by how it
 begins, and a contract that writes one otherwise is refused when it
-loads.
+loads. The beginning and the extension are compared without regard to
+case, because the disks the drills run on ignore it.
 
 The guard reads a command the way a shell does. It steps over the
 variables a command sets for itself and over a keyword such as `if`,

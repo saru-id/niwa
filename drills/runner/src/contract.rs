@@ -992,11 +992,19 @@ fn cite_of(cite: &str, name: &str, id: &str) -> Result<String, String> {
 /// one niwa or its installer spawns, so its entries cite that code
 /// and never a config, nor any other file a config tree carries: a
 /// config line is no evidence of what niwa does.
+///
+/// The disks the drills run on ignore case, so `Tests/fixtures/…` and
+/// `….LUAU` name the same files, and both are compared without regard
+/// to case.
 fn configured(cite: &str, interior: bool, name: &str, id: &str) -> Result<(), String> {
     let (path, symbol) = cite.split_once(':').unwrap_or_default();
     let config = std::path::Path::new(path)
         .extension()
-        .is_some_and(|held| held == "luau");
+        .is_some_and(|held| held.eq_ignore_ascii_case("luau"));
+    let fixtures = crate::scenario::FIXTURES;
+    let fixture = path
+        .get(..fixtures.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(fixtures));
     if interior && !(config && symbol.parse::<usize>().is_ok()) {
         return Err(luau::broke(
             id,
@@ -1005,7 +1013,7 @@ fn configured(cite: &str, interior: bool, name: &str, id: &str) -> Result<(), St
             ),
         ));
     }
-    if !interior && (config || path.starts_with(crate::scenario::FIXTURES)) {
+    if !interior && (config || fixture) {
         return Err(luau::broke(
             id,
             &format!(
@@ -1178,6 +1186,20 @@ mod tests {
             refusal(&header(&entry("tests/fixtures/example/niwa.lock:15")))
                 .contains("only an interior tool is reached from a config")
         );
+        // The disks the drills run on ignore case, so a cite spelled in
+        // another case names the same config file.
+        for cite in [
+            "Tests/fixtures/example/niwa.lock:15",
+            "tests/Fixtures/example/niwa.lock:15",
+            "tests/Fixtures/example/modules/dev.LUAU:20",
+            "src/modules/dev.LUAU:20",
+        ] {
+            assert!(
+                refusal(&header(&entry(cite)))
+                    .contains("only an interior tool is reached from a config"),
+                "{cite}"
+            );
+        }
     }
 
     /// A shim named by a relative path is made whole when the
