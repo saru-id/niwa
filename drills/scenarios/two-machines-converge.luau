@@ -8,11 +8,12 @@
 -- `machines` reads both.
 --
 -- The same script makes the same machine. After its apply, alpha
--- writes the digest of every path the config declares into the
--- remotes directory: the release's binary and the one file. After its
--- own apply, beta holds its paths to those digests. So beta's bytes
--- are alpha's bytes, path by path, and not only the bytes a lock or a
--- needle names.
+-- writes a record of every path the config declares into the remotes
+-- directory: the release's binary and the one file, each by its digest
+-- and its permission bits. After its own apply, beta writes the same
+-- record of its own paths and holds it to alpha's byte for byte. So
+-- beta's bytes and bits are alpha's, path by path, and not only the
+-- bytes a lock or a needle names.
 --
 -- The config moves between the machines the way a person moves it, by
 -- git in hand steps, through a repository upstream. Upstream is the
@@ -52,9 +53,11 @@ return scenario {
 			-- 4
 			run "niwa apply --yes",
 
-			-- 5 · what alpha holds at each declared path, by digest
+			-- 5 · what alpha holds at each declared path, by digest and
+			--     by bits
 			sh [[cd "$HOME" || exit 1
-				/usr/bin/shasum -a 256 .local/bin/fd .fleet >"$NIWA_DRILL_REMOTES/alpha.sums"]],
+				/usr/bin/shasum -a 256 .local/bin/fd .fleet >"$NIWA_DRILL_REMOTES/alpha.record" || exit 1
+				/usr/bin/stat -f '%Lp %N' .local/bin/fd .fleet >>"$NIWA_DRILL_REMOTES/alpha.record"]],
 
 			-- 6 · alpha's stamp goes upstream
 			sh [[cd "$HOME/.config/niwa" || exit 1
@@ -70,9 +73,11 @@ return scenario {
 			-- 8
 			run "niwa apply --yes",
 
-			-- 9 · beta holds alpha's bytes at every declared path
+			-- 9 · beta holds alpha's bytes and bits at every declared path
 			sh [[cd "$HOME" || exit 1
-				/usr/bin/shasum -a 256 -c --status "$NIWA_DRILL_REMOTES/alpha.sums"]],
+				/usr/bin/shasum -a 256 .local/bin/fd .fleet >"$TMPDIR/beta.record" || exit 1
+				/usr/bin/stat -f '%Lp %N' .local/bin/fd .fleet >>"$TMPDIR/beta.record" || exit 1
+				/usr/bin/cmp -s "$NIWA_DRILL_REMOTES/alpha.record" "$TMPDIR/beta.record"]],
 
 			-- 10 · the lock beta applied from records the release by
 			--     version and digest, and it came from alpha
