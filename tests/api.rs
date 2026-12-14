@@ -178,7 +178,9 @@ fn a_host_file_overriding_a_module_is_allowed() {
 /// stub `scutil` that names the machine `testbox` and a stub `killall`
 /// that logs what it was asked to restart. With `pending`, a run whose
 /// guard never holds keeps every apply's execute pass going, and that
-/// pass meets the module's declaration before the host file's.
+/// pass meets the module's declaration before the host file's. The run
+/// adds a line to `runs.log` each time, so a test can read that the
+/// pass ran.
 fn overriding(module: &str, host: &str, pending: bool) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let bin = home.path().join("bin");
@@ -197,7 +199,7 @@ fn overriding(module: &str, host: &str, pending: bool) -> tempfile::TempDir {
     write(home.path(), "modules/desktop.luau", &config(module));
     write(home.path(), "hosts/testbox.luau", &config(host));
     let run = if pending {
-        "niwa.run(\"true\", { unless = false })\n"
+        "niwa.run('echo ran >>\"$HOME/runs.log\"', { unless = false })\n"
     } else {
         ""
     };
@@ -241,6 +243,11 @@ fn autohide_writes(home: &Path) -> usize {
         .count()
 }
 
+/// How many times the pending run ran.
+fn runs(home: &Path) -> usize {
+    std::fs::read_to_string(home.join("runs.log")).map_or(0, |log| log.lines().count())
+}
+
 fn dock_restarts(home: &Path) -> usize {
     std::fs::read_to_string(home.join("killall.log"))
         .unwrap()
@@ -258,7 +265,9 @@ fn a_host_override_is_written_once_and_restarts_the_dock_once() {
         true,
     );
     applied(home.path());
+    assert_eq!(runs(home.path()), 1);
     applied(home.path());
+    assert_eq!(runs(home.path()), 2);
 
     assert_eq!(autohide_writes(home.path()), 1);
     let dock =
@@ -307,10 +316,12 @@ fn a_branch_on_the_host_override_goes_one_way() {
         true,
     );
     applied(home.path());
+    assert_eq!(runs(home.path()), 1);
     assert!(home.path().join(".branched").is_file());
 
     std::fs::remove_file(home.path().join(".branched")).unwrap();
     applied(home.path());
+    assert_eq!(runs(home.path()), 2);
     assert!(!home.path().join(".branched").exists());
     assert_eq!(autohide_writes(home.path()), 1);
 }
