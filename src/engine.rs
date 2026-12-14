@@ -41,7 +41,10 @@ pub enum Mode {
         /// verdict for each. The plan resolved their identities to the
         /// host's spec, so this pass leaves them as they stand. Each
         /// answers the config with that verdict, so a branch on its
-        /// result goes the way it went in the plan.
+        /// result goes the way it went in the plan. The list holds only
+        /// what the plan pass declared. A declaration that only this
+        /// pass makes is not in it, and this pass settles it like any
+        /// other.
         overridden: Vec<crate::model::action::Item>,
     },
 }
@@ -339,8 +342,12 @@ impl Engine {
             return Some(Truth::UNCHANGED);
         }
         // Declarations that share an identity and a place share a
-        // spec, or the conflict lint refused the run, so the first
-        // match gives the verdict they all had.
+        // spec, or the conflict lint refused the run. A built-in
+        // kind's verdict depends on the spec and on state the plan
+        // pass does not change, so for a built-in kind the first
+        // match gives the verdict they all had. A custom kind whose
+        // check keeps state can give two verdicts at one place, and
+        // each declaration there answers with the first.
         if let Some(item) = overridden.iter().find(|item| {
             item.declaration.identity == declaration.identity
                 && item.declaration.provenance == declaration.provenance
