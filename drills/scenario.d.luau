@@ -57,8 +57,9 @@ export type RunOptions = {
 -- and no version installs the version that binary reports.
 --
 -- `args` is what follows `sh -s --` on the line a person runs, for
--- example `{ "--config", "github:you/dotfiles" }`. `~/` in an argument
--- is the machine's home, as it is in a needle.
+-- example `{ "--config", "github:you/dotfiles" }`. A leading `~/` in an
+-- argument is the machine's home, as a shell expands it, and a `~/`
+-- anywhere else in the word reaches the installer as written.
 --
 -- `tty` reads as it does on a run. The installer walks on with a
 -- terminal and prints the steps without one, and it decides which by

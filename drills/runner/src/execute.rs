@@ -1210,7 +1210,7 @@ fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
     let args: Vec<String> = options
         .args
         .iter()
-        .map(|arg| needle(machine, arg))
+        .map(|arg| homed_arg(machine, arg))
         .collect();
     let install = machine.deadlines().install;
     let transcript = match &options.screen {
@@ -1236,6 +1236,17 @@ fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
         seen: Some(transcript.text),
         next: None,
     })
+}
+
+/// One installer argument with a leading `~/` written as the machine's
+/// home. A shell expands `~` only at the start of a word, and so does a
+/// path in an assertion, so a `~/` anywhere else reaches the installer
+/// as written.
+fn homed_arg(machine: &Machine, arg: &str) -> String {
+    arg.strip_prefix("~/").map_or_else(
+        || arg.to_string(),
+        |rest| machine.home().join(rest).display().to_string(),
+    )
 }
 
 /// The installer, from the repository root. It is the only copy.
@@ -1830,6 +1841,17 @@ mod tests {
         // A stub machine fetches no release, so there is no version
         // to write in and the word stands as the scenario spelled it.
         assert_eq!(needle(&machine, VERSION), VERSION);
+    }
+
+    /// An installer argument is a word on a command line, so only a
+    /// `~/` that starts it is the home.
+    #[test]
+    fn an_install_argument_takes_the_home_only_at_its_start() {
+        let (_ground, machine) = built();
+        let home = machine.home().display().to_string();
+        assert_eq!(homed_arg(&machine, "~/seed"), format!("{home}/seed"));
+        assert_eq!(homed_arg(&machine, "github:x/~/y"), "github:x/~/y");
+        assert_eq!(homed_arg(&machine, "--config"), "--config");
     }
 
     /// A wound freezes one call and waits to be let go. Over ssh that

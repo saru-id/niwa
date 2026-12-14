@@ -190,10 +190,10 @@ so a run naming both would prove one path while looking like the other.
 
 `install { … }` runs the repository's own `install.sh` on the machine.
 `version` and `base` are the two variables a person can set, and
-`args` is what follows `sh -s --` on the line they run, with `~/` the
-machine's home. `exit`, `contains` and `lacks` hold the installer the
-way they hold a run, so a refusal the scenario expects is no failure
-of the step. The installer decides whether to walk on by opening
+`args` is what follows `sh -s --` on the line they run, with a leading
+`~/` the machine's home, as a shell expands it. `exit`, `contains`
+and `lacks` hold the installer the way they hold a run, so a refusal
+the scenario expects is no failure of the step. The installer decides whether to walk on by opening
 `/dev/tty`. With `tty = false` a stub machine runs it in a session of
 its own, with no controlling terminal, which is what `curl | sh` gives
 a person in CI. Without that, a piped installer would open the
