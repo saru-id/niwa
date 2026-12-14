@@ -879,6 +879,26 @@ impl Machine {
         })
     }
 
+    /// Everything under the root that a mark leaves to no law: the
+    /// control directory with the ledger in it, the payload and the
+    /// temporary directory. It is read the way a mark reads, path by
+    /// path with bits and a digest, and spelled `[root]/…`.
+    ///
+    /// No law reads it. It is how a scenario with two machines holds a
+    /// step on one to leaving the other alone, the ledger included.
+    pub fn corner(&self) -> Result<Mark, String> {
+        let root = Root {
+            place: spelled(self.root()),
+            shown: "[root]".to_string(),
+            depth: None,
+            apart: self.roots().into_iter().map(|root| root.place).collect(),
+        };
+        match self.ask(&Request::Mark { roots: vec![root] }) {
+            Response::Mark(answered) => answered,
+            otherwise => Err(unanswered(&otherwise)),
+        }
+    }
+
     /// The frozen list this machine is held to, when it has one.
     pub const fn churn(&self) -> Option<&Churn> {
         self.churn.as_ref()

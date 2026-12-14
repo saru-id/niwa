@@ -250,6 +250,12 @@ struct Seat {
     /// the frozen list names moved because the image moves it, and
     /// anything else moved for a reason nobody wrote down.
     churned: Mark,
+    /// What `Machine::corner` read: the ledger, the control directory,
+    /// the payload and the temporary directory. It is the reading after
+    /// this machine's own last step, or after the last step elsewhere,
+    /// whichever came later. A scenario with one machine leaves it
+    /// empty, because there is no other machine to hold it against.
+    corner: Mark,
 }
 
 impl Seat {
@@ -284,15 +290,22 @@ fn kept(ground: Option<Ground>, seats: Vec<Seat>, at: usize) -> String {
 
 /// Each machine, with the reading taken before the first step.
 fn seated(built: Vec<(Option<String>, Machine)>) -> Result<Vec<Seat>, String> {
+    let alone = built.len() == 1;
     built
         .into_iter()
         .map(|(name, machine)| {
             let opening = machine.mark()?;
+            let corner = if alone {
+                Mark::new()
+            } else {
+                machine.corner()?
+            };
             Ok(Seat {
                 name,
                 machine,
                 marks: vec![opening.held],
                 churned: opening.churn,
+                corner,
             })
         })
         .collect()
@@ -337,7 +350,7 @@ fn walk(
             Ok(printed) => (printed, None),
             Err(trouble) => (None, Some(trouble)),
         };
-        let (elsewhere, reached) = match untouched(&seats, at) {
+        let (elsewhere, reached) = match untouched(&seats, at, index + 1) {
             Ok(elsewhere) => (elsewhere, None),
             Err(trouble) => (Vec::new(), Some(trouble)),
         };
@@ -389,8 +402,9 @@ fn walk(
         }
         screens.push(printed);
         let Ok(after) = taken else { continue };
-        for (other, held) in elsewhere {
-            seats[other].marks.push(held);
+        for (other, held, corner) in elsewhere {
+            seats[other].marks.extend(held);
+            seats[other].corner = corner;
         }
         seats[at].marks.push(after.held);
         seats[at].churned = after.churn;
@@ -416,52 +430,76 @@ fn walk(
     lawful(scenario, source, ground, seats, &screens)
 }
 
-/// A fresh reading of every machine but the one at `at`, which a step
-/// just ran on, or the trouble of the first one that step changed.
+/// A fresh reading of every machine but the one at `at`, which step
+/// `number` just ran on, or the trouble of the first one that changed
+/// while it ran. The machine at `at` gets a fresh corner, with no mark:
+/// the walk takes that one itself.
 ///
 /// The machines of a scenario stand side by side on one ground, so a
 /// hand step can reach another machine's places through the remotes'
 /// parent. A law reads two steps of one machine as adjacent when only
 /// steps elsewhere stand between them, which is true only while those
 /// steps leave it alone. So every other machine is read again after
-/// every step, and one that moved fails the step. A scenario with one
-/// machine has no other to read.
-fn untouched(seats: &[Seat], at: usize) -> Result<Vec<(usize, Mark)>, Trouble> {
+/// every step: its four places as its mark reads them, and everything
+/// else under its root as its corner reads it. One that moved fails
+/// the step.
+///
+/// Two readings cannot say who made a change. A process an earlier
+/// step started on that machine and left running writes into it as
+/// well, so the report says the machine changed while the step ran and
+/// not that the step changed it. A change made and undone inside one
+/// step reads as no change. A scenario with one machine has no other
+/// to read.
+fn untouched(
+    seats: &[Seat],
+    at: usize,
+    number: usize,
+) -> Result<Vec<(usize, Option<Mark>, Mark)>, Trouble> {
+    if seats.len() == 1 {
+        return Ok(Vec::new());
+    }
+    let here = seats[at].name.as_deref().unwrap_or("another machine");
     let mut read = Vec::new();
     for (other, seat) in seats.iter().enumerate() {
-        if other == at {
-            continue;
-        }
         let name = seat.name.as_deref().unwrap_or("another machine");
-        let now = seat.machine.mark().map_err(|happened| {
+        let unread = |happened: String| {
             Trouble::plain(
                 format!("{name} could not be read: {happened}"),
                 "every machine of the scenario can be read after every step".to_string(),
             )
-        })?;
-        let moved = seat
+        };
+        let corner = seat.machine.corner().map_err(unread)?;
+        if other == at {
+            read.push((other, None, corner));
+            continue;
+        }
+        let now = seat.machine.mark().map_err(unread)?;
+        let mut moved = seat
             .marks
             .last()
             .map(|before| snapshot::diff(before, &now.held))
             .unwrap_or_default();
+        moved.extend(snapshot::diff(&seat.corner, &corner));
         if !moved.is_empty() {
             let changes: Vec<String> = moved.iter().map(snapshot::Change::spoken).collect();
             return Err(Trouble {
                 happened: format!(
-                    "the step changed {name}, which it did not run on: {}",
+                    "{name} changed while step {number} ran on {here}: {}",
                     changes.join(", ")
                 ),
-                expected: "a step changes the machine it runs on and no other; the machines share \
-                           only the remotes"
+                expected: "nothing under a machine's root changes while a step runs on another \
+                           machine"
                     .to_string(),
                 seen: None,
                 next: Some(format!(
-                    "move the step into on \"{name}\", or reach {name} through the remotes"
+                    "move a step that writes there into on \"{name}\", or reach {name} \
+                     through the remotes; end a process a step left running on {name} \
+                     inside that step"
                 )),
                 origin: Origin::Niwa,
             });
         }
-        read.push((other, now.held));
+        read.push((other, Some(now.held), corner));
     }
     Ok(read)
 }
@@ -1917,9 +1955,10 @@ mod tests {
         assert!(trouble.origin == Origin::Niwa);
     }
 
-    /// Two machines on one ground, each with a config. A step on beta
-    /// reaches alpha's home or the remotes, between two steps of
-    /// alpha's own. Only a step that changes alpha is refused.
+    /// Two machines on one ground, each with a config, and a ledger on
+    /// alpha that a run filled. A step on beta reaches alpha's places
+    /// or the remotes, between two steps of alpha's own. Only a step
+    /// that changes alpha is refused.
     fn across(id: &str, reach: &str) -> (tempfile::TempDir, PathBuf) {
         let held = tempfile::tempdir().unwrap();
         let source = held.path().join(format!("{id}.luau"));
@@ -1936,6 +1975,7 @@ mod tests {
                  \t\ton \"alpha\" {{\n\
                  \t\t\tgiven.config [[local niwa = require(\"@niwa\")]],\n\
                  \t\t\tsh [[: >\"$HOME/.probe-file\"]],\n\
+                 \t\t\trun \"niwa plan\",\n\
                  \t\t}},\n\
                  \t\ton \"beta\" {{\n\
                  \t\t\tgiven.config [[local niwa = require(\"@niwa\")]],\n\
@@ -1965,10 +2005,9 @@ mod tests {
 
     /// A hand step on beta can reach alpha's home through the ground
     /// both stand on. The laws would judge alpha's two steps adjacent
-    /// across a change neither made, so the step that made it fails,
-    /// naming the machine it changed and what changed. The whole
-    /// ground is kept, and the report names it with the machine the
-    /// step ran on.
+    /// across a change neither made, so the step fails, naming the
+    /// machine that changed and what changed. The whole ground is kept,
+    /// and the report names it with the machine the step ran on.
     #[test]
     fn a_step_that_changes_another_machine_fails_there() {
         let (_held, source) = across(
@@ -1988,13 +2027,13 @@ mod tests {
             std::fs::remove_dir_all(kept).unwrap();
         }
         assert!(
-            red.rendered.contains("step 4 · on beta · sh"),
+            red.rendered.contains("step 5 · on beta · sh"),
             "{}",
             red.rendered
         );
         assert!(
             red.rendered
-                .contains("the step changed alpha, which it did not run on: - ~/.probe-file"),
+                .contains("alpha changed while step 5 ran on beta: - ~/.probe-file"),
             "{}",
             red.rendered
         );
@@ -2006,6 +2045,51 @@ mod tests {
             "{}",
             kept.display()
         );
+    }
+
+    /// alpha's ledger is no law's place, and a negative read of it
+    /// holds only while nothing else writes it. A step on beta that
+    /// appends to it, empties it or takes it away fails there, naming
+    /// alpha and the ledger.
+    #[test]
+    fn a_step_that_changes_another_machines_ledger_fails_there() {
+        let ledger = "\"$NIWA_DRILL_REMOTES/../alpha/drill/calls.log\"";
+        for (id, reach, change) in [
+            (
+                "appends-across",
+                format!("echo x >>{ledger}"),
+                "~ [root]/drill/calls.log · content",
+            ),
+            (
+                "empties-across",
+                format!(": >{ledger}"),
+                "~ [root]/drill/calls.log · content",
+            ),
+            (
+                "deletes-across",
+                format!("rm {ledger}"),
+                "- [root]/drill/calls.log",
+            ),
+        ] {
+            let (_held, source) = across(id, &reach);
+            let Verdict::Red(red) = walked(&source) else {
+                panic!("{id}: a step that changed another machine's ledger went green");
+            };
+            if let Some(kept) = red
+                .rendered
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("the machine is kept at "))
+                .and_then(|place| place.rsplit_once(" ("))
+            {
+                std::fs::remove_dir_all(kept.0).unwrap();
+            }
+            assert!(
+                red.rendered
+                    .contains(&format!("alpha changed while step 5 ran on beta: {change}")),
+                "{id}: {}",
+                red.rendered
+            );
+        }
     }
 
     /// The remotes are the one place both machines reach, so a step on

@@ -244,11 +244,24 @@ to all of them. A hand step moves the config between them with `git`,
 the way a person does.
 
 The machines stand side by side in one directory, so a hand step can
-still reach another machine's home through the parent of the remotes.
-The runner checks for that. After every step it reads every machine
-again, and a step that changed a machine it did not run on fails. The
-report names the step, the machine it ran on, the machine that changed
-and what changed.
+still reach another machine's root through the parent of the remotes.
+The runner checks for that. After every step it reads every other
+machine again, everything under its root: the home, the bin, the brew
+and the managed preferences as a mark reads them, and the ledger, the
+control directory, the payload and the temporary directory read the
+same way. A reading holds each path's kind and bits, and a file's
+digest or a link's target. When any of that moved while the step ran,
+the step fails. The report names the step, the machine it ran on, the
+machine that changed and what changed.
+
+The check compares two readings, so it sees what stands after a step
+and not what happened during it. A change made and undone inside one
+step is not seen, and neither is a file rewritten with the same bytes
+and bits. Two readings also cannot say who made a change. A process an
+earlier step started on a machine and left running can still write
+into it while a step runs on another, so the report says the machine
+changed while the step ran, and not that the step changed it. So a
+scenario with two machines leaves no process writing behind a step.
 
 A step counts across every `on`, so step numbers read as written. A
 step runs in its machine's root, under that machine's environment, and
@@ -266,10 +279,10 @@ letters, digits and dashes, starts with a letter, and is never
 handed a single step, an empty list or a step under a key is refused
 at load. So is a step under a key in the scenario's own `steps`.
 
-The laws judge each machine over its own readings. A step on another
-machine has left this one as it found it, because the runner fails a
-step that did not, so two applies on either side of it still stand
-adjacent. The green line names the laws that judged each machine,
+The laws judge each machine over its own readings. Nothing under this
+machine's root moved while a step ran on another machine, because the
+runner fails the step when it did, so two applies on either side of it
+still stand adjacent. The green line names the laws that judged each machine,
 machine by machine. A failure keeps the whole scenario's directory,
 with every machine in it. The report prints that directory and names
 the machine the step ran on.
