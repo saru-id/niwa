@@ -2113,7 +2113,7 @@ mod tests {
     /// ground it stands on.
     fn built() -> (Ground, Machine) {
         let repo = Path::new(crate::REPO);
-        let shim = crate::REPO.into();
+        let shim = crate::probe::tests::shim();
         let contracts = Contracts::load(&repo.join("drills/contracts"), shim).unwrap();
         let ground = Ground::new("a-refusal").unwrap();
         let machine = Machine::new(

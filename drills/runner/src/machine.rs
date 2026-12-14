@@ -1504,8 +1504,35 @@ mod tests {
     /// is, and the ground it stands on.
     fn stub_machine(id: &str) -> (Ground, Machine) {
         let ground = Ground::new(id).unwrap();
-        let machine = standing_on(&ground, None, 0, crate::REPO.into());
+        let machine = standing_on(&ground, None, 0, crate::probe::tests::shim());
         (ground, machine)
+    }
+
+    /// A machine whose shim is not there would stand on links that
+    /// lead nowhere, so it is refused before any step runs, and the
+    /// refusal names the link.
+    #[test]
+    fn a_machine_whose_shim_is_missing_is_refused() {
+        let repo = Path::new(crate::REPO);
+        let empty = tempfile::tempdir().unwrap();
+        let missing = empty.path().join("niwa-drill-shim");
+        let contracts = Contracts::load(&repo.join("drills/contracts"), missing.clone()).unwrap();
+        let ground = Ground::new("a-missing-shim").unwrap();
+        let Err(happened) = Machine::new(
+            &contracts,
+            Vec::new(),
+            &repo.join("target/debug/niwa"),
+            &[],
+            World::Stub,
+            Standing::Own(ground.plot(None, 0)),
+        ) else {
+            panic!("a machine on a missing shim was built");
+        };
+        assert!(happened.contains("/bin/"), "{happened}");
+        assert!(
+            happened.contains(&format!("leads to {}", missing.display())),
+            "{happened}"
+        );
     }
 
     /// The machine at this place on a ground, its tools linked to this

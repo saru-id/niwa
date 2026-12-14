@@ -179,12 +179,24 @@ impl Contracts {
     /// it was called as, so the link name and the contract's `tool`
     /// are the same word.
     pub fn plant(&self, root: &Path) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt as _;
         std::fs::create_dir_all(root.join("drill"))
             .map_err(|error| format!("the control directory was not built: {error}"))?;
         for tool in self.inventoried() {
             let link = root.join("bin").join(tool);
             std::os::unix::fs::symlink(&self.shim, &link)
                 .map_err(|error| format!("{} was not linked: {error}", link.display()))?;
+            // A link that leads to no program is passed over on PATH,
+            // and the tool's name resolves to the real one behind it.
+            let runs = std::fs::metadata(&link)
+                .is_ok_and(|led| led.is_file() && led.permissions().mode() & 0o111 != 0);
+            if !runs {
+                return Err(format!(
+                    "{} leads to {}, which is not an executable file",
+                    link.display(),
+                    self.shim.display()
+                ));
+            }
         }
         Ok(())
     }
@@ -1172,21 +1184,24 @@ mod tests {
     /// to it from the machine's bin.
     #[test]
     fn a_relative_shim_plants_links_that_resolve() {
-        let contracts = Contracts::load(
-            &Path::new(REPO).join("drills/contracts"),
-            PathBuf::from("target/debug/niwa-drill-shim"),
-        )
-        .unwrap();
+        let here = std::env::current_dir().unwrap();
+        // The built shim, reached from the directory the test runs in
+        // by climbing to the root, so the path is relative and still
+        // leads to a program wherever the workspace was built.
+        let shim = crate::probe::tests::shim();
+        let relative: PathBuf = here
+            .components()
+            .skip(1)
+            .map(|_| Path::new(".."))
+            .collect::<PathBuf>()
+            .join(shim.strip_prefix("/").unwrap());
+        let contracts =
+            Contracts::load(&Path::new(REPO).join("drills/contracts"), relative.clone()).unwrap();
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("bin")).unwrap();
         contracts.plant(root.path()).unwrap();
         let led = std::fs::read_link(root.path().join("bin/git")).unwrap();
-        assert_eq!(
-            led,
-            std::env::current_dir()
-                .unwrap()
-                .join("target/debug/niwa-drill-shim")
-        );
+        assert_eq!(led, here.join(relative));
     }
 
     /// A cite's path is judged by how it begins, so a path that is not
