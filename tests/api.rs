@@ -1,6 +1,7 @@
 //! The API surface as `niwa check` sees it: identities, spec
-//! validation, folding, conflicts, and the host hook. Everything runs
-//! the real binary in a throwaway home.
+//! validation, folding, conflicts, and the host hook, whose override
+//! one test also applies. Everything runs the real binary in a
+//! throwaway home.
 
 #![allow(
     clippy::unwrap_used,
@@ -170,6 +171,84 @@ fn a_host_file_overriding_a_module_is_allowed() {
     assert_eq!(
         stdout(&output).lines().next(),
         Some("1 resource · config is valid")
+    );
+}
+
+/// The override is what lands, and it lands once. A run that is
+/// pending on every apply keeps each apply's execute pass going, and
+/// that pass meets the module's value before the host file's.
+#[test]
+fn a_host_override_is_written_once_and_restarts_the_dock_once() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    let restarts = home.path().join("killall.log");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (tool, body) in [
+        ("scutil", "echo testbox".to_string()),
+        ("killall", format!("echo \"$*\" >>'{}'", restarts.display())),
+    ] {
+        let path = bin.join(tool);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        std::fs::set_permissions(&path, permissions).unwrap();
+    }
+
+    write(
+        home.path(),
+        "modules/desktop.luau",
+        &config("niwa.dock { autohide = true }\n"),
+    );
+    write(
+        home.path(),
+        "hosts/testbox.luau",
+        &config("niwa.dock { autohide = false }\n"),
+    );
+    write(
+        home.path(),
+        "init.luau",
+        &config(
+            "require(\"@self/modules/desktop\")\n\
+             niwa.run(\"true\", { unless = false })\n\
+             niwa.host()\n",
+        ),
+    );
+
+    for _ in 0..2 {
+        let output = command(home.path())
+            .args(["apply", "--yes", "--dirty"])
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    }
+
+    let journal: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(home.path().join(".local/state/niwa/journal.json")).unwrap(),
+    )
+    .unwrap();
+    let writes = journal["applies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|apply| apply["steps"].as_array().unwrap())
+        .filter(|step| step["identity"] == "defaults:com.apple.dock:autohide")
+        .count();
+    assert_eq!(writes, 1, "{journal:#}");
+
+    let dock =
+        plist::Value::from_file(home.path().join("Library/Preferences/com.apple.dock.plist"))
+            .unwrap();
+    assert_eq!(
+        dock.as_dictionary().unwrap().get("autohide"),
+        Some(&plist::Value::Boolean(false))
+    );
+
+    let restarted = std::fs::read_to_string(&restarts).unwrap();
+    assert_eq!(
+        restarted.lines().filter(|line| *line == "Dock").count(),
+        1,
+        "{restarted}"
     );
 }
 

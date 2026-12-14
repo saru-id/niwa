@@ -37,6 +37,10 @@ pub enum Mode {
         /// Identities the person passed over in the interactive
         /// walk; they stand as they are, this run.
         declined: std::collections::HashSet<String>,
+        /// Declarations a host file overrides, by identity and place.
+        /// The plan resolved their identities to the host's spec, so
+        /// this pass leaves them as they stand.
+        overridden: std::collections::HashSet<(String, String)>,
     },
 }
 
@@ -309,20 +313,24 @@ impl Engine {
 
     /// The gauntlet every executing resource passes. Outside the
     /// person's choice — declined in the walk, or another module under
-    /// `--only` — nothing moves and the result reads as the machine
-    /// stands; privileged work under `--no-privileged` is counted and
-    /// named, never attempted without rights. `None` means proceed.
+    /// `--only` — or overridden by a host file, nothing moves and the
+    /// result reads as the machine stands; privileged work under
+    /// `--no-privileged` is counted and named, never attempted without
+    /// rights. `None` means proceed.
     fn gate(&self, declaration: &Declaration) -> Option<Truth> {
         let Mode::Execute {
             skip_privileged,
             only,
             declined,
+            overridden,
             ..
         } = &self.mode
         else {
             return None;
         };
-        if declined.contains(&declaration.identity.to_string())
+        let identity = declaration.identity.to_string();
+        if declined.contains(&identity)
+            || overridden.contains(&(identity, declaration.provenance.to_string()))
             || only
                 .as_deref()
                 .is_some_and(|only| !declaration.unit.is_named(only))

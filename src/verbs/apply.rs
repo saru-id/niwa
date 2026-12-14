@@ -58,7 +58,7 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
     let _lock = Lock::take(&paths.state)?;
 
     // Pass one: predict.
-    let (mut intent, _) = super::plan_pass(out, &paths)?;
+    let (mut intent, analysis) = super::plan_pass(out, &paths)?;
 
     scope_to_only(&mut intent, options.only.as_deref())?;
 
@@ -96,6 +96,7 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
             skip_privileged: options.no_privileged,
             only: options.only.clone(),
             declined,
+            overridden: analysis.overridden(),
         },
         paths.clone(),
         journal,
