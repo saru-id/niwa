@@ -10,12 +10,6 @@
 -- The drill read stdout and stderr apart, so every verb whose words it
 -- read runs on pipes by hand and reads one stream alone. Their files
 -- live outside the home, where no law reads them.
---
--- Day one ran init, the first apply and a plan through the copy the
--- installer laid, which was a copy of the binary under test. Here they
--- run that binary itself. A verb through the installed copy is the
--- real world's: day-one-rehearsal applies through the published
--- release the installer laid.
 return scenario {
 	name = "a-fresh-machine-from-init-to-uninstall",
 	cites = {
@@ -29,7 +23,6 @@ return scenario {
 		"C06-02",
 		"C08-14",
 		"C10-08",
-		"C10-12",
 		"C11-04",
 		"C12-13",
 		"C13-01",
@@ -38,7 +31,6 @@ return scenario {
 		"C13-08",
 		"C13-09",
 		"C13-10",
-		"C13-13",
 		"C13-15",
 	},
 	base = "lived-in",
@@ -67,9 +59,6 @@ return scenario {
 		"11.34",
 		"11.35",
 		"11.36",
-		"12.12",
-		"12.13",
-		"12.14",
 	},
 
 	steps = {
@@ -84,7 +73,7 @@ return scenario {
 			echo '{"installed_on_request":false}' \
 				>"$prefix/Cellar/oniguruma/6.9.9/INSTALL_RECEIPT.json"]],
 
-		-- 2 · 11.1, 12.12
+		-- 2 · 11.1
 		run "niwa init",
 
 		-- 3–9 · 11.2, the whole skeleton. The lock is beyond the drill:
@@ -138,10 +127,10 @@ return scenario {
 			git add -A || exit 1
 			git commit -qm starter]],
 
-		-- 22 · 11.20, 12.13
+		-- 22 · 11.20
 		run "niwa apply --yes",
 
-		-- 23 · 12.14 · the rehearsal ends in sync
+		-- 23 · the plan after the first apply finds it in sync
 		run "niwa plan",
 
 		-- 24, 25 · 11.21, the one formula the starter adds, read after
