@@ -933,11 +933,11 @@ reason, and the scenario runner passes it to every niwa it spawns.
 
 ## Coverage, and what stays uncovered on purpose
 
-`make coverage` merges the testing tiers, the cargo tests, the drills
-and the scenarios, over one instrumented binary; drills carry most of
-the verb coverage, so a report without them reads falsely thin. The
-runner's own lines are left out of the report: they measure the
-harness, not niwa.
+`make coverage` merges the testing tiers, the cargo tests, the drill
+and the scenarios, over one instrumented binary; the scenarios carry
+most of the verb coverage, so a report without them reads falsely
+thin. The runner's own lines are left out of the report: they measure
+the harness, not niwa.
 
 Some territory is uncovered by design, not by neglect. The list, so
 nobody re-derives it:

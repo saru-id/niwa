@@ -46,11 +46,11 @@ drills:
 	$(if $(FILTER),,@NIWA_BIN="$(CURDIR)/target/debug/niwa" \
 		./target/debug/drills run --generated --seed $(SEED))
 
-# Coverage merges every testing tier: the cargo tests, the drills and
-# the scenarios, all driving one instrumented binary. Drills carry
-# most of the verb coverage, so a report without them reads falsely
-# thin. The runner is instrumented too, and its own lines are left out
-# of the report: they measure the harness, not niwa.
+# Coverage merges every testing tier: the cargo tests, the drill and
+# the scenarios, all driving one instrumented binary. The scenarios
+# carry most of the verb coverage, so a report without them reads
+# falsely thin. The runner is instrumented too, and its own lines are
+# left out of the report: they measure the harness, not niwa.
 coverage:
 	@sh -c 'eval "$$(cargo llvm-cov show-env --export-prefix)" && \
 		cargo llvm-cov clean --workspace && \
