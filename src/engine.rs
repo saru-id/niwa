@@ -37,10 +37,12 @@ pub enum Mode {
         /// Identities the person passed over in the interactive
         /// walk; they stand as they are, this run.
         declined: std::collections::HashSet<String>,
-        /// Declarations a host file overrides, by identity and place.
-        /// The plan resolved their identities to the host's spec, so
-        /// this pass leaves them as they stand.
-        overridden: std::collections::HashSet<(String, String)>,
+        /// Declarations a host file overrides, with the plan pass's
+        /// verdict for each. The plan resolved their identities to the
+        /// host's spec, so this pass leaves them as they stand. Each
+        /// answers the config with that verdict, so a branch on its
+        /// result goes the way it went in the plan.
+        overridden: Vec<crate::model::action::Item>,
     },
 }
 
@@ -313,8 +315,9 @@ impl Engine {
 
     /// The gauntlet every executing resource passes. Outside the
     /// person's choice — declined in the walk, or another module under
-    /// `--only` — or overridden by a host file, nothing moves and the
-    /// result reads as the machine stands; privileged work under
+    /// `--only` — nothing moves and the result reads as the machine
+    /// stands. Overridden by a host file, nothing moves and the result
+    /// reads as the plan pass read it. Privileged work under
     /// `--no-privileged` is counted and named, never attempted without
     /// rights. `None` means proceed.
     fn gate(&self, declaration: &Declaration) -> Option<Truth> {
@@ -328,14 +331,21 @@ impl Engine {
         else {
             return None;
         };
-        let identity = declaration.identity.to_string();
-        if declined.contains(&identity)
-            || overridden.contains(&(identity, declaration.provenance.to_string()))
+        if declined.contains(&declaration.identity.to_string())
             || only
                 .as_deref()
                 .is_some_and(|only| !declaration.unit.is_named(only))
         {
             return Some(Truth::UNCHANGED);
+        }
+        // Declarations that share an identity and a place share a
+        // spec, or the conflict lint refused the run, so the first
+        // match gives the verdict they all had.
+        if let Some(item) = overridden.iter().find(|item| {
+            item.declaration.identity == declaration.identity
+                && item.declaration.provenance == declaration.provenance
+        }) {
+            return Some(truth_of(&item.action));
         }
         if *skip_privileged && declaration.privileged {
             self.privileged_skipped

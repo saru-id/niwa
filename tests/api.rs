@@ -1,6 +1,6 @@
 //! The API surface as `niwa check` sees it: identities, spec
 //! validation, folding, conflicts, and the host hook, whose override
-//! one test also applies. Everything runs the real binary in a
+//! three tests also apply. Everything runs the real binary in a
 //! throwaway home.
 
 #![allow(
@@ -174,11 +174,12 @@ fn a_host_file_overriding_a_module_is_allowed() {
     );
 }
 
-/// The override is what lands, and it lands once. A run that is
-/// pending on every apply keeps each apply's execute pass going, and
-/// that pass meets the module's value before the host file's.
-#[test]
-fn a_host_override_is_written_once_and_restarts_the_dock_once() {
+/// A home whose module and host file both declare Dock keys, with a
+/// stub `scutil` that names the machine `testbox` and a stub `killall`
+/// that logs what it was asked to restart. With `pending`, a run whose
+/// guard never holds keeps every apply's execute pass going, and that
+/// pass meets the module's declaration before the host file's.
+fn overriding(module: &str, host: &str, pending: bool) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let bin = home.path().join("bin");
     let restarts = home.path().join("killall.log");
@@ -193,49 +194,73 @@ fn a_host_override_is_written_once_and_restarts_the_dock_once() {
         std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
         std::fs::set_permissions(&path, permissions).unwrap();
     }
-
-    write(
-        home.path(),
-        "modules/desktop.luau",
-        &config("niwa.dock { autohide = true }\n"),
-    );
-    write(
-        home.path(),
-        "hosts/testbox.luau",
-        &config("niwa.dock { autohide = false }\n"),
-    );
+    write(home.path(), "modules/desktop.luau", &config(module));
+    write(home.path(), "hosts/testbox.luau", &config(host));
+    let run = if pending {
+        "niwa.run(\"true\", { unless = false })\n"
+    } else {
+        ""
+    };
     write(
         home.path(),
         "init.luau",
-        &config(
-            "require(\"@self/modules/desktop\")\n\
-             niwa.run(\"true\", { unless = false })\n\
-             niwa.host()\n",
-        ),
+        &config(&format!(
+            "require(\"@self/modules/desktop\")\n{run}niwa.host()\n"
+        )),
     );
+    home
+}
 
-    for _ in 0..2 {
-        let output = command(home.path())
-            .args(["apply", "--yes", "--dirty"])
-            .env("PATH", &bin)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    }
+/// Run a verb in a home `overriding` built, with its stubs on PATH.
+fn with_stubs(home: &Path, args: &[&str]) -> Output {
+    command(home)
+        .args(args)
+        .env("PATH", home.join("bin"))
+        .output()
+        .unwrap()
+}
 
+fn applied(home: &Path) -> String {
+    let output = with_stubs(home, &["apply", "--yes", "--dirty"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    stdout(&output)
+}
+
+/// How many journal steps wrote the Dock's autohide key.
+fn autohide_writes(home: &Path) -> usize {
     let journal: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(home.path().join(".local/state/niwa/journal.json")).unwrap(),
+        &std::fs::read(home.join(".local/state/niwa/journal.json")).unwrap(),
     )
     .unwrap();
-    let writes = journal["applies"]
+    journal["applies"]
         .as_array()
         .unwrap()
         .iter()
         .flat_map(|apply| apply["steps"].as_array().unwrap())
         .filter(|step| step["identity"] == "defaults:com.apple.dock:autohide")
-        .count();
-    assert_eq!(writes, 1, "{journal:#}");
+        .count()
+}
 
+fn dock_restarts(home: &Path) -> usize {
+    std::fs::read_to_string(home.join("killall.log"))
+        .unwrap()
+        .lines()
+        .filter(|line| *line == "Dock")
+        .count()
+}
+
+/// The override is what lands, and it lands once.
+#[test]
+fn a_host_override_is_written_once_and_restarts_the_dock_once() {
+    let home = overriding(
+        "niwa.dock { autohide = true }\n",
+        "niwa.dock { autohide = false }\n",
+        true,
+    );
+    applied(home.path());
+    applied(home.path());
+
+    assert_eq!(autohide_writes(home.path()), 1);
     let dock =
         plist::Value::from_file(home.path().join("Library/Preferences/com.apple.dock.plist"))
             .unwrap();
@@ -243,13 +268,51 @@ fn a_host_override_is_written_once_and_restarts_the_dock_once() {
         dock.as_dictionary().unwrap().get("autohide"),
         Some(&plist::Value::Boolean(false))
     );
+    assert_eq!(dock_restarts(home.path()), 1);
+}
 
-    let restarted = std::fs::read_to_string(&restarts).unwrap();
-    assert_eq!(
-        restarted.lines().filter(|line| *line == "Dock").count(),
-        1,
-        "{restarted}"
+/// The execute pass leaves an overridden declaration as it stands, and
+/// its result reads as the plan pass read it. A branch on that result
+/// goes the same way in both passes, so the plan's promise is kept and
+/// the next plan is empty.
+#[test]
+fn a_branch_on_an_overridden_declaration_goes_one_way() {
+    let home = overriding(
+        "local dock = niwa.dock { autohide = true }\n\
+         if dock.changed then\n  niwa.file(\"~/.branched\", { content = \"taken\\n\" })\nend\n",
+        "niwa.dock { autohide = false }\n",
+        false,
     );
+    applied(home.path());
+    assert!(home.path().join(".branched").is_file());
+
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(0), "{}", stdout(&plan));
+    let again = applied(home.path());
+    assert!(again.contains("nothing to do"), "{again}");
+    assert_eq!(autohide_writes(home.path()), 1);
+    assert_eq!(dock_restarts(home.path()), 1);
+}
+
+/// A branch on the host file's own declaration reads the same in both
+/// passes. The second apply's plan finds the key in place, so the
+/// branch is not taken there, and the execute pass must not take it
+/// either.
+#[test]
+fn a_branch_on_the_host_override_goes_one_way() {
+    let home = overriding(
+        "niwa.dock { autohide = true }\n",
+        "local dock = niwa.dock { autohide = false }\n\
+         if dock.changed then\n  niwa.file(\"~/.branched\", { content = \"taken\\n\" })\nend\n",
+        true,
+    );
+    applied(home.path());
+    assert!(home.path().join(".branched").is_file());
+
+    std::fs::remove_file(home.path().join(".branched")).unwrap();
+    applied(home.path());
+    assert!(!home.path().join(".branched").exists());
+    assert_eq!(autohide_writes(home.path()), 1);
 }
 
 #[test]

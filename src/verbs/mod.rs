@@ -147,13 +147,18 @@ pub fn plan_pass(
         out.clone(),
     )?);
     let analysis = run_pass(paths, Some(Rc::clone(&engine)))?;
-    Ok((plan_of(engine), analysis))
+    let plan = plan_of(engine, &analysis.overridden());
+    Ok((plan, analysis))
 }
 
 /// Turn a finished plan pass into the display plan: one item per
 /// identity, the last host declaration winning over modules, in
-/// first-declared order.
-pub fn plan_of(engine: Rc<Engine>) -> crate::model::action::Plan {
+/// first-declared order. The items `overridden` names, by identity
+/// and place, are set aside with their verdicts for the execute pass.
+pub fn plan_of(
+    engine: Rc<Engine>,
+    overridden: &std::collections::HashSet<(String, String)>,
+) -> crate::model::action::Plan {
     let items = Rc::try_unwrap(engine).map_or_else(|_| Vec::new(), Engine::into_items);
     let mut order: Vec<crate::model::Identity> = Vec::new();
     let mut groups: std::collections::HashMap<
@@ -168,16 +173,27 @@ pub fn plan_of(engine: Rc<Engine>) -> crate::model::action::Plan {
         groups.entry(identity).or_default().push(item);
     }
     // The model owns the precedence rule; this fold only applies it.
+    let mut held = Vec::new();
     let items = order
         .into_iter()
         .filter_map(|identity| {
             let mut group = groups.remove(&identity)?;
             let index =
                 crate::model::analysis::wins(group.iter().map(|item| &item.declaration.unit))?;
-            Some(group.swap_remove(index))
+            let winner = group.swap_remove(index);
+            held.extend(group.into_iter().filter(|item| {
+                overridden.contains(&(
+                    item.declaration.identity.to_string(),
+                    item.declaration.provenance.to_string(),
+                ))
+            }));
+            Some(winner)
         })
         .collect();
-    crate::model::action::Plan { items }
+    crate::model::action::Plan {
+        items,
+        overridden: held,
+    }
 }
 
 /// The design's one git boundary: a mid-merge tree is nobody's

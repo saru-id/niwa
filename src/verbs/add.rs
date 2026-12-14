@@ -84,7 +84,7 @@ fn add(out: &Out, provider: &str, name: &str) -> Result<ExitCode, Error> {
             skip_privileged: false,
             only: None,
             declined: std::collections::HashSet::new(),
-            overridden: std::collections::HashSet::new(),
+            overridden: Vec::new(),
         },
         paths,
         journal,

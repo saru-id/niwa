@@ -23,6 +23,9 @@ pub struct Item {
 
 pub struct Plan {
     pub items: Vec<Item>,
+    /// The declarations a host file overrides, each with the verdict
+    /// the plan pass gave it. The fold leaves them out of `items`.
+    pub overridden: Vec<Item>,
 }
 
 impl Plan {
