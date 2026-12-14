@@ -6,7 +6,7 @@ use crate::contract::Contracts;
 use crate::inventory::{Behaving, Call, Violation};
 use crate::laws::snapshot;
 use crate::laws::{Cited, Judgment, Law};
-use crate::machine::{DETACH_FAILED, Ground, Machine, Standing, World};
+use crate::machine::{DETACH_FAILED, Ground, Machine, Standing, Unbuilt, World};
 use crate::probe::Mark;
 use crate::report::{Failure, Origin, Trouble};
 use crate::scenario::{Installing, RunOptions, Scenario, Screen, Step};
@@ -134,7 +134,7 @@ pub fn stub(scenario: &Scenario, source: &Path, niwa: &Path, contracts: &Contrac
         Ok(behaviors) => behaviors,
         Err(verdict) => return verdict,
     };
-    let unmade = |happened| {
+    let unmade = |happened: Unbuilt| {
         Verdict::red(unbuilt(
             &scenario.id,
             source,
@@ -144,7 +144,7 @@ pub fn stub(scenario: &Scenario, source: &Path, niwa: &Path, contracts: &Contrac
     };
     let ground = match Ground::new(&scenario.id) {
         Ok(ground) => ground,
-        Err(happened) => return unmade(happened),
+        Err(happened) => return unmade(happened.into()),
     };
     let names: Vec<Option<&str>> = if scenario.machines.is_empty() {
         vec![None]
@@ -206,7 +206,7 @@ fn prepared(
             &scenario.id,
             source,
             "building the machine",
-            happened,
+            happened.into(),
         ))
     })
 }
@@ -215,14 +215,17 @@ fn prepared(
 /// rendered. `doing` is what the runner was at when it stopped: a
 /// machine that would not build, or one already built that would not
 /// answer.
-fn unbuilt(id: &str, source: &Path, doing: &str, happened: String) -> String {
+fn unbuilt(id: &str, source: &Path, doing: &str, happened: Unbuilt) -> String {
     Failure {
         id: id.to_string(),
         doing: doing.to_string(),
-        trouble: Trouble::plain(
-            happened,
-            "every scenario runs on a machine of its own that it may throw away".to_string(),
-        ),
+        trouble: Trouble {
+            next: happened.next,
+            ..Trouble::plain(
+                happened.happened,
+                "every scenario runs on a machine of its own that it may throw away".to_string(),
+            )
+        },
         source: source.to_path_buf(),
         machine: None,
     }
@@ -330,7 +333,7 @@ fn walk(
                 &scenario.id,
                 source,
                 "reading the machine",
-                happened,
+                happened.into(),
             ));
         }
     };

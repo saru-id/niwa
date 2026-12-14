@@ -373,6 +373,33 @@ pub struct Machine {
     release: Option<crate::release::Release>,
 }
 
+/// Why a machine was not built, and what to do about it when running
+/// the scenario again is not the whole answer.
+#[derive(Debug)]
+pub struct Unbuilt {
+    pub happened: String,
+    pub next: Option<String>,
+}
+
+impl From<String> for Unbuilt {
+    fn from(happened: String) -> Self {
+        Self {
+            happened,
+            next: None,
+        }
+    }
+}
+
+/// A caller that reports in one line keeps the next step in it.
+impl From<Unbuilt> for String {
+    fn from(unbuilt: Unbuilt) -> Self {
+        match unbuilt.next {
+            Some(next) => format!("{}; {next}", unbuilt.happened),
+            None => unbuilt.happened,
+        }
+    }
+}
+
 /// Everything one standing decides, read in a single pass over it: the
 /// machine's places, the transport that reaches it, what attests it can
 /// be thrown away, what its operating system moves on its own, the
@@ -521,7 +548,7 @@ impl Machine {
         knobs: &[(String, String)],
         world: World,
         standing: Standing,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Unbuilt> {
         let unbuilt = |error: std::io::Error| format!("the machine was not built: {error}");
         let Layout {
             places,
@@ -569,8 +596,22 @@ impl Machine {
                 ] {
                     std::fs::create_dir_all(&directory).map_err(unbuilt)?;
                 }
-                contracts.plant(&machine.places.root)?;
-                stand_in(&machine.places.bin, niwa)?;
+                // The tools lead to the machine's own shim and not to the
+                // build's. A rebuild or a `cargo clean` replaces or removes
+                // the build's file, and a link that led there would then
+                // lead nowhere for the rest of the run, so each tool would
+                // resolve past the machine's bin to the real one.
+                let own = shim(&machine.places.root);
+                stand_in(contracts.shim(), &own)
+                    .and_then(|()| contracts.plant(&machine.places.root, &own))
+                    .map_err(|happened| Unbuilt {
+                        happened,
+                        next: Some(
+                            "build the shim with cargo build, or point NIWA_BIN at a directory that holds it"
+                                .to_string(),
+                        ),
+                    })?;
+                stand_in(niwa, &machine.places.bin.join("niwa"))?;
             }
             (Transport::Ssh { work, .. }, Some(share)) => {
                 let script = planting(
@@ -582,7 +623,9 @@ impl Machine {
                 machine.transport.arrange(&script)?;
             }
             (Transport::Ssh { .. }, None) => {
-                return Err("the machine is at the far end and named no payload".to_string());
+                return Err("the machine is at the far end and named no payload"
+                    .to_string()
+                    .into());
             }
         }
         machine.tell_the_shims(contracts, behaviors, world)?;
@@ -889,9 +932,10 @@ impl Machine {
     }
 
     /// Everything under the root that a mark leaves to no law: the
-    /// control directory with the ledger in it, the payload and the
-    /// temporary directory. It is read the way a mark reads, path by
-    /// path with bits and a digest, and spelled `[root]/…`.
+    /// control directory with the ledger in it, the machine's own shim,
+    /// the payload and the temporary directory. It is read the way a
+    /// mark reads, path by path with bits and a digest, and spelled
+    /// `[root]/…`.
     ///
     /// No law reads it. It is how a scenario with two machines holds a
     /// step on one to leaving the other alone, the ledger included.
@@ -1152,12 +1196,12 @@ fn planting<'a>(
     for tool in tools {
         // The tool name is quoted with the rest of its path: a contract
         // file names its own tool, and a name carrying a shell character
-        // would otherwise reach the shell that plants the machine.
-        let _ = writeln!(
-            script,
-            "ln -sf {shim} {}",
-            quoted(&places.tools.join(tool).display().to_string())
-        );
+        // would otherwise reach the shell that plants the machine. A link
+        // that leads to no program is passed over on PATH, so the tool
+        // would resolve to the real one unrecorded; `test -x` follows the
+        // link, and under `set -e` a failed test stops the planting.
+        let link = quoted(&places.tools.join(tool).display().to_string());
+        let _ = writeln!(script, "ln -sf {shim} {link}\ntest -x {link}");
     }
     script
 }
@@ -1185,21 +1229,28 @@ fn unanswered(response: &Response) -> String {
     }
 }
 
-/// The binary the scenarios drive, put on the machine's own PATH.
+/// A file the build made, put on the machine as one of its own: the
+/// binary the scenarios drive, and the shim every tool leads to.
 ///
 /// `niwa uninstall` removes the file `current_exe()` names, and the
-/// developer's build is not a drill's to delete. A hard link costs
-/// nothing and shares one inode, so it is what every machine gets. A
-/// binary on another filesystem cannot be linked to, and that machine
-/// gets a copy: no scenario ever runs the binary where the developer
-/// built it.
-fn stand_in(bin: &Path, niwa: &Path) -> Result<(), String> {
-    let stood = bin.join("niwa");
-    if std::fs::hard_link(niwa, &stood).is_ok() {
+/// developer's build is not a drill's to delete. A rebuild replaces
+/// the build's files, and a machine must not lose its shim in the
+/// middle of a run. A hard link costs nothing and keeps the file the
+/// machine was built with whatever happens to the build's own path, so
+/// it is what every machine gets. A file on another filesystem cannot
+/// be linked to, and that machine gets a copy: no scenario ever runs a
+/// file where the developer built it.
+pub fn stand_in(built: &Path, stood: &Path) -> Result<(), String> {
+    if std::fs::hard_link(built, stood).is_ok() {
         return Ok(());
     }
-    std::fs::copy(niwa, &stood)
-        .map_err(|error| format!("the binary was not put on the machine: {error}"))?;
+    std::fs::copy(built, stood).map_err(|error| {
+        format!(
+            "{} was not put on the machine at {}: {error}",
+            built.display(),
+            stood.display()
+        )
+    })?;
     Ok(())
 }
 
@@ -1509,8 +1560,8 @@ mod tests {
     }
 
     /// A machine whose shim is not there would stand on links that
-    /// lead nowhere, so it is refused before any step runs, and the
-    /// refusal names the link.
+    /// lead nowhere, so it is refused before any step runs. The
+    /// refusal names the file and says how to make it.
     #[test]
     fn a_machine_whose_shim_is_missing_is_refused() {
         let repo = Path::new(crate::REPO);
@@ -1518,7 +1569,7 @@ mod tests {
         let missing = empty.path().join("niwa-drill-shim");
         let contracts = Contracts::load(&repo.join("drills/contracts"), missing.clone()).unwrap();
         let ground = Ground::new("a-missing-shim").unwrap();
-        let Err(happened) = Machine::new(
+        let Err(unbuilt) = Machine::new(
             &contracts,
             Vec::new(),
             &repo.join("target/debug/niwa"),
@@ -1528,11 +1579,91 @@ mod tests {
         ) else {
             panic!("a machine on a missing shim was built");
         };
-        assert!(happened.contains("/bin/"), "{happened}");
         assert!(
-            happened.contains(&format!("leads to {}", missing.display())),
-            "{happened}"
+            unbuilt
+                .happened
+                .contains(&format!("{} was not put on the machine", missing.display())),
+            "{}",
+            unbuilt.happened
         );
+        assert!(
+            unbuilt
+                .next
+                .as_deref()
+                .is_some_and(|next| next.contains("cargo build")),
+            "{:?}",
+            unbuilt.next
+        );
+    }
+
+    /// A shim that is not a program would leave every tool's link
+    /// leading to nothing a PATH search runs. The refusal names the
+    /// link and the file it leads to.
+    #[test]
+    fn a_machine_whose_shim_does_not_run_is_refused() {
+        let repo = Path::new(crate::REPO);
+        let held = tempfile::tempdir().unwrap();
+        let text = held.path().join("niwa-drill-shim");
+        std::fs::write(&text, "not a program").unwrap();
+        let contracts = Contracts::load(&repo.join("drills/contracts"), text).unwrap();
+        let ground = Ground::new("a-shim-that-does-not-run").unwrap();
+        let Err(unbuilt) = Machine::new(
+            &contracts,
+            Vec::new(),
+            &repo.join("target/debug/niwa"),
+            &[],
+            World::Stub,
+            Standing::Own(ground.plot(None, 0)),
+        ) else {
+            panic!("a machine on a shim that does not run was built");
+        };
+        let own = shim(&ground.plot(None, 0).root);
+        assert!(unbuilt.happened.contains("/bin/"), "{}", unbuilt.happened);
+        assert!(
+            unbuilt.happened.contains(&format!(
+                "leads to {}, which is not an executable file",
+                own.display()
+            )),
+            "{}",
+            unbuilt.happened
+        );
+        assert!(unbuilt.next.is_some());
+    }
+
+    /// Every tool leads to the machine's own shim. The build's file can
+    /// go away in the middle of a run, as `cargo clean` or a rebuild
+    /// takes it, and each tool still resolves to the shim the machine
+    /// was built with and never to the real tool behind it.
+    #[test]
+    fn a_machine_keeps_its_shim_when_the_build_loses_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let repo = Path::new(crate::REPO);
+        let target = tempfile::tempdir().unwrap();
+        let built = target.path().join("niwa-drill-shim");
+        std::fs::copy(crate::probe::tests::shim(), &built).unwrap();
+        let contracts = Contracts::load(&repo.join("drills/contracts"), built.clone()).unwrap();
+        let ground = Ground::new("a-shim-the-build-lost").unwrap();
+        let machine = Machine::new(
+            &contracts,
+            Vec::new(),
+            &repo.join("target/debug/niwa"),
+            &[],
+            World::Stub,
+            Standing::Own(ground.plot(None, 0)),
+        )
+        .unwrap_or_else(|unbuilt| panic!("{}", unbuilt.happened));
+        std::fs::remove_file(&built).unwrap();
+        let own = shim(machine.root());
+        assert!(own.starts_with(machine.root()), "{}", own.display());
+        for tool in contracts.inventoried() {
+            let link = machine.places.tools.join(tool);
+            assert_eq!(std::fs::read_link(&link).unwrap(), own, "{tool}");
+            let led = std::fs::metadata(&link).unwrap();
+            assert!(
+                led.is_file() && led.permissions().mode() & 0o111 != 0,
+                "{tool} no longer leads to a program"
+            );
+        }
     }
 
     /// The machine at this place on a ground, its tools linked to this

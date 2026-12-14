@@ -62,11 +62,10 @@ impl Contracts {
         for file in &files {
             tools.push(compile(file)?);
         }
-        // Every tool on a machine is a link to the shim, and a link's
-        // relative target is read from the link's own directory, not
-        // from the one the runner started in. A relative shim would
-        // leave every link dangling, and each tool would resolve past
-        // the machine's bin to the real one.
+        // A relative shim is read against the directory the runner
+        // started in. It is made whole here, once, so every machine
+        // takes its own copy from the same file and a refusal names
+        // that file in full.
         let shim = std::path::absolute(&shim).unwrap_or(shim);
         Ok(Self { tools, shim })
     }
@@ -174,17 +173,18 @@ impl Contracts {
         .map_err(|error| format!("the inventory did not render: {error}"))
     }
 
-    /// The control directory and one symlink per inventoried tool.
+    /// The control directory and one symlink per inventoried tool, each
+    /// leading to `shim`, the machine's own copy of the shim.
     /// The name the symlink carries is what tells the shim which tool
     /// it was called as, so the link name and the contract's `tool`
     /// are the same word.
-    pub fn plant(&self, root: &Path) -> Result<(), String> {
+    pub fn plant(&self, root: &Path, shim: &Path) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::create_dir_all(root.join("drill"))
             .map_err(|error| format!("the control directory was not built: {error}"))?;
         for tool in self.inventoried() {
             let link = root.join("bin").join(tool);
-            std::os::unix::fs::symlink(&self.shim, &link)
+            std::os::unix::fs::symlink(shim, &link)
                 .map_err(|error| format!("{} was not linked: {error}", link.display()))?;
             // A link that leads to no program is passed over on PATH,
             // and the tool's name resolves to the real one behind it.
@@ -194,7 +194,7 @@ impl Contracts {
                 return Err(format!(
                     "{} leads to {}, which is not an executable file",
                     link.display(),
-                    self.shim.display()
+                    shim.display()
                 ));
             }
         }
@@ -1180,8 +1180,8 @@ mod tests {
         );
     }
 
-    /// A shim named by a relative path still plants links that lead
-    /// to it from the machine's bin.
+    /// A shim named by a relative path is made whole when the
+    /// contracts load, and still plants links that resolve.
     #[test]
     fn a_relative_shim_plants_links_that_resolve() {
         let here = std::env::current_dir().unwrap();
@@ -1197,11 +1197,12 @@ mod tests {
             .join(shim.strip_prefix("/").unwrap());
         let contracts =
             Contracts::load(&Path::new(REPO).join("drills/contracts"), relative.clone()).unwrap();
+        assert_eq!(contracts.shim(), here.join(relative));
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("bin")).unwrap();
-        contracts.plant(root.path()).unwrap();
+        contracts.plant(root.path(), contracts.shim()).unwrap();
         let led = std::fs::read_link(root.path().join("bin/git")).unwrap();
-        assert_eq!(led, here.join(relative));
+        assert_eq!(led, contracts.shim());
     }
 
     /// A cite's path is judged by how it begins, so a path that is not

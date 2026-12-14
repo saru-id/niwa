@@ -438,12 +438,18 @@ fn short(failed: &[String], silent: &[String]) -> Option<String> {
 /// The harvest machine: a control directory saying which binary the
 /// wrapper hands the run to, an empty bin the wrapper fills, and the
 /// wrapper itself under a name that makes the shim take that role.
-fn stand(root: &Path, shim: &Path) -> Result<PathBuf, String> {
+///
+/// The wrapper and every link the wrapper lays lead to the machine's
+/// own shim, as a scenario machine's tools do, so a rebuild during the
+/// harvest cannot leave a link leading nowhere.
+fn stand(root: &Path, built: &Path) -> Result<PathBuf, String> {
     let control = root.join("drill");
     for directory in [&control, &root.join("bin"), &root.join("wrap")] {
         std::fs::create_dir_all(directory)
             .map_err(|error| refusal(&format!("the harvest machine was not built: {error}")))?;
     }
+    let shim = crate::transport::shim(root);
+    crate::machine::stand_in(built, &shim).map_err(|happened| refusal(&happened))?;
     let record = serde_json::to_string(&Record {
         // The drills hand over to a copy inside the harvest machine,
         // never to the checkout's own build: `niwa uninstall` removes
@@ -456,7 +462,7 @@ fn stand(root: &Path, shim: &Path) -> Result<PathBuf, String> {
     std::fs::write(control.join("record.json"), record)
         .map_err(|error| refusal(&format!("the record was not written: {error}")))?;
     let wrapper = root.join("wrap/niwa");
-    std::os::unix::fs::symlink(shim, &wrapper)
+    std::os::unix::fs::symlink(&shim, &wrapper)
         .map_err(|error| refusal(&format!("the wrapper was not linked: {error}")))?;
     Ok(wrapper)
 }
