@@ -80,7 +80,7 @@ enum Verb {
         /// The machine the scenario runs against
         #[arg(long, value_enum, default_value_t = World::Stub)]
         world: World,
-        /// Keep the machine even when the scenario passes
+        /// Keep the machine even when the scenario passes (real world only)
         #[arg(long)]
         keep: bool,
     },

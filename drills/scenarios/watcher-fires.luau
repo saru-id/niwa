@@ -33,8 +33,7 @@ return scenario {
 		-- 1 · a machine with no config, which is the one init runs on
 		run "niwa init",
 
-		-- 2 · launchd holds the job, and the job is the whole watcher:
-		--     this same binary, told to check and to notify
+		-- 2 · launchd holds the job, and its arguments carry --notify
 		sh [[launchctl print "gui/$(id -u)/rs.niwa.watcher" |
 			grep -q -- "--notify"]],
 

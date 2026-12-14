@@ -35,9 +35,10 @@ never matches this directory.
    the source location as a clickable link; over ssh with a plain
    TERM it is plain text.
 7. **The analyzer.** On a machine with `luau-analyze` on its PATH,
-   add a line that runs but does not type check to a config `niwa
-   init` made, such as `local count: number = "two"`. `niwa check`
-   prints the analyzer's own words and exits non-zero. Without the
+   run `niwa check` on a config as `niwa init` left it. It exits 0.
+   Then add a line that runs but does not type check, such as
+   `local count: number = "two"`. `niwa check` prints the analyzer's
+   own words and exits non-zero. Without the
    analyzer, the cargo test `check_says_plainly_when_the_analyzer_is_missing`
    holds the one sentence that says the deeper checks were skipped.
 8. **Homebrew is not locked.** Declare one formula and nothing else,

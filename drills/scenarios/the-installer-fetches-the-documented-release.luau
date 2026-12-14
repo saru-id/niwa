@@ -15,12 +15,12 @@
 -- The install step names the version, so the addresses can spell it.
 -- What a person gets is the installer's default, which moves with
 -- every release. The site's own test holds that default to the
--- crate's version on every commit, and the release workflow holds it
--- again at the tag. So the default is the version the binary under
--- test reports, and this scenario holds the two to one number on
--- every commit as well. A hand step runs the installer with no version
--- and holds both the release it announces and the address it fetched
--- to that report. The address is read in the ledger file itself, on
+-- crate's version on every pull request and every push to main, and
+-- the release workflow holds it again at the tag. So the default is
+-- the version the binary under test reports, and this scenario holds
+-- the two to one number whenever the stub drills run. A hand step
+-- runs the installer with no version and holds both the release it
+-- announces and the address it fetched to that report. The address is read in the ledger file itself, on
 -- the line the hand marked, because `expect.calls` drops a hand step's
 -- calls. The step leaves its session first, as the install step does,
 -- and kills that session whole after eight seconds: the runner's kill
