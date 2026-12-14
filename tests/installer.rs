@@ -85,48 +85,57 @@ fn place(script: &[u8], cut: usize) -> (String, usize) {
 /// the script without that newline, and a shell needs no newline to
 /// end the last command, so it reads that prefix as the whole script.
 ///
-/// That is one shell for each byte, about 5,500 of them. Spread over
-/// up to eight threads, each with directories of its own, they take
-/// 6 to 7 seconds on an Apple M4. The claim is about every byte, so
-/// the test cuts at every byte rather than at a sample of them.
+/// That is one shell for each byte, about 5,500 of them, spread over up
+/// to eight threads, each with directories of its own. The claim is
+/// about every byte, so a script that runs nothing is cut at every byte
+/// rather than at a sample of them. The cuts go in blocks of 256, in
+/// order, and the pass stops after the first block that holds a cut
+/// that ran. A script that runs something early stops there: the
+/// tests that change the installer to see a red show it within the
+/// first three blocks. A block is 32 cuts for each of eight threads,
+/// enough that waiting for the slowest thread at the end of a block
+/// costs little. On an Apple M4 the whole pass takes 6 to 7 seconds,
+/// and three blocks take under one.
 fn runs_nothing_cut_short(script: &[u8]) -> Result<(), String> {
     if !script.ends_with(b"\n") {
         return Err("the script does not end in a newline".to_string());
     }
     let cuts: Vec<usize> = (0..script.len() - 1).collect();
     let workers = std::thread::available_parallelism().map_or(4, |count| count.get().min(8));
-    let mut seen = vec![(Vec::new(), Vec::new()); cuts.len()];
-    std::thread::scope(|scope| {
-        let spread: Vec<_> = (0..workers)
-            .map(|worker| {
-                let cuts = &cuts;
-                scope.spawn(move || {
-                    let ground = tempfile::tempdir().unwrap();
-                    std::fs::create_dir(ground.path().join("home")).unwrap();
-                    std::fs::create_dir(ground.path().join("empty")).unwrap();
-                    cuts.iter()
-                        .enumerate()
-                        .skip(worker)
-                        .step_by(workers)
-                        .map(|(at, cut)| (at, fed(&script[..*cut], ground.path())))
-                        .collect::<Vec<_>>()
+    for block in cuts.chunks(256) {
+        let mut seen = vec![(Vec::new(), Vec::new()); block.len()];
+        std::thread::scope(|scope| {
+            let spread: Vec<_> = (0..workers)
+                .map(|worker| {
+                    scope.spawn(move || {
+                        let ground = tempfile::tempdir().unwrap();
+                        std::fs::create_dir(ground.path().join("home")).unwrap();
+                        std::fs::create_dir(ground.path().join("empty")).unwrap();
+                        block
+                            .iter()
+                            .enumerate()
+                            .skip(worker)
+                            .step_by(workers)
+                            .map(|(at, cut)| (at, fed(&script[..*cut], ground.path())))
+                            .collect::<Vec<_>>()
+                    })
                 })
-            })
-            .collect();
-        for worker in spread {
-            for (at, shown) in worker.join().unwrap() {
-                seen[at] = shown;
+                .collect();
+            for worker in spread {
+                for (at, shown) in worker.join().unwrap() {
+                    seen[at] = shown;
+                }
             }
+        });
+        for (cut, (ran, landed)) in block.iter().zip(&seen) {
+            if ran.is_empty() && landed.is_empty() {
+                continue;
+            }
+            let (line, arrived) = place(script, *cut);
+            return Err(format!(
+                "the first {cut} bytes, {arrived} of `{line}`, ran {ran:?} and left {landed:?}"
+            ));
         }
-    });
-    for (cut, (ran, landed)) in cuts.iter().zip(&seen) {
-        if ran.is_empty() && landed.is_empty() {
-            continue;
-        }
-        let (line, arrived) = place(script, *cut);
-        return Err(format!(
-            "the first {cut} bytes, {arrived} of `{line}`, ran {ran:?} and left {landed:?}"
-        ));
     }
     Ok(())
 }
@@ -174,11 +183,10 @@ fn a_line_above_the_group_is_seen() {
 #[test]
 fn an_installer_without_its_group_is_seen() {
     let script = String::from_utf8(installer()).unwrap();
-    let bare = script
-        .replacen("\n{\nset -eu\n", "\n\nset -eu\n", 1)
-        .strip_suffix("}\n")
-        .unwrap()
-        .to_string();
+    let opened = script.replacen("\n{\nset -eu\n", "\n\nset -eu\n", 1);
+    // An installer that has already lost its closing brace is bare at
+    // that end as it stands.
+    let bare = opened.strip_suffix("}\n").unwrap_or(&opened);
     assert_ne!(bare, script);
     let said = runs_nothing_cut_short(bare.as_bytes()).unwrap_err();
     assert!(said.contains("ran [\"+ s\"]"), "{said}");
