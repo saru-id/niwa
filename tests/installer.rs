@@ -94,8 +94,8 @@ fn place(script: &[u8], cut: usize) -> (String, usize) {
 /// tests that change the installer to see a red show it within the
 /// first three blocks. A block is 32 cuts for each of eight threads,
 /// enough that waiting for the slowest thread at the end of a block
-/// costs little. On an Apple M4 the whole pass takes 6 to 7 seconds,
-/// and three blocks take under one.
+/// costs little. On an Apple M4 with ten cores the whole pass takes 5.9
+/// to 6.7 seconds, and three blocks take under one.
 fn runs_nothing_cut_short(script: &[u8]) -> Result<(), String> {
     if !script.ends_with(b"\n") {
         return Err("the script does not end in a newline".to_string());
@@ -165,15 +165,17 @@ fn the_whole_installer_is_seen_to_run() {
 
 /// A builtin runs with no PATH at all, and a redirection writes. A line
 /// above the group runs as soon as it arrives, and the test sees it.
+/// The line goes above the brace that opens the group, or above
+/// `set -eu` in an installer that has lost the brace, so the test
+/// answers for its own claim whatever else is wrong with the group.
 #[test]
 fn a_line_above_the_group_is_seen() {
-    let script = String::from_utf8(installer()).unwrap();
-    let written = script.replacen(
-        "\n{\nset -eu\n",
-        "\n: >\"$HOME/../escaped\"\n{\nset -eu\n",
-        1,
-    );
-    assert_ne!(written, script);
+    let mut written = String::from_utf8(installer()).unwrap();
+    let at = written
+        .find("\n{\nset -eu\n")
+        .or_else(|| written.find("\nset -eu\n"))
+        .map_or(0, |at| at + 1);
+    written.insert_str(at, ": >\"$HOME/../escaped\"\n");
     let said = runs_nothing_cut_short(written.as_bytes()).unwrap_err();
     assert!(said.contains("escaped"), "{said}");
 }
