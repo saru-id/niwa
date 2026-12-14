@@ -18,7 +18,7 @@
 -- one leaves its session first, the way the install step does. A
 -- detach that fails exits 125, which the installer never does. The
 -- runner's kill at a hand step's ten second deadline reaches the
--- step's own shell and nothing that left its session, so each one
+-- step's own process group and nothing that left its session, so each one
 -- kills its whole session after eight seconds. The ledger drops what
 -- those runs ask for, so a count reads the install steps alone. Their files live outside the home, where no law reads
 -- them.

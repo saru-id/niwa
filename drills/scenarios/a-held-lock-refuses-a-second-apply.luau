@@ -22,7 +22,8 @@ return scenario {
 		--     file only once it holds the lock, and the step waits for
 		--     that file, so the apply after it never races the holder.
 		--     All three of its streams are redirected: a holder left on
-		--     the step's pipes would hold the step open until it exits.
+		--     the step's pipes would hold the step open until the
+		--     step's deadline killed it.
 		--     It exits by itself after thirty seconds, so a scenario
 		--     that fails before step 5 leaves no process behind for
 		--     long. The wait gives up after eight seconds, which leaves
