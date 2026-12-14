@@ -20,7 +20,7 @@
 -- started from.
 return scenario {
 	name = "brew-service",
-	cites = { "C05-19" },
+	cites = { "C03-20", "C05-08", "C05-19" },
 	base = "lived-in",
 	only = "real",
 
@@ -50,7 +50,8 @@ return scenario {
 		sh [[launchctl print "gui/$(id -u)/homebrew.mxcl.redis" |
 			grep -q "state = running"]],
 
-		-- 8 · the machine matches the declaration
+		-- 8 · the machine matches the declaration, read from the
+		--     receipt and the plist the real Homebrew wrote
 		run "niwa plan",
 
 		-- 9

@@ -25,7 +25,7 @@
 -- of the row: the watcher notifies and never applies.
 return scenario {
 	name = "watcher-fires",
-	cites = { "C08-01", "C08-14" },
+	cites = { "C08-01", "C08-14", "C13-01" },
 	base = "lived-in",
 	only = "real",
 

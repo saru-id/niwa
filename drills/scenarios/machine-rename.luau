@@ -19,7 +19,7 @@
 -- anyway.
 return scenario {
 	name = "machine-rename",
-	cites = { "C10-10" },
+	cites = { "C10-06", "C10-10" },
 	base = "lived-in",
 	only = "real",
 
