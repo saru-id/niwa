@@ -662,9 +662,10 @@ interior tool, such as `/usr/bin/ssh-keygen` or `./nvim`. It also
 refuses a command in which any word, with its quotes taken off, is
 `PATH` or starts with `PATH=`, such as `PATH=/usr/bin ssh-keygen`,
 `env PATH=… ssh-keygen`, `export PA''TH=…` or `unset PATH`. Another
-PATH reaches the real tools behind the shims. It refuses `hash` where
-a program's name goes, because `hash -p` binds a bare name to a path
-of its own.
+PATH reaches the real tools behind the shims. `unset PATH`, `read
+PATH` and `for PATH in` change PATH with no `=`, so the bare word is
+refused too. It refuses `hash` where a program's name goes, because
+`hash -p` binds a bare name to a path of its own.
 
 Each interior entry cites the config line that reaches it, as
 `path.luau:line`. The freeze test holds that line to a command whose
@@ -682,16 +683,32 @@ The guard reads a command the way a shell does. It steps over the
 variables a command sets for itself and over a keyword such as `if`,
 `then`, `while`, `do` or `!`, and it compares the last component of
 the path it lands on, so `brew` and `/opt/homebrew/bin/brew` are one
-name. A wrapper such as `env`, `nice`, `xargs`, `exec` or `sudo` runs
-a word after it, and an option of the wrapper's can take an argument,
-as in `nice -n 5`. So the guard cannot know which word the wrapper
-runs, and it reads every word after a wrapper as one the wrapper may
-run. A tool niwa spawns is refused there. So is an interior tool, by
-its bare name as well as by a path, because a wrapper such as `env -i`,
-`env -P` or `command -p` looks for its program on a PATH of its own. It
-refuses a command holding `$(` or a backquote outright. That is a
-second command inside the first, and refusing costs less than a reader
-that could be wrong.
+name. `[` and `[[` are the shell's test commands: the walk stops at
+one, so `if [ -f $HOME/x ]; then` names no tool. A wrapper such as
+`env`, `nice`, `xargs`, `exec`, `sudo`, `arch`, `caffeinate`, `script`
+or `builtin` runs a word after it, and an option of the wrapper's can
+take an argument, as in `nice -n 5`. So the guard cannot know which
+word the wrapper runs, and it reads every word after a wrapper as one
+the wrapper may run. A tool niwa spawns is refused there. So is an
+interior tool, by its bare name as well as by a path, because a
+wrapper such as `env -i`, `env -P` or `command -p` looks for its
+program on a PATH of its own. It refuses a command holding `$(` or a
+backquote outright. That is a second command inside the first, and
+refusing costs less than a reader that could be wrong.
+
+These rules refuse some honest commands by design. A tool niwa spawns
+may not be named in any of them. For an interior tool, write these
+instead:
+
+- `command -v <tool>` hands the tool to `command`. Run the tool by its
+  bare name in a form its contract holds, or test for a file it
+  leaves, as in `test -x $HOME/.local/bin/nvim`.
+- `env VAR=x <tool>` hands the tool to `env`. Write the assignment in
+  front of the tool: `VAR=x nvim`.
+- `nohup`, `time` or `exec` in front of the tool hands it to that
+  wrapper. Write the tool as the command's own program.
+- A command that only reads PATH by name, such as `printenv PATH`, is
+  refused with the ones that change it. Write `echo $PATH`.
 
 It reads a `niwa.run` command the way it reads an `exec` command,
 because both reach the same shell. A `niwa.once` runs no command of
@@ -723,6 +740,8 @@ round it that the guard does not see:
   words the guard never reads. So does `.` or `source` of a file. A
   wrapper that runs a launcher, as `env -i sh -c 'nvim'` does, is the
   launcher's case.
+- A program the guard does not know as a wrapper, such as `find
+  -exec` or `trap`, runs a word the guard reads as an argument.
 - A link a hand step lays under another name reaches the real tool
   by a name the guard has no reason to refuse.
 - A variable that holds the name `PATH`, as in `export $P=…`, sets

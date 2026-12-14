@@ -20,19 +20,22 @@
 //! config's command asked. A user command may name such a tool by its
 //! bare name: no call niwa makes could be mistaken for it. Only the bare
 //! name resolves to the shim, so the guard refuses a path to the tool, a
-//! command that sets PATH by name, and `hash`.
+//! command that names PATH, and `hash`.
 //!
 //! A wrapper runs some word after it, and its options can take
 //! arguments, so the guard cannot know which. After a wrapper, every
-//! word that names an inventoried tool is refused.
+//! word that names an inventoried tool is refused. Some honest commands
+//! are refused this way by design, `command -v` among them, and
+//! `docs/testing.md` lists them with what to write instead.
 //!
 //! The guard catches a mistake in a scenario's config. It is not a
 //! sandbox: a scenario is code, and its author can get round it on
 //! purpose. It does not read what a shell launcher inside the command
-//! runs (`sh -c`, `eval`, `.` or `source` of a file), a link laid under
-//! another name, a variable that holds the name PATH, or a separator a
-//! Luau escape hides. These are left to a maintainer's review, and
-//! `docs/testing.md` lists them.
+//! runs (`sh -c`, `eval`, `.` or `source` of a file), a word that a
+//! program the guard does not know as a wrapper runs (`find -exec`,
+//! `trap`), a link laid under another name, a variable that holds the
+//! name PATH, or a separator a Luau escape hides. These are left to a
+//! maintainer's review, and `docs/testing.md` lists them.
 
 use std::borrow::Cow;
 
@@ -108,7 +111,10 @@ pub fn refused(source: &str, spawned: &[&str], interior: &[&str]) -> Option<Trou
         // shims. Every word is read, so an assignment behind a wrapper
         // or after `export` is read as well as one in front, and each
         // word is read with its quotes taken off, as the shell reads it:
-        // `PA''TH=` sets PATH too.
+        // `PA''TH=` sets PATH too. `unset PATH`, `read PATH` and `for
+        // PATH in` change it with no `=`, so the bare word is refused as
+        // well, and a command that only reads PATH by that word is
+        // refused with them.
         if split_commands(&command)
             .into_iter()
             .flat_map(shell_words)
@@ -116,7 +122,7 @@ pub fn refused(source: &str, spawned: &[&str], interior: &[&str]) -> Option<Trou
         {
             return Some(Trouble {
                 origin: Origin::Niwa,
-                happened: format!("the command `{written}` sets PATH"),
+                happened: format!("the command `{written}` names PATH"),
                 expected: "a command finds its tools on the machine's PATH, which leads with the shims; another PATH reaches the real tools behind them".to_string(),
                 seen: None,
                 next: Some("write the command without naming PATH".to_string()),
@@ -532,11 +538,19 @@ fn program_word(piece: &str) -> (Option<&str>, Option<&str>) {
     crate::shell::program(without_redirects(&words).into_iter(), keyword)
 }
 
-/// A keyword is a word the walk steps over; every other word stands
-/// where a program's name goes.
+/// The shell's test commands. Each takes the rest of the command as a
+/// condition and runs no program, so `if [ -f x ]; then` names no
+/// tool. Both are spelled with a character `bare` refuses, so the walk
+/// stops at one rather than judging it as a program's name.
+const TESTS: [&str; 2] = ["[", "[["];
+
+/// A keyword is a word the walk steps over, and a test command ends
+/// it; every other word stands where a program's name goes.
 fn keyword(word: &str) -> crate::shell::Reading {
     if KEYWORDS.contains(&word) {
         crate::shell::Reading::Before
+    } else if TESTS.contains(&word) {
+        crate::shell::Reading::Stops
     } else {
         crate::shell::Reading::Program
     }
@@ -896,6 +910,90 @@ mod tests {
         assert!(sound(r#"niwa.run("nice -n 5 echo ssh")"#));
     }
 
+    /// `arch`, `caffeinate`, `script` and `builtin` each run a word
+    /// after them, as `env` does. A tool behind one is refused the way
+    /// it is behind any other wrapper.
+    #[test]
+    fn a_tool_behind_arch_caffeinate_script_or_builtin_is_refused() {
+        for command in [
+            "arch -arm64 brew install jq",
+            "caffeinate -i brew install jq",
+            "script -q /dev/null brew install jq",
+            "builtin command brew install jq",
+        ] {
+            let source = format!("niwa.run(\"{command}\")");
+            assert_eq!(
+                refusal(&source).happened,
+                format!("the command `{command}` names brew"),
+            );
+        }
+        for (command, wrapper) in [
+            ("arch -arm64 nvim --headless", "arch"),
+            ("caffeinate -i nvim --headless", "caffeinate"),
+            ("script -q /dev/null nvim --headless", "script"),
+        ] {
+            let source = format!("niwa.run(\"{command}\")");
+            assert_eq!(
+                refusal(&source).happened,
+                format!("the command `{command}` hands nvim to `{wrapper}`"),
+            );
+        }
+        let command = "builtin hash -p /usr/bin/ssh-keygen ssh-keygen; ssh-keygen";
+        assert_eq!(
+            refusal(&format!("niwa.run(\"{command}\")")).happened,
+            format!("the command `{command}` runs hash"),
+        );
+    }
+
+    /// `[` and `[[` are the shell's test commands. A condition written
+    /// with one runs no tool, under `if` and `while` as much as alone,
+    /// and a tool after it is still read.
+    #[test]
+    fn a_test_command_loads() {
+        for command in [
+            "if [ -f $HOME/x ]; then echo yes; fi",
+            "while [ -f $HOME/x ]; do break; done",
+            "if [[ -f $HOME/x ]]; then echo yes; fi",
+            "[ -f $HOME/x ] && echo yes",
+        ] {
+            assert!(sound(&format!("niwa.run(\"{command}\")")), "{command}");
+        }
+        for command in [
+            "[ -f $HOME/x ] && brew install jq",
+            "if [ -f $HOME/x ]; then brew install jq; fi",
+        ] {
+            assert_eq!(
+                refusal(&format!("niwa.run(\"{command}\")")).happened,
+                format!("the command `{command}` names brew"),
+            );
+        }
+    }
+
+    /// Honest commands the guard refuses by design, beside the forms
+    /// `docs/testing.md` says to write instead.
+    #[test]
+    fn the_honest_forms_refused_by_design_have_a_form_that_loads() {
+        for (command, refused) in [
+            ("command -v nvim >/dev/null", "hands nvim to `command`"),
+            ("env FOO=1 nvim --headless", "hands nvim to `env`"),
+            ("nohup nvim --headless", "hands nvim to `nohup`"),
+            ("time nvim --headless", "hands nvim to `time`"),
+            ("exec nvim --headless", "hands nvim to `exec`"),
+            ("printenv PATH", "names PATH"),
+        ] {
+            let happened = refusal(&format!("niwa.run(\"{command}\")")).happened;
+            assert_eq!(happened, format!("the command `{command}` {refused}"));
+        }
+        for command in [
+            "nvim --headless",
+            "FOO=1 nvim --headless",
+            "test -x $HOME/.local/bin/nvim",
+            "echo $PATH",
+        ] {
+            assert!(sound(&format!("niwa.run(\"{command}\")")), "{command}");
+        }
+    }
+
     /// A keyword is syntax, and the program is the word after it, in a
     /// condition as much as in a body.
     #[test]
@@ -956,7 +1054,7 @@ mod tests {
         ] {
             assert_eq!(
                 refusal(source).happened,
-                format!("the command `{command}` sets PATH"),
+                format!("the command `{command}` names PATH"),
             );
         }
     }
@@ -988,11 +1086,13 @@ mod tests {
             "export PATH=/usr/bin; ssh-keygen -t ed25519",
             "PATH=/usr/bin; echo hi",
             "unset PATH; nvim --headless",
+            "read PATH <$HOME/path; nvim --headless",
+            "for PATH in /usr/bin; do nvim --headless; done",
         ] {
             let source = format!("niwa.run(\"{command}\")");
             assert_eq!(
                 refusal(&source).happened,
-                format!("the command `{command}` sets PATH"),
+                format!("the command `{command}` names PATH"),
             );
         }
         assert!(sound(r#"niwa.run("echo $PATH >$HOME/path")"#));

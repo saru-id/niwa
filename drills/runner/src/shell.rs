@@ -15,11 +15,23 @@
 /// where the shell reads what follows it.
 ///
 /// This is the union both guards need. `xargs`, `time` and `nice` reach
-/// a program the way `env` and `sudo` do, and a name missing here is a
+/// a program the way `env` and `sudo` do, and so do `arch`,
+/// `caffeinate`, `script` and `builtin`. A name missing here is a
 /// program a guard reads as a wrapper's argument instead of the program
 /// it is.
-pub const WRAPPERS: [&str; 8] = [
-    "env", "command", "nohup", "sudo", "xargs", "time", "nice", "exec",
+pub const WRAPPERS: [&str; 12] = [
+    "env",
+    "command",
+    "nohup",
+    "sudo",
+    "xargs",
+    "time",
+    "nice",
+    "exec",
+    "arch",
+    "caffeinate",
+    "script",
+    "builtin",
 ];
 
 /// Is this `NAME=value`? A word of that shape before a command sets a
