@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use mlua::{Function, IntoLua as _, Lua, Table};
 
-use crate::engine::Custom;
+use crate::model::action::Action;
 use crate::model::{Declaration, Identity, Kind, Value};
 
 use super::spec::SpecCtx;
@@ -147,42 +147,46 @@ fn declare_custom(
         return settle(lua, ctx, &declaration);
     };
 
-    let target = match engine
+    if let Some(truth) = engine
         .custom_gate(&declaration)
         .map_err(mlua::Error::external)?
     {
-        Custom::Answered(truth) => {
-            ctx.record(declaration);
-            return result_table(lua, ctx, &truth);
-        }
-        Custom::Settle(target) => target,
-    };
-    // A kind is defined once a run, so the winner's handlers are these.
-    // Only its spec differs, and the handlers read it as a table.
-    let target_spec = if target.spec == declaration.spec {
-        resource_spec.clone()
-    } else {
-        table_of(lua, &target.spec)?
-    };
+        ctx.record(declaration);
+        return result_table(lua, ctx, &truth);
+    }
 
-    let described: String = handlers.describe.call(target_spec.clone())?;
+    let described: String = handlers.describe.call(resource_spec.clone())?;
     // Both passes ask the kind's own check, through the read handle:
     // its reads are memoised like every query, so one run sees one
     // consistent world. The acting handle never caches — effects run.
     let in_sync: bool = handlers
         .check
-        .call((read_handle(lua, ctx)?, target_spec.clone()))?;
+        .call((read_handle(lua, ctx)?, resource_spec.clone()))?;
 
     let truth = if engine.is_planning() {
-        engine.custom_planned(&target, in_sync, &described)
+        let own = engine.custom_planned(&declaration, in_sync, &described);
+        // A kind is defined once a run, so the winner's handlers are
+        // these. Only its spec differs, and they read it as a table.
+        engine
+            .answer(&declaration, |winner| {
+                let spec = table_of(lua, &winner.spec)?;
+                let described: String = handlers.describe.call(spec.clone())?;
+                let in_sync: bool = handlers.check.call((read_handle(lua, ctx)?, spec))?;
+                Ok::<_, mlua::Error>(if in_sync {
+                    Action::InSync
+                } else {
+                    Action::Change { detail: described }
+                })
+            })?
+            .unwrap_or(own)
     } else {
         if !in_sync {
             handlers
                 .apply
-                .call::<()>((exec_handle(lua)?, target_spec))?;
+                .call::<()>((exec_handle(lua)?, resource_spec.clone()))?;
         }
         engine
-            .custom_applied(&target, &described, !in_sync)
+            .custom_applied(&declaration, &described, !in_sync)
             .map_err(mlua::Error::external)?
     };
     ctx.record(declaration);

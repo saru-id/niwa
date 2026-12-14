@@ -54,11 +54,28 @@ pub fn run_pass(
     engine: Option<Rc<Engine>>,
     facts: &crate::facts::Facts,
 ) -> Result<Analysis, Error> {
-    let (state, loaded) = evaluate(paths, engine, facts, false)?;
-    let declarations = state.declarations;
+    if !paths.config.join("init.luau").is_file() {
+        return Err(Error::ConfigMissing {
+            dir: paths.config.clone(),
+        });
+    }
+    let state = Rc::new(RefCell::new(RunState::default()));
+    let ctx = Ctx {
+        state: Rc::clone(&state),
+        paths: paths.clone(),
+        engine,
+    };
+    let limits = match &ctx.engine {
+        Some(engine) if !engine.is_planning() => Limits::execute(),
+        _ => Limits::default(),
+    };
+    let runtime = Runtime::new(paths, &limits, |lua| crate::api::build(lua, &ctx, facts))?;
+    runtime.run_entry()?;
+
+    let declarations = state.borrow().declarations.clone();
     let mut analysis = analyze(&declarations);
-    analysis.results_read = state.results_read;
-    analysis.loaded = loaded;
+    analysis.results_read = state.borrow().results_read;
+    analysis.loaded = runtime.loaded();
     if !analysis.conflicts.is_empty() {
         return Err(Error::Conflicts(analysis.conflicts));
     }
@@ -120,62 +137,52 @@ pub fn secrets_used(paths: &Paths) -> Option<Vec<(String, Option<String>)>> {
     Some(used)
 }
 
-/// One run of the config's code: what it collected, and the chunks
-/// that loaded. With `silent`, the config's own `print` says nothing.
-fn evaluate(
+/// The host declaration that wins each identity, from a quiet run of
+/// the config before a plan pass. The run is the one `check` makes,
+/// with no engine: it compares nothing, runs no command, looks up no
+/// secret, and every result it reads says nothing changed. It reads
+/// the plan pass's facts and prints nothing. It has its own time
+/// limit, so a plan runs the config's code twice. It cannot fail the
+/// run: when it raises an error or finds a conflict it names no
+/// winner, and the plan pass reports what is wrong. A host declaration
+/// that depends on a result can make it name a winner the real passes
+/// do not declare, or miss one they do. The plan pass then answers
+/// with the verdict of a spec no pass writes, or with the
+/// declaration's own.
+fn host_winners(
     paths: &Paths,
-    engine: Option<Rc<Engine>>,
     facts: &crate::facts::Facts,
-    silent: bool,
-) -> Result<(RunState, Vec<String>), Error> {
-    if !paths.config.join("init.luau").is_file() {
-        return Err(Error::ConfigMissing {
-            dir: paths.config.clone(),
-        });
-    }
+) -> std::collections::HashMap<crate::model::Identity, crate::model::Declaration> {
     let state = Rc::new(RefCell::new(RunState::default()));
     let ctx = Ctx {
         state: Rc::clone(&state),
         paths: paths.clone(),
-        engine,
+        engine: None,
     };
-    let limits = match &ctx.engine {
-        Some(engine) if !engine.is_planning() => Limits::execute(),
-        _ => Limits::default(),
-    };
-    let runtime = Runtime::new(paths, &limits, |lua| {
-        if silent {
-            lua.globals().set(
-                "print",
-                lua.create_function(|_, _: mlua::MultiValue| Ok(()))?,
-            )?;
-        }
+    let ran = Runtime::new(paths, &Limits::default(), |lua| {
+        lua.globals().set(
+            "print",
+            lua.create_function(|_, _: mlua::MultiValue| Ok(()))?,
+        )?;
         crate::api::build(lua, &ctx, facts)
-    })?;
-    runtime.run_entry()?;
-    let loaded = runtime.loaded();
-    let collected = std::mem::take(&mut *state.borrow_mut());
-    Ok((collected, loaded))
-}
-
-/// The quiet pass before a plan pass: one run of the config as `check`
-/// runs it, with no engine. It compares nothing, runs no command and
-/// looks up no secret, and every result it reads says nothing changed.
-/// It reads the plan pass's facts and prints nothing, so a person sees
-/// one run. It hands on what each identity resolves to, because a
-/// module's declaration is settled before the host file loads.
-fn resolve(
-    paths: &Paths,
-    facts: &crate::facts::Facts,
-) -> Result<crate::model::action::Resolution, Error> {
-    let (state, _) = evaluate(paths, None, facts, true)?;
-    Ok(analyze(&state.declarations).resolution())
+    })
+    .and_then(|runtime| runtime.run_entry());
+    let analysis = analyze(&state.borrow().declarations);
+    if ran.is_err() || !analysis.conflicts.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    analysis
+        .effective
+        .into_iter()
+        .filter(|declaration| declaration.unit.is_host())
+        .map(|declaration| (declaration.identity.clone(), declaration))
+        .collect()
 }
 
 /// The plan-pass prologue every reading verb shares: journal, the
-/// quiet pass, a plan-mode engine, one run of the config, and the
-/// display plan. `only` and `skip_privileged` are the scope the
-/// execute pass will hold, when a plan precedes one.
+/// quiet run, a plan-mode engine, one run of the config, and the
+/// display plan. `only` and `skip_privileged` are what the execute
+/// pass will hold, when a plan precedes one.
 pub fn plan_pass(
     out: &crate::out::Out,
     paths: &Paths,
@@ -184,13 +191,12 @@ pub fn plan_pass(
 ) -> Result<(crate::model::action::Plan, Analysis), Error> {
     let journal = crate::journal::Journal::load(&paths.state)?;
     let facts = crate::facts::Facts::gather(paths);
-    let resolution = resolve(paths, &facts)?;
     let engine = Rc::new(Engine::new(
         crate::engine::Mode::Plan {
+            winners: host_winners(paths, &facts),
             only: only.map(ToString::to_string),
             skip_privileged,
         },
-        resolution,
         paths.clone(),
         journal,
         out.clone(),
@@ -203,16 +209,14 @@ pub fn plan_pass(
 /// Turn a finished plan pass into the display plan: one item per
 /// identity, the last host declaration winning over modules, in
 /// first-declared order. The items `overridden` names, by identity
-/// and place, are kept aside with their verdicts for the execute
-/// pass, which also learns each identity's winner from the items.
+/// and place, are set aside with their verdicts for the execute pass,
+/// and so are the plan pass's answers.
 pub fn plan_of(
     engine: Rc<Engine>,
     overridden: &std::collections::HashSet<(String, String)>,
 ) -> crate::model::action::Plan {
-    let (items, resolved) = Rc::try_unwrap(engine).map_or_else(
-        |_| (Vec::new(), std::collections::HashSet::new()),
-        Engine::into_parts,
-    );
+    let (items, answered) =
+        Rc::try_unwrap(engine).map_or_else(|_| (Vec::new(), Vec::new()), Engine::into_parts);
     let mut order: Vec<crate::model::Identity> = Vec::new();
     let mut groups: std::collections::HashMap<
         crate::model::Identity,
@@ -226,15 +230,15 @@ pub fn plan_of(
         groups.entry(identity).or_default().push(item);
     }
     // The model owns the precedence rule; this fold only applies it.
-    let mut kept = Vec::new();
-    let items: Vec<crate::model::action::Item> = order
+    let mut held = Vec::new();
+    let items = order
         .into_iter()
         .filter_map(|identity| {
             let mut group = groups.remove(&identity)?;
             let index =
                 crate::model::analysis::wins(group.iter().map(|item| &item.declaration.unit))?;
             let winner = group.swap_remove(index);
-            kept.extend(group.into_iter().filter(|item| {
+            held.extend(group.into_iter().filter(|item| {
                 overridden.contains(&(
                     item.declaration.identity.to_string(),
                     item.declaration.provenance.to_string(),
@@ -243,17 +247,10 @@ pub fn plan_of(
             Some(winner)
         })
         .collect();
-    let winners = items
-        .iter()
-        .map(|item| (item.declaration.identity.clone(), item.declaration.clone()))
-        .collect();
     crate::model::action::Plan {
         items,
-        resolution: crate::model::action::Resolution {
-            winners,
-            overridden: resolved,
-            kept,
-        },
+        overridden: held,
+        answered,
     }
 }
 

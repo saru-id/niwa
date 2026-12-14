@@ -1,8 +1,10 @@
-//! A key a host file overrides, across the two passes of apply. Every
-//! declaration of an overridden identity answers the config with the
-//! result of the declaration the identity resolves to, in the plan
-//! pass and in the execute pass. Everything runs the real binary in a
-//! throwaway home, with stub `scutil`, `killall` and `brew` on PATH.
+//! A key a host file overrides, across the two passes of apply. The
+//! host's declaration is the one that lands, at its own place in the
+//! config. A declaration it overrides writes nothing, and answers the
+//! config with the verdict of the host's declaration: in the plan pass
+//! as the plan pass compares it, and in the execute pass as the plan
+//! pass answered. Everything runs the real binary in a throwaway home,
+//! with stub `scutil`, `killall` and `brew` on PATH.
 
 #![allow(
     clippy::unwrap_used,
@@ -23,14 +25,13 @@ fn config(body: &str) -> String {
 /// A command that adds a line to `runs.log` each time it runs.
 const RAN: &str = "'echo ran >>\"$HOME/runs.log\"'";
 
-/// A home whose module and host file both declare things, with stub
-/// tools on PATH: `scutil` names the machine `testbox` and logs each
-/// call, `killall` logs what it was asked to restart, `brew` logs its
-/// arguments and leaves a receipt for each name it installs, and
-/// `count` logs each call. With `pending`, a run whose guard never
-/// holds keeps every apply's execute pass going, and that pass meets
-/// the module's declaration before the host file's.
-fn overriding(module: &str, host: &str, pending: bool) -> tempfile::TempDir {
+/// A home whose module and host file both declare things, with the
+/// init's own lines between them, and stub tools on PATH: `scutil`
+/// names the machine `testbox` and logs each call, `killall` logs what
+/// it was asked to restart, `brew` logs its arguments and leaves a
+/// receipt for each name it installs except `nope`, which fails, and
+/// `count` logs each call.
+fn home(module: &str, between: &str, host: &str) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let bin = home.path().join("bin");
     let log = |name: &str| home.path().join(name).display().to_string();
@@ -45,6 +46,7 @@ fn overriding(module: &str, host: &str, pending: bool) -> tempfile::TempDir {
             "brew",
             format!(
                 "echo \"$*\" >>'{}'\nfor name in \"$@\"; do\n  test \"$name\" = install && continue\n  \
+                 test \"$name\" = nope && exit 1\n  \
                  /bin/mkdir -p \"$HOMEBREW_PREFIX/Cellar/$name/1.0\" || exit 1\n  \
                  echo '{{}}' >\"$HOMEBREW_PREFIX/Cellar/$name/1.0/INSTALL_RECEIPT.json\" || exit 1\ndone",
                 log("brew.log")
@@ -60,22 +62,29 @@ fn overriding(module: &str, host: &str, pending: bool) -> tempfile::TempDir {
     }
     write(home.path(), "modules/desktop.luau", &config(module));
     write(home.path(), "hosts/testbox.luau", &config(host));
-    let run = if pending {
-        format!("niwa.run({RAN}, {{ unless = false }})\n")
-    } else {
-        String::new()
-    };
     write(
         home.path(),
         "init.luau",
         &config(&format!(
-            "require(\"@self/modules/desktop\")\n{run}niwa.host()\n"
+            "require(\"@self/modules/desktop\")\n{between}niwa.host()\n"
         )),
     );
     home
 }
 
-/// Run a verb in a home `overriding` built, with its stubs on PATH.
+/// A home `home` builds. With `pending`, a run whose guard never holds
+/// keeps every apply's execute pass going, and that pass meets the
+/// module's declaration before the host file's.
+fn overriding(module: &str, host: &str, pending: bool) -> tempfile::TempDir {
+    let run = if pending {
+        format!("niwa.run({RAN}, {{ unless = false }})\n")
+    } else {
+        String::new()
+    };
+    home(module, &run, host)
+}
+
+/// Run a verb in a home `home` built, with its stubs on PATH.
 fn with_stubs(home: &Path, args: &[&str]) -> Output {
     command(home)
         .args(args)
@@ -84,14 +93,18 @@ fn with_stubs(home: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+fn apply_output(home: &Path, flags: &[&str]) -> Output {
+    let mut args = vec!["apply", "--yes", "--dirty"];
+    args.extend(flags);
+    with_stubs(home, &args)
+}
+
 fn applied(home: &Path) -> String {
     applied_with(home, &[])
 }
 
 fn applied_with(home: &Path, flags: &[&str]) -> String {
-    let mut args = vec!["apply", "--yes", "--dirty"];
-    args.extend(flags);
-    let output = with_stubs(home, &args);
+    let output = apply_output(home, flags);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -108,10 +121,10 @@ fn plan_exit(home: &Path) -> Option<i32> {
 
 /// How many journal steps wrote the Dock's autohide key.
 fn autohide_writes(home: &Path) -> usize {
-    let journal: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(home.join(".local/state/niwa/journal.json")).unwrap(),
-    )
-    .unwrap();
+    let Ok(bytes) = std::fs::read(home.join(".local/state/niwa/journal.json")) else {
+        return 0;
+    };
+    let journal: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     journal["applies"]
         .as_array()
         .unwrap()
@@ -156,6 +169,17 @@ fn dock_restarts(home: &Path) -> usize {
         .count()
 }
 
+/// The names in the home that start with `prefix`, sorted.
+fn made(home: &Path, prefix: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(prefix))
+        .collect();
+    names.sort();
+    names
+}
+
 /// The override is what lands, and it lands once.
 #[test]
 fn a_host_override_is_written_once_and_restarts_the_dock_once() {
@@ -174,7 +198,7 @@ fn a_host_override_is_written_once_and_restarts_the_dock_once() {
     assert_eq!(dock_restarts(home.path()), 1);
 }
 
-/// The module's result is the host declaration's result. The branch
+/// The module's result is the host declaration's verdict. The branch
 /// goes the same way in both passes, so the plan's promise is kept
 /// and the next plan is empty.
 #[test]
@@ -297,42 +321,40 @@ fn the_overridden_and_the_winning_declaration_read_one_result() {
         assert!(plan.contains(name), "{name}: {plan}");
     }
     applied(home.path());
-    let mut made: Vec<String> = std::fs::read_dir(home.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(".m-") || name.starts_with(".h-"))
-        .collect();
-    made.sort();
-    assert_eq!(made, [".h-true-true-false-nil", ".m-true-true-false-nil"]);
+    assert_eq!(
+        [made(home.path(), ".m-"), made(home.path(), ".h-")].concat(),
+        [".m-true-true-false-nil", ".h-true-true-false-nil"]
+    );
 }
 
-/// A formula a host file overrides joins the batch where the module
-/// declares it and is installed once, in one invocation with its
-/// neighbors. Reading the module's result is the barrier, and it reads
-/// the version the host's result reads.
+/// A formula a host file overrides is installed where the host declares
+/// it. The module's declarations of it join no batch, and its result
+/// is the plan's verdict for the host's declaration, which names no
+/// version. Reading the host's result is the barrier, and it reads the
+/// version installed.
 #[test]
-fn an_overridden_formula_joins_one_batch_once() {
+fn an_overridden_formula_installs_where_the_host_declares_it() {
     let home = overriding(
         "niwa.brew.formula { \"aa\", \"jq\", \"zz\" }\n\
          local jq = niwa.brew.formula \"jq\"\n\
-         niwa.file(\"~/.module-jq\", { content = tostring(jq.version) })\n",
+         niwa.file(\"~/.module-jq\", { content = tostring(jq.changed) .. \"-\" .. tostring(jq.version) })\n",
         "local jq = niwa.brew.formula { name = \"jq\", optional = true }\n\
-         niwa.file(\"~/.host-jq\", { content = tostring(jq.version) })\n",
+         niwa.file(\"~/.host-jq\", { content = tostring(jq.changed) .. \"-\" .. tostring(jq.version) })\n",
         false,
     );
     applied(home.path());
     assert_eq!(
         std::fs::read_to_string(home.path().join("brew.log")).unwrap(),
-        "install aa jq zz\n"
+        "install aa zz\ninstall jq\n"
     );
     let module = std::fs::read_to_string(home.path().join(".module-jq")).unwrap();
     let host = std::fs::read_to_string(home.path().join(".host-jq")).unwrap();
-    assert_eq!((module.as_str(), host.as_str()), ("1.0", "1.0"));
+    assert_eq!((module.as_str(), host.as_str()), ("true-nil", "true-1.0"));
 }
 
 /// A custom kind's handlers run once, with the host's spec, where the
-/// module first declares the resource. The command behind the module's
-/// result runs once.
+/// host declares the resource. The command behind the module's result
+/// runs once.
 #[test]
 fn an_overridden_custom_resource_applies_once_with_the_host_spec() {
     let home = overriding(
@@ -368,19 +390,31 @@ fn an_overridden_custom_resource_applies_once_with_the_host_spec() {
     assert_eq!(plan_exit(home.path()), Some(0));
 }
 
+/// A module both files require. The module's result passes through
+/// it, so the host file can branch on it.
+const SHARED: &str = "local held = {}\n\
+     return {\n  put = function(r) held.r = r end,\n  get = function() return held.r end,\n}\n";
+
 /// `--only` scopes the identity by the declaration it resolves to.
 /// Under the module's name the key stands, the module's result reads
 /// that nothing moved, and the branch on it is taken in neither pass.
-/// Under the host's name the key is written once. Each apply's
-/// `--verify` passes.
+/// Under the host's name the key is written once, and the module's
+/// result reads the host's verdict in both passes: a branch in the
+/// host file on it is taken. Each apply's `--verify` passes.
 #[test]
 fn only_scopes_an_overridden_key_by_its_winner() {
-    let module = "local r = niwa.dock { autohide = true }\n\
+    let module = "local shared = require(\"@self/modules/shared\")\n\
+         local r = niwa.dock { autohide = true }\n\
+         shared.put(r)\n\
          if r.changed then\n  niwa.file(\"~/.branched\", { content = \"x\" })\nend\n\
          niwa.file(\"~/.plain\", { content = \"x\" })\n";
-    let host = "niwa.dock { autohide = false }\nniwa.file(\"~/.hostfile\", { content = \"x\" })\n";
+    let host = "local shared = require(\"@self/modules/shared\")\n\
+         niwa.dock { autohide = false }\n\
+         niwa.file(\"~/.hostfile\", { content = \"x\" })\n\
+         if shared.get().changed then\n  niwa.file(\"~/.host-branched\", { content = \"x\" })\nend\n";
 
     let home = overriding(module, host, false);
+    write(home.path(), "modules/shared.luau", SHARED);
     applied_with(home.path(), &["--only", "desktop", "--verify"]);
     assert_eq!(autohide(home.path()), None);
     assert!(!home.path().join(".branched").exists());
@@ -389,11 +423,16 @@ fn only_scopes_an_overridden_key_by_its_winner() {
     let again = applied_with(home.path(), &["--only", "desktop"]);
     assert!(again.contains("nothing to do"), "{again}");
 
+    // The module's value is in place, so the module's own spec reads
+    // in sync, while the host's reads a change.
     let home = overriding(module, host, false);
+    write(home.path(), "modules/shared.luau", SHARED);
+    set_autohide(home.path(), true);
     applied_with(home.path(), &["--only", "testbox", "--verify"]);
     assert_eq!(autohide(home.path()), Some(false));
     assert_eq!(autohide_writes(home.path()), 1);
     assert!(home.path().join(".hostfile").is_file());
+    assert!(home.path().join(".host-branched").is_file());
     assert!(!home.path().join(".branched").exists());
     assert!(!home.path().join(".plain").exists());
 }
@@ -421,26 +460,9 @@ fn no_privileged_holds_an_overridden_privileged_run_once() {
     assert_eq!(runs(home.path()), 0);
 }
 
-/// The quiet pass resolves the key to the host's declaration. When the
-/// pass that acts never makes that declaration, the key still resolves
-/// to it, in both passes, and it is written once.
-#[test]
-fn an_override_the_acting_pass_does_not_repeat_still_resolves() {
-    let home = overriding(
-        "niwa.dock { autohide = true }\n",
-        "local seen = niwa.file(\"~/.seen\", { content = \"x\" })\n\
-         if not seen.changed then\n  niwa.dock { autohide = false }\nend\n",
-        false,
-    );
-    applied(home.path());
-    assert_eq!(autohide(home.path()), Some(false));
-    assert_eq!(plan_exit(home.path()), Some(0));
-    assert!(applied(home.path()).contains("nothing to do"));
-    assert_eq!(autohide_writes(home.path()), 1);
-}
-
-/// A module declaration only the passes that read results make reads
-/// the host's result, so the command behind it runs once.
+/// The quiet pass names the host's declaration as the winner. A module
+/// declaration only the passes that read results make loses to it and
+/// reads the host's verdict, so the command behind it runs once.
 #[test]
 fn a_declaration_the_quiet_pass_never_makes_reads_the_winner() {
     let home = overriding(
@@ -460,27 +482,55 @@ fn a_declaration_the_quiet_pass_never_makes_reads_the_winner() {
     assert_eq!(plan_exit(home.path()), Some(0));
 }
 
-/// A host value built from a result field is read as the quiet pass
-/// reads it, where every result says nothing changed. Both passes
-/// write that value, once.
+/// A declaration after the host's, of the key the host wins, reads the
+/// plan's verdict for the host's declaration in the execute pass too.
+/// There the host's value has already landed, so a fresh comparison
+/// would read that nothing changes.
 #[test]
-fn a_winner_built_from_a_result_lands_as_the_quiet_pass_reads_it() {
-    let home = overriding(
-        "niwa.dock { autohide = true }\n",
-        "local seen = niwa.file(\"~/.seen\", { content = \"x\" })\n\
-         niwa.dock { autohide = seen.changed }\n",
-        false,
+fn a_declaration_after_the_host_reads_the_plan_answer() {
+    let home = tempfile::tempdir().unwrap();
+    write(
+        home.path(),
+        "hosts/testbox.luau",
+        &config("niwa.dock { autohide = false }\n"),
     );
-    applied(home.path());
+    write(
+        home.path(),
+        "init.luau",
+        &config(
+            "niwa.host()\nlocal seen = niwa.file(\"~/.seen\", { content = \"x\" })\n\
+             if seen.changed then\n  local d = niwa.dock { autohide = true }\n  \
+             niwa.file(\"~/.late-\" .. tostring(d.changed), { content = \"x\" })\nend\n",
+        ),
+    );
+    let bin = home.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for tool in ["scutil", "killall"] {
+        let body = if tool == "scutil" {
+            "echo testbox"
+        } else {
+            "true"
+        };
+        let path = bin.join(tool);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        std::fs::set_permissions(&path, permissions).unwrap();
+    }
+    let plan = stdout(&with_stubs(home.path(), &["plan"]));
+    assert!(plan.contains(".late-true"), "{plan}");
+    let output = applied_with(home.path(), &["--verify"]);
+    assert!(output.contains("verified"), "{output}");
+    assert_eq!(made(home.path(), ".late-"), [".late-true"]);
     assert_eq!(autohide(home.path()), Some(false));
-    assert_eq!(plan_exit(home.path()), Some(0));
     assert_eq!(autohide_writes(home.path()), 1);
 }
 
 /// An override only the plan pass sees, because the host declares the
-/// key only when a result reads changed. The module's declaration
-/// answers with the verdict the plan pass gave it, and the key is
-/// written once.
+/// key only when a result reads changed. The quiet pass names no
+/// winner, so the module's declaration answers with its own verdict in
+/// the plan pass, and with that verdict again in the execute pass. The
+/// key is written once.
 #[test]
 fn an_override_only_the_plan_pass_sees_keeps_the_plan_answer() {
     let home = overriding(
@@ -499,10 +549,12 @@ fn an_override_only_the_plan_pass_sees_keeps_the_plan_answer() {
     assert_eq!(autohide_writes(home.path()), 1);
 }
 
-/// The pass before the plan asks the machine nothing the plan pass
-/// does not already ask, runs no command, and prints nothing: the
-/// machine's name is read once, a custom check's command runs once,
-/// and a line the config prints appears once.
+/// The pass before the plan asks the machine nothing and prints
+/// nothing: the machine's name is read once, and a line the config
+/// prints appears once. A custom check runs where the plan pass
+/// declares the resource, with the module's spec and then with the
+/// host's at the module's place, and with the host's spec at the
+/// host's place, where the run already holds the answer.
 #[test]
 fn the_plan_asks_the_machine_once_and_prints_once() {
     let home = overriding(
@@ -527,7 +579,7 @@ fn the_plan_asks_the_machine_once_and_prints_once() {
     assert_eq!(logged(home.path(), "scutil.log"), 1);
     assert_eq!(
         std::fs::read_to_string(home.path().join("count.log")).unwrap(),
-        "host\n"
+        "module\nhost\n"
     );
     assert_eq!(stdout(&plan).matches("config loaded").count(), 1);
 }
@@ -579,4 +631,347 @@ fn the_screens_tell_one_story_about_an_override() {
     let undone = with_stubs(home.path(), &["undo", "--yes"]);
     assert_eq!(undone.status.code(), Some(0), "{}", stderr(&undone));
     assert_eq!(autohide(home.path()), None);
+}
+
+/// The host's value is built from a result that changes on every
+/// apply. The quiet pass reads every result as unchanged, so it reads
+/// the host's value equal to the module's and names no override. Each
+/// apply writes the key at most once, and after the first it holds.
+#[test]
+fn a_host_value_the_quiet_pass_reads_as_the_modules_is_written_once() {
+    let home = overriding(
+        "niwa.dock { autohide = false }\n",
+        "local p = niwa.run('/usr/bin/true', { unless = false })\n\
+         niwa.dock { autohide = p.changed }\n",
+        false,
+    );
+    for round in 1..=3 {
+        let before = autohide_writes(home.path());
+        applied(home.path());
+        assert!(
+            autohide_writes(home.path()) - before <= 1,
+            "apply {round} wrote the key twice"
+        );
+    }
+    assert_eq!(autohide_writes(home.path()), 1);
+    assert_eq!(autohide(home.path()), Some(true));
+    assert_eq!(dock_restarts(home.path()), 1);
+}
+
+/// A command between the module's declaration and the host file reads
+/// the key as the machine stands there: the host's value lands at the
+/// host's place, after the command.
+#[test]
+fn a_command_between_the_module_and_the_host_reads_the_machine_as_it_stood() {
+    let home = home(
+        "niwa.dock { autohide = true }\n",
+        "niwa.run('/usr/bin/plutil -extract autohide raw \"$HOME/Library/Preferences/com.apple.dock.plist\" \
+         >>\"$HOME/seen.log\" 2>/dev/null || echo none >>\"$HOME/seen.log\"', { unless = false })\n",
+        "niwa.dock { autohide = false }\n",
+    );
+    applied(home.path());
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("seen.log")).unwrap(),
+        "none\n"
+    );
+    assert_eq!(autohide(home.path()), Some(false));
+}
+
+/// A custom kind that copies a file. Its check reads the copy.
+const COPY_KIND: &str = "return niwa.resource(\"probe.copy\", {\n\
+  check = function(h, s)\n\
+    return h.exec(\"/bin/cat \\\"$HOME/out-\" .. s.name .. \"\\\" 2>/dev/null\").stdout == s.want\n\
+  end,\n\
+  apply = function(h, s)\n\
+    h.exec(\"/bin/cat \\\"$HOME/\" .. s.from .. \"\\\" >\\\"$HOME/out-\" .. s.name .. \"\\\" 2>/dev/null\")\n\
+  end,\n\
+  describe = function(s) return \"copy \" .. s.from end,\n\
+  reverse = false,\n\
+})\n";
+
+/// The host's spec of a custom resource reads a file the init declares
+/// between the module and the host file. The handlers run at the
+/// host's place, after the file exists, so the first apply does what
+/// its plan promised.
+#[test]
+fn a_custom_winner_runs_after_the_file_it_reads() {
+    let home = home(
+        "local copy = require(\"@self/modules/kinds\")\n\
+         copy { name = \"t\", from = \"module-src\", want = \"m\" }\n",
+        "niwa.file(\"~/host-src\", { content = \"hello\" })\n",
+        "local copy = require(\"@self/modules/kinds\")\n\
+         copy { name = \"t\", from = \"host-src\", want = \"hello\" }\n",
+    );
+    write(home.path(), "modules/kinds.luau", &config(COPY_KIND));
+    applied(home.path());
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("out-t")).unwrap(),
+        "hello"
+    );
+    assert_eq!(plan_exit(home.path()), Some(0));
+}
+
+/// The host's command fails. The apply stops at the host's place, and
+/// what the config declares before it, between the module and the
+/// host file, is applied.
+#[test]
+fn a_failing_winner_stops_the_apply_where_the_host_declares_it() {
+    let home = home(
+        "niwa.run('/usr/bin/false', { unless = false })\n",
+        "niwa.file(\"~/.between\", { content = \"x\" })\n",
+        "niwa.run('/usr/bin/false', { unless = false, timeout = \"1m\" })\n",
+    );
+    let output = apply_output(home.path(), &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert!(home.path().join(".between").is_file());
+    let screen = format!("{}{}", stdout(&output), stderr(&output));
+    assert!(
+        screen.contains("1 change applied · 1 not reached"),
+        "{screen}"
+    );
+}
+
+/// The host's value is built from `present` of an optional command
+/// that always fails. The quiet pass reads `present` as true, and every
+/// real pass reads it as false. The key holds what the real passes
+/// declare, written once.
+#[test]
+fn a_host_value_built_from_present_lands_as_the_real_passes_declare_it() {
+    let home = overriding(
+        "niwa.dock { autohide = false }\n",
+        "local p = niwa.run('/usr/bin/false', { unless = false, optional = true })\n\
+         niwa.dock { autohide = p.present }\n",
+        false,
+    );
+    applied(home.path());
+    assert_eq!(autohide(home.path()), Some(false));
+    applied(home.path());
+    assert_eq!(autohide(home.path()), Some(false));
+    assert_eq!(autohide_writes(home.path()), 1);
+}
+
+/// The host's value is built from `changed`, which the first apply
+/// reads as true and every later one as false. Each apply writes what
+/// its own passes declare, once, and the plan then empties.
+#[test]
+fn a_host_value_built_from_changed_lands_as_each_apply_declares_it() {
+    let home = overriding(
+        "niwa.dock { autohide = true }\n",
+        "local seen = niwa.file(\"~/.seen\", { content = \"x\" })\n\
+         niwa.dock { autohide = seen.changed }\n",
+        false,
+    );
+    applied(home.path());
+    assert_eq!(autohide(home.path()), Some(true));
+    assert_eq!(autohide_writes(home.path()), 1);
+    applied(home.path());
+    assert_eq!(autohide(home.path()), Some(false));
+    assert_eq!(autohide_writes(home.path()), 2);
+    assert_eq!(plan_exit(home.path()), Some(0));
+}
+
+/// The host declares the key only when a result reads unchanged, which
+/// the quiet pass always reads and the first apply does not. The first
+/// apply writes the module's value, the only one its passes declare.
+/// The second writes the host's. Each writes once.
+#[test]
+fn a_host_declaration_the_first_apply_does_not_make_lands_on_the_next() {
+    let home = overriding(
+        "niwa.dock { autohide = true }\n",
+        "local seen = niwa.file(\"~/.seen\", { content = \"x\" })\n\
+         if not seen.changed then\n  niwa.dock { autohide = false }\nend\n",
+        false,
+    );
+    applied(home.path());
+    assert_eq!(autohide(home.path()), Some(true));
+    assert_eq!(autohide_writes(home.path()), 1);
+    applied(home.path());
+    assert_eq!(autohide(home.path()), Some(false));
+    assert_eq!(autohide_writes(home.path()), 2);
+    assert_eq!(plan_exit(home.path()), Some(0));
+    assert!(applied(home.path()).contains("nothing to do"));
+}
+
+/// `niwa.host()` runs only when a result reads unchanged. The first
+/// apply loads no host file and writes the module's value; the second
+/// loads it and writes the host's.
+#[test]
+fn a_conditional_host_call_lands_on_the_apply_that_makes_it() {
+    let home = home(
+        "niwa.dock { autohide = true }\n",
+        "",
+        "niwa.dock { autohide = false }\n",
+    );
+    write(
+        home.path(),
+        "init.luau",
+        &config(
+            "require(\"@self/modules/desktop\")\n\
+             local seen = niwa.file(\"~/.seen\", { content = \"x\" })\n\
+             if not seen.changed then niwa.host() end\n",
+        ),
+    );
+    applied(home.path());
+    assert_eq!(autohide(home.path()), Some(true));
+    applied(home.path());
+    assert_eq!(autohide(home.path()), Some(false));
+    assert_eq!(autohide_writes(home.path()), 2);
+}
+
+/// The host's declaration sits in a `niwa.once` body. The quiet pass
+/// runs the body on every run; the real passes run it on the first
+/// apply only. Each apply writes what its own passes declare, once:
+/// the host's value, then the module's.
+#[test]
+fn a_host_declaration_inside_once_lands_on_the_apply_that_runs_it() {
+    let home = overriding(
+        "niwa.dock { autohide = true }\n",
+        "niwa.once(\"host-dock\", function()\n  niwa.dock { autohide = false }\nend)\n",
+        false,
+    );
+    applied(home.path());
+    assert_eq!(autohide(home.path()), Some(false));
+    applied(home.path());
+    assert_eq!(autohide(home.path()), Some(true));
+    assert_eq!(autohide_writes(home.path()), 2);
+    assert!(applied(home.path()).contains("nothing to do"));
+    assert_eq!(autohide_writes(home.path()), 2);
+}
+
+/// A config that raises an error only when a result reads unchanged,
+/// and one whose conflict appears only then. The quiet pass reads every
+/// result as unchanged and fails on both. The run goes on without it:
+/// the plan lists the change and the apply makes it.
+#[test]
+fn a_config_that_fails_only_in_the_quiet_pass_plans_and_applies_as_before() {
+    let fails = home(
+        "niwa.dock { autohide = true }\n",
+        "local f = niwa.file(\"~/.f\", { content = \"x\" })\n\
+         if not f.changed then error(\"only when unchanged\") end\n",
+        "niwa.dock { autohide = false }\n",
+    );
+    let conflicts = home(
+        "niwa.dock { autohide = true }\n\
+         local f = niwa.file(\"~/.f\", { content = \"x\" })\n\
+         if not f.changed then require(\"@self/modules/other\") end\n",
+        "",
+        "niwa.dock { autohide = false }\n",
+    );
+    write(
+        conflicts.path(),
+        "modules/other.luau",
+        &config("niwa.dock { tilesize = 48, autohide = false }\n"),
+    );
+    for home in [fails, conflicts] {
+        let plan = with_stubs(home.path(), &["plan"]);
+        assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+        applied(home.path());
+        assert!(home.path().join(".f").is_file());
+        assert_eq!(autohide(home.path()), Some(false));
+    }
+}
+
+/// The config runs twice in a plan, and each run has its own time
+/// limit. A config that takes more than half the limit plans, though
+/// the two runs together take more than the limit. One that takes more
+/// than the limit fails once, with one message.
+#[test]
+fn the_time_limit_holds_each_run_of_the_config_alone() {
+    let spin = |seconds: &str| {
+        let home = tempfile::tempdir().unwrap();
+        write(
+            home.path(),
+            "init.luau",
+            &config(&format!(
+                "local t = os.clock()\nwhile os.clock() - t < {seconds} do end\n\
+                 niwa.file(\"~/.f\", {{ content = \"x\" }})\n"
+            )),
+        );
+        let output = command(home.path())
+            .args(["plan"])
+            .env("NIWA_SCRIPT_CAP", "3s")
+            .output()
+            .unwrap();
+        (output.status.code(), stderr(&output))
+    };
+    let (code, error) = spin("1.6");
+    assert_eq!(code, Some(2), "{error}");
+    let (code, error) = spin("4");
+    assert_eq!(code, Some(1), "{error}");
+    assert_eq!(
+        error.matches("ran past its time limit").count(),
+        1,
+        "{error}"
+    );
+}
+
+/// A known limit: the module's result in the execute pass is the
+/// plan's verdict for the host's declaration, not what the host's
+/// declaration then did. Here the host's optional formula fails to
+/// install: the host's result reads failed, and the module's still
+/// reads the change the plan predicted.
+#[test]
+fn a_loser_reads_the_plan_prediction_when_the_winner_fails() {
+    let record = |prefix: &str| {
+        format!(
+            "niwa.file(\"~/.{prefix}-\" .. tostring(r.changed) .. \"-\" .. tostring(r.failed), {{ content = \"x\" }})\n"
+        )
+    };
+    let home = overriding(
+        &format!("local r = niwa.brew.formula \"nope\"\n{}", record("m")),
+        &format!(
+            "local r = niwa.brew.formula {{ name = \"nope\", optional = true }}\n{}",
+            record("h")
+        ),
+        false,
+    );
+    applied(home.path());
+    assert_eq!(
+        [made(home.path(), ".m-"), made(home.path(), ".h-")].concat(),
+        [".m-true-false", ".h-false-true"]
+    );
+}
+
+/// A known limit: the host declares the key only when a result reads
+/// changed, which the quiet pass never reads. The quiet pass names no
+/// winner, so the module's declaration answers with its own verdict,
+/// and a command behind it runs on every apply while the key holds the
+/// host's value.
+#[test]
+fn a_host_declaration_behind_a_changed_result_keeps_the_command_running() {
+    let home = overriding(
+        COMMAND_BEHIND_THE_KEY,
+        "local p = niwa.run('/usr/bin/true', { unless = false })\n\
+         if p.changed then\n  niwa.dock { autohide = false }\nend\n",
+        false,
+    );
+    set_autohide(home.path(), false);
+    for round in 1..=3 {
+        applied(home.path());
+        assert_eq!(runs(home.path()), round);
+        assert_eq!(plan_exit(home.path()), Some(2));
+    }
+    assert_eq!(autohide_writes(home.path()), 0);
+}
+
+/// A known limit: the quiet pass reads the host's value as true, built
+/// from `present`, and every real pass declares false, the module's
+/// own value. The module's declaration answers with the verdict for
+/// the value the quiet pass read, which never lands, so a command
+/// behind it runs on every apply.
+#[test]
+fn a_command_behind_a_key_the_quiet_pass_reads_wrong_runs_every_apply() {
+    let home = overriding(
+        "local dock = niwa.dock { autohide = false }\n\
+         if dock.changed then\n  niwa.run('echo ran >>\"$HOME/runs.log\"')\nend\n",
+        "local p = niwa.run('/usr/bin/false', { unless = false, optional = true })\n\
+         niwa.dock { autohide = p.present }\n",
+        false,
+    );
+    for round in 1..=3 {
+        applied(home.path());
+        assert_eq!(runs(home.path()), round);
+    }
+    assert_eq!(autohide(home.path()), Some(false));
+    assert_eq!(autohide_writes(home.path()), 1);
 }

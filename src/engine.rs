@@ -10,7 +10,7 @@
 //! is always the truth and never a guess.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::apply::{Outcome, perform};
@@ -24,10 +24,15 @@ use crate::paths::Paths;
 use crate::plan::compare;
 
 pub enum Mode {
-    /// Read the machine, predict results, change nothing. `only` and
-    /// `skip_privileged` name what the execute pass will hold, so an
-    /// overridden identity answers here as it will answer there.
+    /// Read the machine, predict results, change nothing.
     Plan {
+        /// The host declaration that wins each identity, as a quiet
+        /// run of the config before this pass found it. A host file
+        /// loads after the modules, so this pass meets a module's
+        /// declaration before the host's.
+        winners: HashMap<Identity, Declaration>,
+        /// What the execute pass will hold: one unit by name, and
+        /// privileged work.
         only: Option<String>,
         skip_privileged: bool,
     },
@@ -42,25 +47,23 @@ pub enum Mode {
         /// Identities the person passed over in the interactive
         /// walk; they stand as they are, this run.
         declined: std::collections::HashSet<String>,
+        /// Declarations a host file overrides, with the plan pass's
+        /// verdict for each. The plan resolved their identities to the
+        /// host's spec, so this pass leaves them as they stand. Each
+        /// answers the config as the plan pass answered it, so a branch
+        /// on its result goes the way it went in the plan. The list
+        /// holds only what the plan pass declared. A declaration that
+        /// only this pass makes is not in it, and this pass settles it
+        /// like any other.
+        overridden: Vec<crate::model::action::Item>,
+        /// Declarations the plan pass answered with the verdict of
+        /// the host declaration that wins their identity, each with
+        /// that verdict. Each answers this pass with it again, so the
+        /// config takes the branches it took in the plan. Whether it
+        /// writes is still the plan's fold. The answer is the plan's
+        /// prediction of what the winner does, not what it then did.
+        answered: Vec<crate::model::action::Item>,
     },
-}
-
-/// Where a declaration stands before it settles.
-enum Stand {
-    /// Its identity already settled this pass, or the plan kept it:
-    /// the answer is known.
-    Answered(Truth),
-    /// Its identity already settled into the waiting batch.
-    Pending,
-    /// It settles now, as this declaration: its own, or its winner.
-    As(Declaration),
-}
-
-/// Where a custom resource stands: answered, or to settle through its
-/// kind's handlers as this declaration.
-pub enum Custom {
-    Answered(Truth),
-    Settle(Declaration),
 }
 
 /// What a settled resource tells the config: the truth behind the
@@ -99,19 +102,12 @@ pub struct Engine {
     apply_id: Option<u64>,
     batch: RefCell<Vec<Pending>>,
     truths: RefCell<HashMap<Identity, Truth>>,
-    /// The declaration each identity resolves to.
-    winners: HashMap<Identity, Declaration>,
-    /// The identities a host file overrides. This pass adds any whose
-    /// overridden declaration only it makes.
-    overridden: RefCell<HashSet<Identity>>,
-    /// What the plan pass settled as its own, with its verdicts.
-    kept: Vec<crate::model::action::Item>,
-    /// Identities whose winner is a host declaration and that settled
-    /// this pass. Each settles once; `truths` holds the answer.
-    settled: RefCell<HashSet<Identity>>,
     /// Planned actions by identity, in declaration order, for the
     /// plan verb's screen.
     items: RefCell<Vec<(Declaration, Action)>>,
+    /// Plan mode: the declarations answered with the verdict of their
+    /// identity's host winner, each with that verdict.
+    answered: RefCell<Vec<(Declaration, Action)>>,
     /// How many resources changed so far, for the failure screen's
     /// "applied · not reached" honesty.
     changed: RefCell<usize>,
@@ -152,7 +148,6 @@ impl Engine {
     /// resolves today — the exact drift the lockfile exists to stop.
     pub fn new(
         mode: Mode,
-        resolution: crate::model::action::Resolution,
         paths: Paths,
         mut journal: Journal,
         screen: crate::out::Out,
@@ -170,11 +165,8 @@ impl Engine {
             apply_id,
             batch: RefCell::new(Vec::new()),
             truths: RefCell::new(HashMap::new()),
-            winners: resolution.winners,
-            overridden: RefCell::new(resolution.overridden),
-            kept: resolution.kept,
-            settled: RefCell::new(HashSet::new()),
             items: RefCell::new(Vec::new()),
+            answered: RefCell::new(Vec::new()),
             changed: RefCell::new(0),
             protected: RefCell::new(Vec::new()),
             restarts_pending: RefCell::new(Vec::new()),
@@ -240,23 +232,20 @@ impl Engine {
     /// in execute mode. Returns the truth for the result table, or
     /// `None` when the answer is deferred behind the batch barrier.
     pub fn settle(&self, declaration: &Declaration) -> Result<Option<Truth>, Error> {
-        let declaration = match self.stand(declaration) {
-            Stand::Answered(truth) => return Ok(Some(truth)),
-            Stand::Pending => return Ok(None),
-            Stand::As(declaration) => declaration,
-        };
-        let declaration = &declaration;
         match &self.mode {
             Mode::Plan { .. } => {
-                let action = {
+                let compared = |declaration: &Declaration| {
                     let journal = self.journal.borrow();
                     compare(declaration, &self.paths, &journal, &self.lock)
                 };
-                Ok(Some(self.planned(declaration, action)))
+                let action = compared(declaration);
+                let truth = truth_of(&action);
+                self.items.borrow_mut().push((declaration.clone(), action));
+                let answer = self.answer(declaration, |winner| Ok::<_, Error>(compared(winner)))?;
+                Ok(Some(answer.unwrap_or(truth)))
             }
             Mode::Execute { force, .. } => {
                 if let Some(held) = self.gate(declaration) {
-                    self.remember(&declaration.identity, &held);
                     return Ok(Some(held));
                 }
                 if batchable(&declaration.identity.kind) {
@@ -273,7 +262,7 @@ impl Engine {
                         declaration: declaration.clone(),
                         optional: declaration.is_optional(),
                     });
-                    return Ok(None);
+                    return Ok(self.answered(declaration));
                 }
                 // Program order: anything else lands only after the
                 // pending packages do.
@@ -283,88 +272,62 @@ impl Engine {
                 if truth.changed {
                     self.tick(1);
                 }
-                self.remember(&declaration.identity, &truth);
-                Ok(Some(truth))
+                Ok(Some(self.answered(declaration).unwrap_or(truth)))
             }
         }
     }
 
-    /// Where a declaration stands. An identity whose winner is a host
-    /// declaration settles once in a pass, and every later declaration
-    /// of it answers with that result. An overridden identity settles
-    /// as its winner, wherever the pass first declares it, so the
-    /// module's place is where the host's spec lands. A declaration
-    /// the plan kept answers with the plan's verdict for it.
-    fn stand(&self, declaration: &Declaration) -> Stand {
-        let identity = &declaration.identity;
-        // Kept declarations that share an identity and a place share a
-        // spec, or the conflict lint refused the run. Each answers
-        // with the first verdict kept there. For a built-in kind that
-        // is the verdict they all had. A custom kind whose check keeps
-        // state can give two at one place.
-        if let Some(item) = self.kept.iter().find(|item| {
-            item.declaration.identity == *identity
-                && item.declaration.provenance == declaration.provenance
-        }) {
-            return Stand::Answered(truth_of(&item.action));
-        }
-        if self.settled.borrow().contains(identity) {
-            return self
-                .truths
-                .borrow()
-                .get(identity)
-                .map_or(Stand::Pending, |truth| Stand::Answered(truth.clone()));
-        }
-        let Some(winner) = self
-            .winners
-            .get(identity)
-            .filter(|winner| winner.unit.is_host())
-        else {
-            return Stand::As(declaration.clone());
-        };
-        self.settled.borrow_mut().insert(identity.clone());
-        // A declaration the earlier pass never made can still be
-        // overridden: the winner already says so.
-        if !declaration.unit.is_host() && declaration.spec != winner.spec {
-            self.overridden.borrow_mut().insert(identity.clone());
-        }
-        if self.overridden.borrow().contains(identity) {
-            Stand::As(winner.clone())
-        } else {
-            Stand::As(declaration.clone())
-        }
-    }
-
-    /// Keep the answer of an identity that settles once, for the
-    /// declarations of it still to come.
-    fn remember(&self, identity: &Identity, truth: &Truth) {
-        if self.settled.borrow().contains(identity) {
-            self.truths
-                .borrow_mut()
-                .insert(identity.clone(), truth.clone());
-        }
-    }
-
-    /// Plan mode: list the verdict and answer the config. An
-    /// overridden identity the execute pass will hold answers as that
-    /// pass will: nothing moved.
-    fn planned(&self, declaration: &Declaration, action: Action) -> Truth {
-        let mut truth = truth_of(&action);
-        self.items.borrow_mut().push((declaration.clone(), action));
-        if let Mode::Plan {
+    /// Plan mode: a declaration whose identity a host declaration wins
+    /// with another spec answers with that winner's verdict, which
+    /// `verdict` gives. That verdict changes nothing and lists no item.
+    /// When the execute pass will hold the winner, the answer is that
+    /// nothing moved. The execute pass answers the declaration with
+    /// what this returns. `None` means the declaration answers with its
+    /// own verdict.
+    pub fn answer<E>(
+        &self,
+        declaration: &Declaration,
+        verdict: impl FnOnce(&Declaration) -> Result<Action, E>,
+    ) -> Result<Option<Truth>, E> {
+        let Mode::Plan {
+            winners,
             only,
             skip_privileged,
         } = &self.mode
-            && self.overridden.borrow().contains(&declaration.identity)
-            && (only
-                .as_deref()
-                .is_some_and(|only| !declaration.unit.is_named(only))
-                || (*skip_privileged && declaration.privileged))
-        {
-            truth = Truth::UNCHANGED;
-        }
-        self.remember(&declaration.identity, &truth);
-        truth
+        else {
+            return Ok(None);
+        };
+        let Some(winner) = winners
+            .get(&declaration.identity)
+            .filter(|winner| winner.spec != declaration.spec)
+        else {
+            return Ok(None);
+        };
+        let held = only
+            .as_deref()
+            .is_some_and(|only| !winner.unit.is_named(only))
+            || (*skip_privileged && winner.privileged);
+        let action = if held {
+            Action::InSync
+        } else {
+            verdict(winner)?
+        };
+        let truth = truth_of(&action);
+        self.answered
+            .borrow_mut()
+            .push((declaration.clone(), action));
+        Ok(Some(truth))
+    }
+
+    /// Execute mode: what the plan pass answered this declaration with
+    /// its winner's verdict. Declarations that share an identity and a
+    /// place share a spec, or the conflict lint refused the run, so the
+    /// first match is the answer they all had.
+    fn answered(&self, declaration: &Declaration) -> Option<Truth> {
+        let Mode::Execute { answered, .. } = &self.mode else {
+            return None;
+        };
+        find(answered, declaration).map(|item| truth_of(&item.action))
     }
 
     /// Is this pass predicting rather than acting?
@@ -413,52 +376,67 @@ impl Engine {
     /// A custom kind settles through its own Lua handlers: the API
     /// layer runs `check` and `apply` and reports back; the engine
     /// owns privilege, program order, the journal, and the plan
-    /// screen. `Settle` names the declaration the handlers act on,
-    /// which is the winner when a host file overrides the identity.
-    pub fn custom_gate(&self, declaration: &Declaration) -> Result<Custom, Error> {
-        let declaration = match self.stand(declaration) {
-            Stand::Answered(truth) => return Ok(Custom::Answered(truth)),
-            Stand::Pending => return self.resolve(&declaration.identity).map(Custom::Answered),
-            Stand::As(declaration) => declaration,
-        };
-        if let Mode::Execute { .. } = &self.mode {
-            if let Some(held) = self.gate(&declaration) {
-                self.remember(&declaration.identity, &held);
-                return Ok(Custom::Answered(held));
+    /// screen. `None` means proceed to the handlers; a truth means
+    /// the resource settled without running them.
+    pub fn custom_gate(&self, declaration: &Declaration) -> Result<Option<Truth>, Error> {
+        match &self.mode {
+            Mode::Plan { .. } => Ok(None),
+            Mode::Execute { .. } => {
+                if let Some(held) = self.gate(declaration) {
+                    return Ok(Some(held));
+                }
+                // Program order: pending packages land first.
+                self.flush()?;
+                Ok(None)
             }
-            // Program order: pending packages land first.
-            self.flush()?;
         }
-        Ok(Custom::Settle(declaration))
     }
 
-    /// The gauntlet every executing resource passes. Outside the
-    /// person's choice — declined in the walk, or another module under
-    /// `--only` — nothing moves and the result reads as the machine
-    /// stands. Privileged work under `--no-privileged` is counted and
-    /// named, never attempted without rights. `None` means proceed.
+    /// The gauntlet every executing resource passes. Declined in the
+    /// walk, nothing moves and the result reads as the machine stands.
+    /// Overridden by a host file, nothing moves and the result reads
+    /// as the plan pass answered it. Under another module's `--only`,
+    /// nothing moves, and the result reads as the machine stands unless
+    /// the plan pass answered it with its winner's verdict. Privileged
+    /// work under `--no-privileged` is counted and named, never
+    /// attempted without rights, and reads the same way. `None` means
+    /// proceed.
     fn gate(&self, declaration: &Declaration) -> Option<Truth> {
         let Mode::Execute {
             skip_privileged,
             only,
             declined,
+            overridden,
             ..
         } = &self.mode
         else {
             return None;
         };
-        if declined.contains(&declaration.identity.to_string())
-            || only
-                .as_deref()
-                .is_some_and(|only| !declaration.unit.is_named(only))
-        {
+        if declined.contains(&declaration.identity.to_string()) {
             return Some(Truth::UNCHANGED);
+        }
+        let answered = self.answered(declaration);
+        // Declarations that share an identity and a place share a
+        // spec, or the conflict lint refused the run. A built-in
+        // kind's verdict depends on the spec and on state the plan
+        // pass does not change, so for a built-in kind the first
+        // match gives the verdict they all had. A custom kind whose
+        // check keeps state can give two verdicts at one place, and
+        // each declaration there answers with the first.
+        if let Some(item) = find(overridden, declaration) {
+            return Some(answered.unwrap_or_else(|| truth_of(&item.action)));
+        }
+        if only
+            .as_deref()
+            .is_some_and(|only| !declaration.unit.is_named(only))
+        {
+            return Some(answered.unwrap_or(Truth::UNCHANGED));
         }
         if *skip_privileged && declaration.privileged {
             self.privileged_skipped
                 .borrow_mut()
                 .push(declaration.identity.to_string());
-            return Some(Truth::UNCHANGED);
+            return Some(answered.unwrap_or(Truth::UNCHANGED));
         }
         None
     }
@@ -478,7 +456,9 @@ impl Engine {
                 detail: describe.to_string(),
             }
         };
-        self.planned(declaration, action)
+        let truth = truth_of(&action);
+        self.items.borrow_mut().push((declaration.clone(), action));
+        truth
     }
 
     /// Execute mode: record what the kind's apply did. The journal
@@ -508,14 +488,12 @@ impl Engine {
             *self.changed.borrow_mut() += 1;
             self.tick(1);
         }
-        let truth = Truth {
+        Ok(self.answered(declaration).unwrap_or(Truth {
             changed,
             present: true,
             failed: false,
             version: None,
-        };
-        self.remember(&declaration.identity, &truth);
-        Ok(truth)
+        }))
     }
 
     /// Run the pending package batch as one installer invocation per
@@ -695,18 +673,23 @@ impl Engine {
     }
 
     /// The plan pass's items, in declaration order, and the
-    /// identities it found a host file overrides.
-    pub fn into_parts(self) -> (Vec<crate::model::action::Item>, HashSet<Identity>) {
-        let items = self
-            .items
-            .into_inner()
-            .into_iter()
-            .map(|(declaration, action)| crate::model::action::Item {
-                declaration,
-                action,
-            })
-            .collect();
-        (items, self.overridden.into_inner())
+    /// declarations it answered with their winner's verdict.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Vec<crate::model::action::Item>,
+        Vec<crate::model::action::Item>,
+    ) {
+        let items = |list: RefCell<Vec<(Declaration, Action)>>| {
+            list.into_inner()
+                .into_iter()
+                .map(|(declaration, action)| crate::model::action::Item {
+                    declaration,
+                    action,
+                })
+                .collect()
+        };
+        (items(self.items), items(self.answered))
     }
 
     /// Close an execute pass: run whatever the batch still holds,
@@ -833,6 +816,17 @@ fn humanize(seconds: u64) -> String {
         90..=5_399 => format!("{}m", seconds.div_ceil(60)),
         _ => format!("{}h", seconds / 3600),
     }
+}
+
+/// The item a list holds for this declaration, by identity and place.
+fn find<'a>(
+    items: &'a [crate::model::action::Item],
+    declaration: &Declaration,
+) -> Option<&'a crate::model::action::Item> {
+    items.iter().find(|item| {
+        item.declaration.identity == declaration.identity
+            && item.declaration.provenance == declaration.provenance
+    })
 }
 
 const fn truth_of(action: &Action) -> Truth {
