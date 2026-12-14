@@ -19,7 +19,7 @@ fn update(out: &Out, name: Option<&str>) -> Result<ExitCode, Error> {
     // The lockfile and the module cache are shared state: one update
     // at a time, like every mutation.
     let _lock = crate::apply::Lock::take(&paths.state)?;
-    let analysis = super::run_pass(&paths, None)?;
+    let analysis = super::run_pass(&paths, None, &crate::facts::Facts::gather(&paths))?;
     let mut lock = Lockfile::load(&paths)?;
     let mut rows: Vec<(Mark, String, String)> = Vec::new();
     let wanted = |key: &str| name.is_none_or(|name| key.contains(name));

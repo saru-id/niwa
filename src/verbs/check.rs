@@ -39,7 +39,7 @@ pub fn run(out: &Out, notify: bool, upstream: bool) -> ExitCode {
 
 fn check(out: &Out, notify: bool, upstream: bool) -> Result<ExitCode, Error> {
     let paths = Paths::resolve()?;
-    let analysis = super::run_pass(&paths, None)?;
+    let analysis = super::run_pass(&paths, None, &crate::facts::Facts::gather(&paths))?;
     let line = format!(
         "{} · config is valid",
         count(analysis.effective.len(), "resource")

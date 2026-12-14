@@ -104,7 +104,12 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
     )?);
     let prefetches = arm_progress(&engine, &paths, &intent, pending);
 
-    let run = super::run_pass(&paths, Some(Rc::clone(&engine))).and_then(|_| engine.finish());
+    let run = super::run_pass(
+        &paths,
+        Some(Rc::clone(&engine)),
+        &crate::facts::Facts::gather(&paths),
+    )
+    .and_then(|_| engine.finish());
     for handle in prefetches {
         let _ = handle.join();
     }

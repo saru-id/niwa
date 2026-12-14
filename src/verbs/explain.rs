@@ -16,7 +16,7 @@ pub fn run(out: &Out, target: &str) -> ExitCode {
 
 fn explain(out: &Out, target: &str) -> Result<ExitCode, Error> {
     let paths = Paths::resolve()?;
-    let analysis = super::run_pass(&paths, None)?;
+    let analysis = super::run_pass(&paths, None, &crate::facts::Facts::gather(&paths))?;
     let journal = Journal::load(&paths.state)?;
 
     let Some(identity) = find(&analysis.all, target) else {

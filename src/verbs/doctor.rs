@@ -32,7 +32,7 @@ fn doctor(out: &Out, deep: bool) -> Result<ExitCode, Error> {
     healthy &= archives_check(out, &paths, deep);
 
     // The config: loads, lints, gates.
-    let analysis = match super::run_pass(&paths, None) {
+    let analysis = match super::run_pass(&paths, None, &crate::facts::Facts::gather(&paths)) {
         Ok(analysis) => {
             out.result(Mark::Ok, "the config loads clean");
             Some(analysis)

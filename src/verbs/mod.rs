@@ -47,8 +47,13 @@ pub fn finish(
 
 /// One pass over the config: run it, lint conflicts, and require
 /// every `@self/` source to exist. Check passes no engine; plan and
-/// apply pass one in the mode they mean.
-pub fn run_pass(paths: &Paths, engine: Option<Rc<Engine>>) -> Result<Analysis, Error> {
+/// apply pass one in the mode they mean. The caller gathers the facts
+/// the config reads, so two passes can share one asking.
+pub fn run_pass(
+    paths: &Paths,
+    engine: Option<Rc<Engine>>,
+    facts: &crate::facts::Facts,
+) -> Result<Analysis, Error> {
     if !paths.config.join("init.luau").is_file() {
         return Err(Error::ConfigMissing {
             dir: paths.config.clone(),
@@ -60,12 +65,11 @@ pub fn run_pass(paths: &Paths, engine: Option<Rc<Engine>>) -> Result<Analysis, E
         paths: paths.clone(),
         engine,
     };
-    let facts = crate::facts::Facts::gather(paths);
     let limits = match &ctx.engine {
         Some(engine) if !engine.is_planning() => Limits::execute(),
         _ => Limits::default(),
     };
-    let runtime = Runtime::new(paths, &limits, |lua| crate::api::build(lua, &ctx, &facts))?;
+    let runtime = Runtime::new(paths, &limits, |lua| crate::api::build(lua, &ctx, facts))?;
     runtime.run_entry()?;
 
     let declarations = state.borrow().declarations.clone();
@@ -146,7 +150,8 @@ pub fn plan_pass(
         journal,
         out.clone(),
     )?);
-    let analysis = run_pass(paths, Some(Rc::clone(&engine)))?;
+    let facts = crate::facts::Facts::gather(paths);
+    let analysis = run_pass(paths, Some(Rc::clone(&engine)), &facts)?;
     let plan = plan_of(engine, &analysis.overridden());
     Ok((plan, analysis))
 }
