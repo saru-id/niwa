@@ -37,22 +37,33 @@ return scenario {
 		expect.calls("killall Dock"):count(1),
 		expect.calls("killall cfprefsd"):count(1),
 
-		-- 6 · the command is still pending
+		-- 6 · the key holds the host's value, and the journal holds one
+		--     step for it. A write of the module's value and then the
+		--     host's would leave the same value and restart each process
+		--     once, so the step count is what tells one write from two.
+		--     This hand step parts steps 3 and 7, so L1 pairs 7 and 10.
+		sh [[/usr/bin/plutil -p "$HOME/Library/Preferences/com.apple.dock.plist" >"$TMPDIR/dock" || exit 1
+			grep -qF '"autohide" => false' "$TMPDIR/dock" || exit 1
+			test "$(grep -cF '"identity": "defaults:com.apple.dock:autohide"' \
+				"$HOME/.local/state/niwa/journal.json")" = 1]],
+
+		-- 7 · the command is still pending
 		run "niwa apply --yes",
 
-		-- 7, 8 · and no preference was written
+		-- 8, 9 · and no preference was written
 		expect.calls("killall Dock"):unchanged_since(step(3)),
 		expect.calls("killall cfprefsd"):unchanged_since(step(3)),
 
-		-- 9
+		-- 10
 		run "niwa apply --yes",
 
-		-- 10, 11
+		-- 11, 12
 		expect.calls("killall Dock"):unchanged_since(step(3)),
 		expect.calls("killall cfprefsd"):unchanged_since(step(3)),
 
-		-- 12 · the key holds the host's value. The read stands last,
-		--      so no hand step parts the applies L1 pairs.
+		-- 13 · the key still holds the host's value. The read stands
+		--      last, so it parts neither of the later applies from the
+		--      other.
 		sh [[/usr/bin/plutil -p "$HOME/Library/Preferences/com.apple.dock.plist" >"$TMPDIR/dock" || exit 1
 			grep -qF '"autohide" => false' "$TMPDIR/dock"]],
 	},
