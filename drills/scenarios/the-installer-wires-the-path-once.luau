@@ -106,10 +106,9 @@ return scenario {
 		--      machine's own PATH, shims first, so a tool a contract
 		--      names would answer from a shim if the cut script called
 		--      it. Byte 500 is one cut. The cargo test
-		--      a_cut_off_installer_runs_only_its_named_boundary makes
-		--      the rest that can run something: every line end, and
-		--      every byte of each line outside the function body. It
-		--      names the sixteen that run a command.
+		--      a_cut_off_installer_runs_nothing makes the rest: a cut
+		--      at every byte before the closing brace on the last
+		--      line, and none of them runs a command.
 		sh [[mkdir "$TMPDIR/fresh-home" || exit 1
 			head -c 500 payload/install.sh | HOME="$TMPDIR/fresh-home" /bin/sh >/dev/null 2>&1
 			test ! -e "$TMPDIR/fresh-home/.local/bin/niwa" || exit 1
