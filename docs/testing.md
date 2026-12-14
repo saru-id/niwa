@@ -214,10 +214,15 @@ installer made, and every call the niwa it started made.
 `sh "command"` is a step like any other. The scenario runs one command
 on its machine to make a declaration true, or to drift one that was.
 The command runs under the machine's own environment, with no
-terminal, and it reads no input. At its deadline the runner kills the
-shell the command runs in, and nothing that shell started. A hand step
-that starts a process in a session of its own, as the installer
-scenarios do, bounds that session itself.
+terminal, and it reads no input. Its shell leads a process group of
+its own. At the step's deadline the runner kills that whole group, so
+a child the command waits on dies with the shell rather than holding
+the step open. A step that ends in time kills nothing, so a process it
+leaves running in the background, with its three streams sent
+elsewhere, is still there for the next step. A process that leaves
+the group, as the installer does when a hand step starts it in a
+session of its own, is out of the runner's reach, and the hand step
+bounds that session itself.
 
 Before every step the runner writes a marker file, `drill/hand`, into
 the machine's control directory. It holds a mark for a hand step and

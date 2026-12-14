@@ -12,6 +12,7 @@
 //! is what makes "the scenario cannot tell" true.
 
 use std::ffi::OsString;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -797,13 +798,21 @@ impl Machine {
     /// before this step, so a shim this command reaches marks its ledger
     /// line as the scenario's own and `expect.calls` counts what niwa
     /// asked for and not what the scenario did to the machine around it.
+    ///
+    /// The shell leads a process group of its own, so a kill at the
+    /// step's deadline reaches every process the command started in
+    /// that group, and not the shell alone. A child that outlived the
+    /// shell would hold the step's pipes, and the step would wait on
+    /// them past any deadline.
     pub fn shell(&self, command: &str) -> Command {
-        self.transport.spawn(
+        let mut shell = self.transport.spawn(
             Path::new("/bin/sh"),
             &["-c", command],
             &self.wiring(),
             self.root(),
-        )
+        );
+        shell.process_group(0);
+        shell
     }
 
     /// One script the machine runs as work of its own, under `knobs`
@@ -1660,6 +1669,80 @@ mod tests {
                 "{stand_in}: still standing:\n{left}"
             );
         }
+    }
+
+    /// A hand step's command and the child it waits on die at the
+    /// deadline, and the step says so within a second of it.
+    #[test]
+    fn a_hand_command_dies_whole_at_its_deadline() {
+        let shim = crate::probe::tests::shim();
+        let ground = Ground::new("a-hand-command-dies-whole").unwrap();
+        let machine = standing_on(&ground, None, 0, shim);
+        let led = machine.root().join("leader");
+        let started = std::time::Instant::now();
+        let trouble = crate::spawn::grouped(
+            machine.shell(&format!("echo $$ >{}; sleep 30; true", led.display())),
+            Duration::from_secs(1),
+        )
+        .err()
+        .unwrap();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "the step took {took:?}");
+        assert!(
+            trouble.happened.contains("was killed"),
+            "{}",
+            trouble.happened
+        );
+        let leader = std::fs::read_to_string(&led).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        let left = loop {
+            let mut ps = Command::new("/bin/ps");
+            ps.args(["-o", "pid=,command=", "-g", leader.trim()]);
+            let left = crate::spawn::piped(ps, None, Duration::from_secs(10))
+                .ok()
+                .unwrap()
+                .text;
+            if left.trim().is_empty() || std::time::Instant::now() > until {
+                break left;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(left.trim().is_empty(), "still standing:\n{left}");
+    }
+
+    /// A hand step that ends in time kills nothing. A process it left
+    /// running in the background, with its streams elsewhere, is still
+    /// there for the next step.
+    #[test]
+    fn a_hand_command_that_ends_in_time_leaves_its_background_running() {
+        let shim = crate::probe::tests::shim();
+        let ground = Ground::new("a-hand-command-ends-in-time").unwrap();
+        let machine = standing_on(&ground, None, 0, shim);
+        let held = machine.root().join("held");
+        let answered = crate::spawn::grouped(
+            machine.shell(&format!(
+                "sleep 5 </dev/null >/dev/null 2>&1 &\necho $! >{}",
+                held.display()
+            )),
+            Duration::from_secs(1),
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(answered.code, 0, "{}", answered.text);
+        let pid = std::fs::read_to_string(&held).unwrap();
+        let mut alive = Command::new("/bin/kill");
+        alive.args(["-0", pid.trim()]);
+        let standing = crate::spawn::piped(alive, None, Duration::from_secs(10))
+            .ok()
+            .unwrap()
+            .code;
+        let mut kill = Command::new("/bin/kill");
+        kill.args(["-KILL", pid.trim()]);
+        let _ = crate::spawn::piped(kill, None, Duration::from_secs(10));
+        assert_eq!(
+            standing, 0,
+            "the background process did not outlive the step"
+        );
     }
 
     /// A real machine is measured as it runs. A verb told to hurry is

@@ -280,9 +280,9 @@ pub fn piped(
     drained(command, input, deadline, false)
 }
 
-/// The same, for a command that leads a process group of its own, as
-/// the piped installer does once its detach has made it the leader of
-/// a new session.
+/// The same, for a command that leads a process group of its own: a
+/// hand step's shell, and the piped installer once its detach has made
+/// it the leader of a new session.
 ///
 /// Every process in the group holds the same two pipes. So the command
 /// is done once it has exited and both pipes have closed, and at the

@@ -1137,7 +1137,7 @@ fn perform(
 /// would hold the whole scenario until its deadline, and no step of a
 /// scenario is there to be answered.
 fn hand(machine: &Machine, command: &str, contracts: &Contracts) -> Result<(), Trouble> {
-    let transcript = spawn::piped(machine.shell(command), None, machine.deadlines().hand)?;
+    let transcript = spawn::grouped(machine.shell(command), machine.deadlines().hand)?;
     if transcript.code != 0 {
         return Err(Trouble {
             origin: Origin::Machine,
