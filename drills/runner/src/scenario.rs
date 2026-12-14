@@ -657,49 +657,7 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
     let retires = retires_of(header, id)?;
     let residue = residue_of(header, id)?;
     let machines = machines_of(header, id)?;
-
-    let listed: Table = header
-        .get("steps")
-        .map_err(|error| broke(id, &format!("the scenario has no steps: {error}")))?;
-    let mut steps = Vec::new();
-    let mut on = Vec::new();
-    for step in listed.sequence_values::<Table>() {
-        let step = step.map_err(|error| broke(id, &format!("a step is not a step: {error}")))?;
-        let Some((place, held)) = placed(&step, &machines, id)? else {
-            // With two machines a bare step would have to guess which
-            // one it runs on, so it is refused rather than given a
-            // default. One machine is the only machine there is.
-            if machines.len() > 1 {
-                return Err(broke(
-                    id,
-                    &format!(
-                        "step {} stands outside on, and the scenario declares {} machines; \
-                         every step names the machine it runs on",
-                        steps.len() + 1,
-                        machines.len()
-                    ),
-                ));
-            }
-            steps.push(step_of(&step, id)?);
-            on.push(0);
-            continue;
-        };
-        for inner in held.sequence_values::<Table>() {
-            let inner =
-                inner.map_err(|error| broke(id, &format!("a step is not a step: {error}")))?;
-            if placed(&inner, &machines, id)?.is_some() {
-                return Err(broke(
-                    id,
-                    &format!(
-                        "step {} stands in an on inside another on; a step runs on one machine",
-                        steps.len() + 1
-                    ),
-                ));
-            }
-            steps.push(step_of(&inner, id)?);
-            on.push(place);
-        }
-    }
+    let (steps, on) = steps_of(header, &machines, id)?;
     // A calls query counts from a step, and the count of steps is not
     // known until they are all read. A window past the last step reads
     // an empty span and passes whatever it asserts, so it is bound here
@@ -747,6 +705,60 @@ fn read(header: &Table, id: &str) -> Result<Scenario, String> {
         steps,
         on,
     })
+}
+
+/// Every step in order, and the machine each runs on, as its position
+/// among the scenario's machines.
+fn steps_of(
+    header: &Table,
+    machines: &[String],
+    id: &str,
+) -> Result<(Vec<Step>, Vec<usize>), String> {
+    let listed: Table = header
+        .get("steps")
+        .map_err(|error| broke(id, &format!("the scenario has no steps: {error}")))?;
+    // The steps are read as a list: a step under a key would never run.
+    only_named(&listed, &[], "steps", id)?;
+    let mut steps = Vec::new();
+    let mut on = Vec::new();
+    for step in listed.sequence_values::<Table>() {
+        let step = step.map_err(|error| broke(id, &format!("a step is not a step: {error}")))?;
+        let Some((place, held)) = placed(&step, machines, id)? else {
+            // With two machines a bare step would have to guess which
+            // one it runs on, so it is refused rather than given a
+            // default. One machine is the only machine there is.
+            if machines.len() > 1 {
+                return Err(broke(
+                    id,
+                    &format!(
+                        "step {} stands outside on, and the scenario declares {} machines; \
+                         every step names the machine it runs on",
+                        steps.len() + 1,
+                        machines.len()
+                    ),
+                ));
+            }
+            steps.push(step_of(&step, id)?);
+            on.push(0);
+            continue;
+        };
+        for inner in held.sequence_values::<Table>() {
+            let inner =
+                inner.map_err(|error| broke(id, &format!("a step is not a step: {error}")))?;
+            if placed(&inner, machines, id)?.is_some() {
+                return Err(broke(
+                    id,
+                    &format!(
+                        "step {} stands in an on inside another on; a step runs on one machine",
+                        steps.len() + 1
+                    ),
+                ));
+            }
+            steps.push(step_of(&inner, id)?);
+            on.push(place);
+        }
+    }
+    Ok((steps, on))
 }
 
 /// `machines = { "alpha", "beta" }`: the stub machines this scenario
@@ -823,11 +835,10 @@ fn placed(step: &Table, machines: &[String], id: &str) -> Result<Option<(usize, 
         .map_err(|error| broke(id, &format!("on \"{name}\": {error}")))?;
     // A step handed in place of the list is a table too, and reading
     // it as a list finds nothing in it. So is an empty list. Either
-    // would load and run nothing on the machine it names.
-    let one = held
-        .contains_key("kind")
-        .map_err(|error| broke(id, &format!("on \"{name}\": {error}")))?;
-    if one || held.raw_len() == 0 {
+    // would load and run nothing on the machine it names. A step under
+    // a key in the list is dropped by the same reading, so it is
+    // refused too.
+    if held.raw_len() == 0 {
         return Err(broke(
             id,
             &format!(
@@ -836,6 +847,7 @@ fn placed(step: &Table, machines: &[String], id: &str) -> Result<Option<(usize, 
             ),
         ));
     }
+    only_named(&held, &[], &format!("on \"{name}\""), id)?;
     Ok(Some((place, held)))
 }
 
@@ -2431,6 +2443,23 @@ mod tests {
             (
                 on("\tsteps = { on \"alpha\" {}, on \"beta\" { run \"niwa plan\" } },"),
                 "on \"alpha\" holds no list of steps",
+            ),
+            (
+                on(
+                    "\tsteps = { on \"alpha\" { run \"niwa plan\", x = sh [[exit 1]] }, \
+                     on \"beta\" { run \"niwa plan\" } },",
+                ),
+                "unknown key in on \"alpha\": x",
+            ),
+            (
+                on(
+                    "\tsteps = { on \"alpha\" { run \"niwa plan\" }, x = on \"beta\" { run \"niwa plan\" } },",
+                ),
+                "unknown key in steps: x",
+            ),
+            (
+                header("\tsteps = { run \"niwa plan\", x = sh [[exit 1]] },"),
+                "unknown key in steps: x",
             ),
             (
                 header("\tonly = \"stub\",\n\tmachines = { \"remotes\" },\n\tsteps = {},"),

@@ -263,7 +263,8 @@ binds one machine's tools and a kill freezes one machine's calls by
 number. Each of these is refused at load. A name is lower-case
 letters, digits and dashes, starts with a letter, and is never
 `remotes`. An `on` takes a list of one or more steps, and an `on`
-handed a single step or an empty list is refused at load.
+handed a single step, an empty list or a step under a key is refused
+at load. So is a step under a key in the scenario's own `steps`.
 
 The laws judge each machine over its own readings. A step on another
 machine has left this one as it found it, because the runner fails a

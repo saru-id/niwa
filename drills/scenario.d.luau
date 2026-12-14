@@ -263,7 +263,8 @@ declare expect: ((text: string) -> Turn) & {
 }
 
 -- Run the steps inside on one of the machines the header declares.
--- It takes a list of one or more steps, never a single step bare.
+-- It takes a list of one or more steps, never a single step bare and
+-- never a step under a key.
 -- Step numbers count across every `on`, so a window reads as written,
 -- and `expect.calls` inside one reads that machine's own ledger.
 declare function on(machine: string): ({ Step }) -> Step
