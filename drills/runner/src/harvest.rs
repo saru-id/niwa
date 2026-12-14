@@ -15,10 +15,10 @@ use serde::Deserialize;
 use crate::contract::Contracts;
 use crate::inventory::Record;
 
-/// How long one drill may take under a harvest. The slowest of them
-/// holds a lock for thirty seconds to prove niwa refuses a held one;
-/// five minutes is far past any of them and short of a run that has
-/// wedged.
+/// How long one drill may take under a harvest. The one drill left
+/// applies two hundred files, then times one apply and one plan over
+/// them, and each timed pass fails past two seconds. Five minutes is
+/// far past that and short of a run that has wedged.
 const DEADLINE: Duration = Duration::from_mins(5);
 
 /// How often a running drill is asked whether it is done. A drill
@@ -198,11 +198,11 @@ const BUILTINS: [&str; 15] = [
 
 /// Every tool `install.sh` names, held to having a contract entry.
 ///
-/// The shell drills reach the installer through stubs of their own, so
-/// a harvest never sees the calls it makes. That is why this pass is
-/// static: what the installer spawns is written in the file, and a
-/// tool that turns up there with no entry is a call the drills would
-/// answer for with the developer's own machine.
+/// No shell drill runs the installer, so a harvest never sees the
+/// calls it makes. That is why this pass is static: what the
+/// installer spawns is written in the file, and a tool that turns up
+/// there with no entry is a call the drills would answer for with the
+/// developer's own machine.
 fn installer(contracts: &Contracts) -> Result<Option<String>, String> {
     let path = Path::new(crate::REPO).join(INSTALLER);
     let source = std::fs::read_to_string(&path)
@@ -488,10 +488,6 @@ fn drills() -> Result<Vec<PathBuf>, String> {
 /// One drill, under a deadline like everything else the drills spawn.
 /// Its own output is dropped; a failure still reaches the screen on
 /// stderr, which is where a drill reports one.
-///
-/// `NIWA_DRILL_DIR` is on `lib.sh`'s allowlist for this: a drill that
-/// copies the binary under test copies the shim, and a copy has no
-/// control directory beside it to find.
 fn walk(drill: &Path, wrapper: &Path, control: &Path) -> Result<i32, String> {
     let mut child = Command::new("/bin/sh")
         .arg(drill)
@@ -998,13 +994,13 @@ mod tests {
     fn a_drill_that_failed_is_named_and_so_is_one_that_said_nothing() {
         let refused = short(
             &["97-sample (exit 1)".to_string()],
-            &["12-day-one".to_string()],
+            &["98-sample".to_string()],
         )
         .unwrap_or_default();
         assert!(
             refused.contains("97-sample (exit 1) did not pass"),
             "{refused}"
         );
-        assert!(refused.contains("12-day-one recorded no call"), "{refused}");
+        assert!(refused.contains("98-sample recorded no call"), "{refused}");
     }
 }

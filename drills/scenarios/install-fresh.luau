@@ -9,8 +9,8 @@
 -- One half of C13-04 is not here. The pinned image ships the Command
 -- Line Tools, so `xcode-select -p` answers and the installer's
 -- trigger-and-wait never runs. Proving that branch needs an image
--- without them, which no base state has, so drill 12 holds it in the
--- stub world.
+-- without them, which no base state has, so the stub scenario
+-- the-installer-fetches-the-documented-release holds it.
 return scenario {
 	name = "install-fresh",
 	cites = { "C01-04", "C10-12", "C13-03" },

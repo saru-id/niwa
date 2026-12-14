@@ -13,16 +13,18 @@ from the first goal is documented here.
   throwaway home. They never touch the developer machine: `HOME`
   points at a temporary directory, the environment is cleared, and
   stub executables stand in for system tools.
-- **Shell drills** (`drills/*.sh`) are hermetic end-to-end scenarios
-  with numbered, self-checking steps. They assert on files first, and
-  on captured output where the screen is the contract.
+- **The shell drill** (`drills/14-bench.sh`) is a hermetic end-to-end
+  check with numbered, self-checking steps. It times a converged apply
+  and plan of two hundred resources against the design's budget. It
+  also reads piped progress for escape codes. The scenarios took over
+  every other shell drill, and those drills were deleted.
 - **Scenarios** (`drills/scenarios/`) are drills written as Luau
   files and run by the development binary in `drills/runner`. The
   runner gives each scenario a throwaway home, clears the environment
   and points it at that sandbox, drives niwa through a real
   pseudo-terminal, and holds what the terminal showed against a
   snapshot. A scenario about a run with no terminal asks for pipes
-  instead. `make drills` runs them after the shell drills.
+  instead. `make drills` runs them after the shell drill.
 - **Real-world drills** are scenarios pinned to a real machine, with
   no stub in front of anything. They gate releases and not commits;
   [The two disposable machines](#the-two-disposable-machines) sets out

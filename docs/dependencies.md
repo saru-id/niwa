@@ -169,7 +169,7 @@ pinned in place of what it weighs. For the crates in the dependency graph,
 
 - Does: drives niwa through a real pseudo-terminal in the drill runner. It
   spawns the binary, waits for a prompt, answers it, and reads the exit
-  status, which is what the `/usr/bin/script -q` and `perl alarm` pair does
+  status, which is what the `/usr/bin/script -q` and `perl alarm` pair did
   for the shell drills.
 - Why not our own: a correct expect loop is forkpty, non-blocking reads, a
   deadline on every wait, and a bounded kill on the way out. Each of those

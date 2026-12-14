@@ -21,7 +21,7 @@ use std::process::{Command, Stdio};
 ///
 /// A change to `install.sh` that closes or widens this boundary turns
 /// the test red. Then this list is updated to what the script now does,
-/// and the residue on drill 12.11e in the claims matrix with it.
+/// and the note on rows C01-04 and C13-03 of the claims matrix with it.
 const BOUNDARY: [(&str, usize, &str, &str); 16] = [
     ("set -eu", 1, "+ s", "tries a program named `s`"),
     ("set -eu", 2, "+ se", "tries a program named `se`"),
