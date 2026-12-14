@@ -62,6 +62,12 @@ impl Contracts {
         for file in &files {
             tools.push(compile(file)?);
         }
+        // Every tool on a machine is a link to the shim, and a link's
+        // relative target is read from the link's own directory, not
+        // from the one the runner started in. A relative shim would
+        // leave every link dangling, and each tool would resolve past
+        // the machine's bin to the real one.
+        let shim = std::path::absolute(&shim).unwrap_or(shim);
         Ok(Self { tools, shim })
     }
 
@@ -1159,6 +1165,27 @@ mod tests {
         assert!(
             refusal(&header(&entry("tests/fixtures/example/niwa.lock:15")))
                 .contains("only an interior tool is reached from a config")
+        );
+    }
+
+    /// A shim named by a relative path still plants links that lead
+    /// to it from the machine's bin.
+    #[test]
+    fn a_relative_shim_plants_links_that_resolve() {
+        let contracts = Contracts::load(
+            &Path::new(REPO).join("drills/contracts"),
+            PathBuf::from("target/debug/niwa-drill-shim"),
+        )
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("bin")).unwrap();
+        contracts.plant(root.path()).unwrap();
+        let led = std::fs::read_link(root.path().join("bin/git")).unwrap();
+        assert_eq!(
+            led,
+            std::env::current_dir()
+                .unwrap()
+                .join("target/debug/niwa-drill-shim")
         );
     }
 
