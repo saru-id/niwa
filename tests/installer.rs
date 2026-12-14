@@ -94,7 +94,7 @@ fn place(script: &[u8], cut: usize) -> (String, usize) {
 /// tests that change the installer to see a red show it within the
 /// first three blocks. A block is 32 cuts for each of eight threads,
 /// enough that waiting for the slowest thread at the end of a block
-/// costs little. On an Apple M4 with ten cores the whole pass takes 5.9
+/// costs little. On an Apple M4 with ten cores the whole pass takes 5.8
 /// to 6.7 seconds, and three blocks take under one.
 fn runs_nothing_cut_short(script: &[u8]) -> Result<(), String> {
     if !script.ends_with(b"\n") {
