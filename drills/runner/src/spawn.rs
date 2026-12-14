@@ -273,9 +273,32 @@ pub fn wounded(command: Command, deadline: Duration, control: &Path) -> Result<S
 /// another cannot stall. What comes back is stdout and then stderr,
 /// because two pipes read at once carry no order between them.
 pub fn piped(
+    command: Command,
+    input: Option<&str>,
+    deadline: Duration,
+) -> Result<Transcript, Trouble> {
+    drained(command, input, deadline, false)
+}
+
+/// The same, for a command that leads a process group of its own, as
+/// the piped installer does once its detach has made it the leader of
+/// a new session.
+///
+/// Every process in the group holds the same two pipes. So the command
+/// is done once it has exited and both pipes have closed, and at the
+/// deadline the whole group is killed. A kill of the leader alone
+/// leaves its children holding the pipes, and the step waits on them
+/// past any deadline. A child that leads no group has none, and the
+/// kill finds nothing.
+pub fn grouped(command: Command, deadline: Duration) -> Result<Transcript, Trouble> {
+    drained(command, None, deadline, true)
+}
+
+fn drained(
     mut command: Command,
     input: Option<&str>,
     deadline: Duration,
+    group: bool,
 ) -> Result<Transcript, Trouble> {
     let mut child = command
         .stdin(if input.is_some() {
@@ -305,10 +328,18 @@ pub fn piped(
     let err = drain(child.stderr.take());
     let budget = Instant::now() + deadline;
     let ended = loop {
+        let open = group
+            && [&out, &err]
+                .into_iter()
+                .flatten()
+                .any(|held| !held.is_finished());
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(status.code().unwrap_or(-1)),
+            Ok(Some(status)) if !open => break Ok(status.code().unwrap_or(-1)),
             Err(error) => break Err(format!("the exit status did not come back: {error}")),
-            Ok(None) if Instant::now() > budget => {
+            _ if Instant::now() > budget => {
+                if group {
+                    fell(child.id());
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break Err(format!(
@@ -316,7 +347,7 @@ pub fn piped(
                     deadline.as_secs()
                 ));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(STATUS_POLL_MS)),
+            _ => std::thread::sleep(Duration::from_millis(STATUS_POLL_MS)),
         }
     };
     if let Some(fed) = fed {
@@ -336,6 +367,22 @@ pub fn piped(
             next: None,
         }),
     }
+}
+
+/// How long `/bin/kill` may take. It answers at once, so five seconds
+/// is far past it and short of any step's own deadline.
+const FELLING: Duration = Duration::from_secs(5);
+
+/// Kill every process in the group `leader` leads.
+///
+/// std kills one process, and the runner holds no unsafe code, so
+/// `/bin/kill` kills the group, under a deadline of its own. A group
+/// stands while any process in it does, even after its leader has
+/// exited, and its id goes to no other process while it stands.
+fn fell(leader: u32) {
+    let mut kill = Command::new("/bin/kill");
+    kill.args(["-KILL", "--", &format!("-{leader}")]);
+    let _ = piped(kill, None, FELLING);
 }
 
 /// One pipe, read to its end on a thread of its own. Bytes that are

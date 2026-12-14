@@ -1608,6 +1608,51 @@ mod tests {
         assert!(refused.text.starts_with("setsid: "), "{}", refused.text);
     }
 
+    /// The piped installer and every process it started die at the
+    /// deadline, and the step says so within a second of it. The
+    /// stand-in leaves a child behind in its group and waits on
+    /// another. A kill of the detach alone would leave both holding
+    /// the pipes for their whole ten seconds.
+    #[test]
+    fn a_detached_command_dies_whole_at_its_deadline() {
+        let held = tempfile::tempdir().unwrap();
+        let led = held.path().join("leader");
+        let mut spawned = Command::new("/usr/bin/perl");
+        spawned
+            .args(["-e", DETACHED, "/bin/sh", "-c"])
+            .arg(format!("echo $$ >{}; sleep 10 & sleep 10", led.display()))
+            .env_clear();
+        let started = std::time::Instant::now();
+        let trouble = crate::spawn::grouped(spawned, Duration::from_secs(1))
+            .err()
+            .unwrap();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "the step took {took:?}");
+        assert!(
+            trouble.happened.contains("was killed"),
+            "{}",
+            trouble.happened
+        );
+        // The leader's id is its group's. A killed process can stand a
+        // moment longer while launchd reaps it, so the group is asked
+        // after until it is gone, for a second at most.
+        let leader = std::fs::read_to_string(&led).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        let left = loop {
+            let mut ps = Command::new("/bin/ps");
+            ps.args(["-o", "pid=,command=", "-g", leader.trim()]);
+            let left = crate::spawn::piped(ps, None, Duration::from_secs(10))
+                .ok()
+                .unwrap()
+                .text;
+            if left.trim().is_empty() || std::time::Instant::now() > until {
+                break left;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(left.trim().is_empty(), "still standing:\n{left}");
+    }
+
     /// A real machine is measured as it runs. A verb told to hurry is
     /// a verb nobody watched.
     #[test]

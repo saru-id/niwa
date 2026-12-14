@@ -15,9 +15,12 @@
 -- stdout and then stderr, so every check the drill made of one stream
 -- alone runs the installer by hand, on pipes, from the copy the
 -- install steps ran. A hand step keeps the runner's terminal, so each
--- one leaves its session first, the way the install step does. The
--- ledger drops what those runs ask for, so a count reads the install
--- steps alone. Their files live outside the home, where no law reads
+-- one leaves its session first, the way the install step does. A
+-- detach that fails exits 125, which the installer never does. The
+-- runner's kill at a hand step's ten second deadline reaches the
+-- step's own shell and nothing that left its session, so each one
+-- kills its whole session after eight seconds. The ledger drops what
+-- those runs ask for, so a count reads the install steps alone. Their files live outside the home, where no law reads
 -- them.
 --
 -- A config is one argument in one shape. A bare path is refused before
@@ -73,7 +76,7 @@ return scenario {
 		--     exits 0, the steps that come next are on stdout, and the
 		--     binary neither install laid ever ran
 		sh [[rm -rf "$HOME/.config/niwa" || exit 1
-			/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or die "setsid: $!\n"; exec @ARGV or die "exec: $!\n"' \
+			/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or exit 125; $SIG{ALRM} = sub { kill "KILL", 0 }; alarm 8; system @ARGV; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
 				/bin/sh payload/install.sh --config "$HOME/seed" </dev/null >"$TMPDIR/printed" 2>"$TMPDIR/printed-err" || exit 1
 			grep -qF 'next, in a new shell:' "$TMPDIR/printed" || exit 1
 			grep -qF 'niwa seal-key restore' "$TMPDIR/printed" || exit 1
@@ -83,14 +86,14 @@ return scenario {
 
 		-- 5 · 12.11d · again, over the config it cloned: it leaves it,
 		--     and says so on stdout
-		sh [[/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or die "setsid: $!\n"; exec @ARGV or die "exec: $!\n"' \
+		sh [[/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or exit 125; $SIG{ALRM} = sub { kill "KILL", 0 }; alarm 8; system @ARGV; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
 				/bin/sh payload/install.sh --config "$HOME/seed" </dev/null >"$TMPDIR/again" 2>"$TMPDIR/again-err" || exit 1
 			grep -qF 'a config already lives at ~/.config/niwa · leaving it' "$TMPDIR/again"]],
 
 		-- 6 · 12.11f · a bare path is refused on stderr, naming
 		--     --config, and no config is made
 		sh [[rm -rf "$HOME/.config/niwa" || exit 1
-			/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or die "setsid: $!\n"; exec @ARGV or die "exec: $!\n"' \
+			/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or exit 125; $SIG{ALRM} = sub { kill "KILL", 0 }; alarm 8; system @ARGV; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
 				/bin/sh payload/install.sh "$HOME/seed" </dev/null >"$TMPDIR/bare" 2>"$TMPDIR/bare-err"
 			test "$?" -eq 1 || exit 1
 			grep -qF 'install: name the config repository with --config' "$TMPDIR/bare-err" || exit 1
@@ -98,7 +101,7 @@ return scenario {
 
 		-- 7 · 12.11g · the shorthand, for a repository upstream does not
 		--     hold: the refusal on stderr names the address it expanded to
-		sh [[/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or die "setsid: $!\n"; exec @ARGV or die "exec: $!\n"' \
+		sh [[/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or exit 125; $SIG{ALRM} = sub { kill "KILL", 0 }; alarm 8; system @ARGV; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
 				/bin/sh payload/install.sh --config github:you/dotfiles </dev/null >"$TMPDIR/absent" 2>"$TMPDIR/absent-err"
 			test "$?" -eq 1 || exit 1
 			grep -q 'install: cannot clone https://github.com/you/dotfiles.git$' "$TMPDIR/absent-err"]],

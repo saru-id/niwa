@@ -1262,7 +1262,7 @@ fn install(machine: &Machine, options: &Installing) -> Result<String, Trouble> {
         // installer meets that and not the terminal the runner was
         // started from.
         Screen::Piped => {
-            let ran = spawn::piped(machine.script(&script, &args, &knobs, true), None, install)?;
+            let ran = spawn::grouped(machine.script(&script, &args, &knobs, true), install)?;
             if ran.code == DETACH_FAILED {
                 return Err(Trouble {
                     origin: Origin::Machine,

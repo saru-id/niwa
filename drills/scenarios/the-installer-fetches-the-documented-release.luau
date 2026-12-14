@@ -17,7 +17,10 @@
 -- every release. The release workflow refuses a tag whose version the
 -- default does not carry, so the default is the version the binary
 -- under test reports. A hand step runs the installer with no version
--- and holds the release it fetches to that report.
+-- and holds the release it fetches to that report. It leaves its
+-- session first, as the install step does, and kills that session
+-- whole after eight seconds: the runner's kill at the hand step's ten
+-- second deadline reaches nothing that left its session.
 --
 -- The repository the config names is upstream in the remotes
 -- directory, where `github:` reaches it through the forwarded git.
@@ -88,7 +91,7 @@ return scenario {
 		sh [[unset NIWA_VERSION NIWA_RELEASE_BASE
 			version="$(niwa --version)" || exit 1
 			version="${version#niwa }"
-			/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or die "setsid: $!\n"; exec @ARGV or die "exec: $!\n"' \
+			/usr/bin/perl -e 'use POSIX; POSIX::setsid() > 0 or exit 125; $SIG{ALRM} = sub { kill "KILL", 0 }; alarm 8; system @ARGV; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' \
 				/bin/sh payload/install.sh </dev/null >"$TMPDIR/default" 2>"$TMPDIR/default-err" || exit 1
 			grep -qxF "fetching niwa-$version-macos-$(uname -m).tar.gz" "$TMPDIR/default" || exit 1
 			grep -qxF "niwa $version is at ~/.local/bin/niwa" "$TMPDIR/default"]],

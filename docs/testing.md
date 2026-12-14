@@ -193,21 +193,27 @@ so a run naming both would prove one path while looking like the other.
 `args` is what follows `sh -s --` on the line they run, with a leading
 `~/` the machine's home, as a shell expands it. `exit`, `contains`
 and `lacks` hold the installer the way they hold a run, so a refusal
-the scenario expects is no failure of the step. The installer decides whether to walk on by opening
-`/dev/tty`. With `tty = false` a stub machine runs it in a session of
-its own, with no controlling terminal, which is what `curl | sh` gives
-a person in CI. Without that, a piped installer would open the
-terminal the runner was started from, and take one path at a desk and
-another in CI. An install step carries no hand mark, so `expect.calls`
-counts every call the installer made, and every call the niwa it
-started made.
+the scenario expects is no failure of the step. The installer decides
+whether to walk on by opening `/dev/tty`. With `tty = false` a stub
+machine runs it in a session of its own, with no controlling terminal,
+which is what `curl | sh` gives a person in CI. Without that, a piped
+installer would open the terminal the runner was started from, and
+take one path at a desk and another in CI. A session that will not
+drop fails the step as the runner's trouble, never as the installer's
+exit. At the step's deadline the runner kills the whole session, so
+no child the installer started outlives the step. An install step
+carries no hand mark, so `expect.calls` counts every call the
+installer made, and every call the niwa it started made.
 
 ## The scenario's own hand
 
 `sh "command"` is a step like any other. The scenario runs one command
 on its machine to make a declaration true, or to drift one that was.
 The command runs under the machine's own environment, with no
-terminal, and it reads no input.
+terminal, and it reads no input. At its deadline the runner kills the
+shell the command runs in, and nothing that shell started. A hand step
+that starts a process in a session of its own, as the installer
+scenarios do, bounds that session itself.
 
 Before every step the runner writes a marker file, `drill/hand`, into
 the machine's control directory. It holds a mark for a hand step and
