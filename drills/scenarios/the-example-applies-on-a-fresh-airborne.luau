@@ -43,6 +43,9 @@
 -- it to false. Work stays pending after the first apply, so the second
 -- and third applies run their execute pass, and that pass meets both
 -- declarations. Neither apply writes the key or restarts the Dock.
+-- The pending work is the /Library domain step 12 reads, which
+-- --no-privileged leaves as it is. Each later apply reads its own
+-- summary, which an apply with nothing to do never prints.
 return scenario {
 	name = "the-example-applies-on-a-fresh-airborne",
 	cites = {
@@ -222,8 +225,8 @@ return scenario {
 			head=$(git -C "$HOME/.config/niwa" rev-parse --short HEAD) || exit 1
 			grep -qx "config = \"$head\"" "$stamp"]],
 
-		-- 28 · 10.17
-		run "niwa apply --yes --no-privileged --verify",
+		-- 28 · 10.17 · the execute pass ran and changed nothing
+		run "niwa apply --yes --no-privileged --verify" { contains = { "· 0 changed ·" } },
 
 		-- 29 · 10.18 · no call after step 11, so not in the apply at
 		--      step 28
@@ -241,7 +244,7 @@ return scenario {
 		expect.calls("rustup component add"):unchanged_since(step(11)),
 
 		-- 35 · the apply L1 pairs with step 28
-		run "niwa apply --yes --no-privileged --verify",
+		run "niwa apply --yes --no-privileged --verify" { contains = { "· 0 changed ·" } },
 
 		-- 36, 37 · the host file's override was written in the apply
 		--          at step 11 and in neither apply after it
