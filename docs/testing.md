@@ -635,13 +635,13 @@ interior tool nothing inventories resolves past that directory to the
 real `/usr/bin` or `/bin`. Nothing enforces that. It is the shape of
 the machine.
 
-The exemption holds only while no user command names a tool niwa
-spawns. Such a call would reach a shim, and the ledger would hold it
-beside the calls niwa made with nothing to tell them apart. So the
-runner reads every command a scenario's config spells out, and refuses
-the scenario before its machine is built when one names such a tool.
-The day a config wants the real tool in a user command, that tool
-earns a `PATH` segment of its own on the machine.
+A user command must not name a tool niwa spawns. Such a call would
+reach a shim, and the ledger would hold it beside the calls niwa made
+with nothing to tell them apart. So the runner reads every command a
+scenario's config spells out, and refuses the scenario before its
+machine is built when one names such a tool. The day a config wants
+the real tool in a user command, that tool earns a `PATH` segment of
+its own on the machine.
 
 A tool a config asks for and niwa never spawns gets a contract of its
 own, marked `interior = true`. The example config runs `nvim`,
@@ -650,12 +650,14 @@ like any other, and the ledger holds what the config's command asked.
 The guard lets a user command name an interior tool by its bare name:
 niwa makes no call of its own to it, so no line in the ledger can be
 mistaken for one. Only the bare name resolves to the shim. A path to
-the tool reaches the real one, so the guard refuses any other spelling
-of an interior tool, such as `/usr/bin/ssh-keygen` or `./nvim`. It
-also refuses a command in which any word is `PATH` or starts with
-`PATH=`, such as `PATH=/usr/bin ssh-keygen`, `env PATH=… ssh-keygen`,
-`export PATH=…` or `unset PATH`. Another PATH reaches the real tools
-behind the shims.
+the tool reaches the real one, so the guard refuses a path to an
+interior tool, such as `/usr/bin/ssh-keygen` or `./nvim`. It also
+refuses a command in which any word, with its quotes taken off, is
+`PATH` or starts with `PATH=`, such as `PATH=/usr/bin ssh-keygen`,
+`env PATH=… ssh-keygen`, `export PA''TH=…` or `unset PATH`. Another
+PATH reaches the real tools behind the shims. It refuses `hash` where
+a program's name goes, because `hash -p` binds a bare name to a path
+of its own.
 
 Each interior entry cites the config line that reaches it, as
 `path.luau:line`. The freeze test holds that line to a command that
@@ -665,12 +667,19 @@ cites niwa's own code, and never a config or any other file under
 `tests/fixtures/`.
 
 The guard reads a command the way a shell does. It steps over the
-variables a command sets for itself and over a wrapper such as `env`
-or `sudo`, and it compares the last component of the path it lands on,
-so `brew` and `/opt/homebrew/bin/brew` are one name. A tool niwa
-spawns is refused by any spelling. It refuses a command holding `$(`
-or a backquote outright. That is a second command inside the first,
-and refusing costs less than a reader that could be wrong.
+variables a command sets for itself and over a keyword such as `if`,
+`then`, `while`, `do` or `!`, and it compares the last component of
+the path it lands on, so `brew` and `/opt/homebrew/bin/brew` are one
+name. A wrapper such as `env`, `nice`, `xargs`, `exec` or `sudo` runs
+a word after it, and an option of the wrapper's can take an argument,
+as in `nice -n 5`. So the guard cannot know which word the wrapper
+runs, and it reads every word after a wrapper as one the wrapper may
+run. A tool niwa spawns is refused there. So is an interior tool, by
+its bare name as well as by a path, because a wrapper such as `env -i`,
+`env -P` or `command -p` looks for its program on a PATH of its own. It
+refuses a command holding `$(` or a backquote outright. That is a
+second command inside the first, and refusing costs less than a reader
+that could be wrong.
 
 It reads a `niwa.run` command the way it reads an `exec` command,
 because both reach the same shell. A `niwa.once` runs no command of
@@ -693,19 +702,28 @@ backtick literal an interpolation is text the file does not spell out
 either. One in an argument hides no program and is allowed. One where
 a program's name goes is refused.
 
-The guard is not a sandbox, and a scenario file is code a maintainer
-reviews. Some commands it does not read at all. A shell launcher
-inside a command, such as `sh -c`, `eval` or the body of a loop, runs
-words the guard never sees. A Luau escape such as `\n` can hide a
-separator from it. A call written `niwa["run"]` is never reached,
-because the scan passes over strings. A wrapper that searches a PATH
-of its own, such as `env -i` or `command -p`, reaches the real tool
-by a bare name the guard allows. A tool nothing inventories resolves
-to the real one, which is the exemption above. Its job is narrower. A
-command a config spells out cannot name a tool niwa spawns, reaches
-an interior tool by its bare name or not at all, and does not name
-PATH. A call the scan reaches but cannot read is refused rather than
-passed over. What it never reads is left to that review.
+The guard catches a mistake in a scenario's config. It is not a
+sandbox. A scenario is code, and its author can get round the guard on
+purpose. A maintainer's review is what holds that. These are the ways
+round it that the guard does not see:
+
+- A shell launcher inside a command, such as `sh -c` or `eval`, runs
+  words the guard never reads. So does `.` or `source` of a file. A
+  wrapper that runs a launcher, as `env -i sh -c 'nvim'` does, is the
+  launcher's case.
+- A link a hand step lays under another name reaches the real tool
+  by a name the guard has no reason to refuse.
+- A variable that holds the name `PATH`, as in `export $P=…`, sets
+  PATH by a name the guard never sees.
+- A Luau escape such as `\n` or `\"` can hide a separator or a quote
+  from it.
+- A call written `niwa["run"]` is never reached, because the scan
+  passes over strings.
+
+A tool nothing inventories resolves to the real one, which is the
+shape of the machine above. A call the scan reaches but cannot read is
+refused rather than passed over. What it never reads is left to the
+review.
 
 ## Retiring a shell drill
 

@@ -1,5 +1,4 @@
-//! The `/bin/sh -c` interior, and the guard that keeps its exemption
-//! sound.
+//! The `/bin/sh -c` interior, and the guard that reads it.
 //!
 //! A command a config hands to `exec` or `niwa.run` reaches its tools
 //! the way a shell does. `src/exec.rs` spawns `/bin/sh` by absolute
@@ -7,31 +6,33 @@
 //! kind's `exec`, so the shell itself never reaches a shim, and every
 //! bare name inside it resolves on PATH. A machine's PATH leads with
 //! the directory of shims, and a machine plants one shim per
-//! inventoried tool, so an interior tool nothing inventories resolves
-//! past that directory to the real `/usr/bin` or `/bin`. That is the
-//! exemption: it is the shape of the machine, not a rule anything
-//! enforces.
+//! inventoried tool, so a tool nothing inventories resolves past that
+//! directory to the real `/usr/bin` or `/bin`. That is the shape of the
+//! machine, not a rule anything enforces.
 //!
-//! What keeps it sound is this guard. A user command naming a tool
-//! niwa spawns would reach a shim, and the ledger would hold that call
-//! beside the ones niwa made with nothing to tell them apart. So a
-//! scenario whose config names one is refused before its machine is
-//! built.
+//! A user command naming a tool niwa spawns would reach a shim, and the
+//! ledger would hold that call beside the ones niwa made with nothing
+//! to tell them apart. So a scenario whose config names one is refused
+//! before its machine is built.
 //!
-//! An interior contract is the other way in. It inventories a tool a
-//! config asked for and niwa never spawns, so a shim answers it and
-//! the ledger holds what the config's command asked. A user command
-//! may name such a tool by its bare name: no call niwa makes could be
-//! mistaken for it. Only the bare name resolves to the shim, so a path
-//! to the tool is refused, and so is a command that names PATH.
+//! An interior contract inventories a tool a config asked for and niwa
+//! never spawns, so a shim answers it and the ledger holds what the
+//! config's command asked. A user command may name such a tool by its
+//! bare name: no call niwa makes could be mistaken for it. Only the bare
+//! name resolves to the shim, so the guard refuses a path to the tool, a
+//! command that sets PATH by name, and `hash`.
 //!
-//! The guard is not a sandbox. It does not read a command that a shell
-//! launcher inside the command runs: `sh -c`, `eval`, or the body of a
-//! loop. It does not read a separator that a Luau escape hides. It
-//! does not see a wrapper that searches a PATH of its own, such as
-//! `env -i` or `command -p`, and it says nothing about a tool nothing
-//! inventories. A scenario file is code a maintainer reviews, and these
-//! limits are left to that review.
+//! A wrapper runs some word after it, and its options can take
+//! arguments, so the guard cannot know which. After a wrapper, every
+//! word that names an inventoried tool is refused.
+//!
+//! The guard catches a mistake in a scenario's config. It is not a
+//! sandbox: a scenario is code, and its author can get round it on
+//! purpose. It does not read what a shell launcher inside the command
+//! runs (`sh -c`, `eval`, `.` or `source` of a file), a link laid under
+//! another name, a variable that holds the name PATH, or a separator a
+//! Luau escape hides. These are left to a maintainer's review, and
+//! `docs/testing.md` lists them.
 
 use std::borrow::Cow;
 
@@ -105,10 +106,12 @@ pub fn refused(source: &str, spawned: &[&str], interior: &[&str]) -> Option<Trou
         // A command that sets PATH, or takes it away, finds its tools
         // somewhere other than the machine's PATH, which leads with the
         // shims. Every word is read, so an assignment behind a wrapper
-        // or after `export` is read as well as one in front.
+        // or after `export` is read as well as one in front, and each
+        // word is read with its quotes taken off, as the shell reads it:
+        // `PA''TH=` sets PATH too.
         if split_commands(&command)
             .into_iter()
-            .flat_map(str::split_ascii_whitespace)
+            .flat_map(shell_words)
             .any(|word| word == "PATH" || word.starts_with("PATH="))
         {
             return Some(Trouble {
@@ -119,54 +122,99 @@ pub fn refused(source: &str, spawned: &[&str], interior: &[&str]) -> Option<Trou
                 next: Some("write the command without naming PATH".to_string()),
             });
         }
-        for position in programs(&command) {
-            let Some(word) = position else {
+        for piece in split_commands(&command) {
+            let (program, wrapper) = program_word(piece);
+            if let Some(trouble) = program.and_then(|word| judged(written, word, spawned, interior))
+            {
+                return Some(trouble);
+            }
+            // The walk's program past a wrapper is a guess, so every
+            // word after a wrapper is judged as if the wrapper ran it.
+            let Some(wrapper) = wrapper else {
                 continue;
             };
-            // A path spells its tool in its last component whatever an
-            // expansion ahead of it holds, so a named tool is caught
-            // before the word is judged unreadable.
-            let named = crate::shell::resolved(word);
-            if spawned.contains(&named) {
-                return Some(Trouble {
-                    origin: Origin::Niwa,
-                    happened: format!("the command `{written}` names {named}"),
-                    expected: "a user command may not name a tool niwa spawns; the ledger cannot tell that call from niwa's".to_string(),
-                    seen: None,
-                    next: Some(format!(
-                        "give {named} a PATH segment of its own on the machine, or write the command with a tool niwa does not spawn"
-                    )),
-                });
-            }
-            // Only the bare name resolves on PATH, and so to the shim.
-            // A path runs the real tool, which no contract answers for.
-            if interior.contains(&named) && word != named {
-                return Some(Trouble {
-                    origin: Origin::Niwa,
-                    happened: format!("the command `{written}` runs {named} as `{word}`"),
-                    expected: format!(
-                        "a config reaches {named} by its bare name, which resolves to the shim; a path reaches the real one"
-                    ),
-                    seen: None,
-                    next: Some(format!("write {named} as its bare name")),
-                });
-            }
-            if !bare(named) {
-                return Some(Trouble {
-                    origin: Origin::Niwa,
-                    happened: format!(
-                        "the command `{written}` runs `{word}` where a program's name goes"
-                    ),
-                    expected: "a command position resolves to a plain bare name, or the guard cannot know which program the shell runs: a quote, an escape or an expansion hides it".to_string(),
-                    seen: None,
-                    next: Some(
-                        "write the command's program as a plain name, or write the command with a tool nothing inventories".to_string(),
-                    ),
-                });
+            for word in shell_words(piece) {
+                let named = crate::shell::resolved(&word);
+                if spawned.contains(&named) {
+                    return Some(names_spawned(written, named));
+                }
+                if interior.contains(&named) {
+                    return Some(Trouble {
+                        origin: Origin::Niwa,
+                        happened: format!(
+                            "the command `{written}` hands {named} to `{wrapper}`"
+                        ),
+                        expected: "a wrapper may run any word after it, and may look for it on a PATH of its own, so the guard cannot know whether the shim answers".to_string(),
+                        seen: None,
+                        next: Some(format!(
+                            "write {named} as the command's own program, with no wrapper before it"
+                        )),
+                    });
+                }
             }
         }
     }
     None
+}
+
+/// The refusal a word in a command position earns, if any.
+fn judged(written: &str, word: &str, spawned: &[&str], interior: &[&str]) -> Option<Trouble> {
+    // A path spells its tool in its last component whatever an
+    // expansion ahead of it holds, so a named tool is caught before
+    // the word is judged unreadable.
+    let named = crate::shell::resolved(word);
+    if spawned.contains(&named) {
+        return Some(names_spawned(written, named));
+    }
+    // Only the bare name resolves on PATH, and so to the shim. A path
+    // runs the real tool, which no contract answers for.
+    if interior.contains(&named) && word != named {
+        return Some(Trouble {
+            origin: Origin::Niwa,
+            happened: format!("the command `{written}` runs {named} as `{word}`"),
+            expected: format!(
+                "a config reaches {named} by its bare name, which resolves to the shim; a path reaches the real one"
+            ),
+            seen: None,
+            next: Some(format!("write {named} as its bare name")),
+        });
+    }
+    // `hash -p` binds a name to a path, and a bare name after it
+    // reaches that path rather than the shim.
+    if named == "hash" {
+        return Some(Trouble {
+            origin: Origin::Niwa,
+            happened: format!("the command `{written}` runs hash"),
+            expected: "hash binds a name to a path of its choosing, so a bare name after it reaches that path and not the shim".to_string(),
+            seen: None,
+            next: Some("write the command without hash".to_string()),
+        });
+    }
+    if !bare(named) {
+        return Some(Trouble {
+            origin: Origin::Niwa,
+            happened: format!("the command `{written}` runs `{word}` where a program's name goes"),
+            expected: "a command position resolves to a plain bare name, or the guard cannot know which program the shell runs: a quote, an escape or an expansion hides it".to_string(),
+            seen: None,
+            next: Some(
+                "write the command's program as a plain name, or write the command with a tool nothing inventories".to_string(),
+            ),
+        });
+    }
+    None
+}
+
+/// The refusal for a command that names a tool niwa spawns.
+fn names_spawned(written: &str, named: &str) -> Trouble {
+    Trouble {
+        origin: Origin::Niwa,
+        happened: format!("the command `{written}` names {named}"),
+        expected: "a user command may not name a tool niwa spawns; the ledger cannot tell that call from niwa's".to_string(),
+        seen: None,
+        next: Some(format!(
+            "give {named} a PATH segment of its own on the machine, or write the command with a tool niwa does not spawn"
+        )),
+    }
 }
 
 /// One `exec` or `run` a config reaches, with the command it runs when
@@ -407,7 +455,9 @@ fn closing(inside: &str, quote: char) -> Option<usize> {
 /// each one. The caller has already refused a substitution, so every
 /// command here is one the shell runs as written.
 fn programs(command: &str) -> impl Iterator<Item = Option<&str>> {
-    split_commands(command).into_iter().map(program_word)
+    split_commands(command)
+        .into_iter()
+        .map(|piece| program_word(piece).0)
 }
 
 /// Cut a command at every shell separator that stands outside quotes.
@@ -463,18 +513,56 @@ fn split_commands(command: &str) -> Vec<&str> {
     pieces
 }
 
+/// The shell's own words that a command follows: `if brew install jq;
+/// then` runs brew, and the word before it is syntax. `{` and `(` are
+/// separators here, so they never reach the walk. `for`, `case` and
+/// `in` are not here: the word after each is a name or a list of words,
+/// and reading it as a program would refuse `case "$1" in`.
+const KEYWORDS: [&str; 8] = ["if", "then", "elif", "else", "while", "until", "do", "!"];
+
 /// The word that names one command's program, past everything a shell
-/// reads before it.
+/// reads before it, and the first wrapper the walk stepped over.
 ///
 /// Redirections are dropped first, so a program hidden behind `>out` is
 /// still the word the walk reads. Assignments and wrappers the shared
-/// walk steps over. What is left is returned as written, for the caller
-/// to resolve and judge.
-fn program_word(piece: &str) -> Option<&str> {
+/// walk steps over, and a keyword is stepped over here. What is left is
+/// returned as written, for the caller to resolve and judge.
+fn program_word(piece: &str) -> (Option<&str>, Option<&str>) {
     let words: Vec<&str> = piece.split_ascii_whitespace().collect();
-    crate::shell::program(without_redirects(&words).into_iter(), |_| {
-        crate::shell::Reading::Program
+    crate::shell::program(without_redirects(&words).into_iter(), |word| {
+        if KEYWORDS.contains(&word) {
+            crate::shell::Reading::Before
+        } else {
+            crate::shell::Reading::Program
+        }
     })
+}
+
+/// A command's words the way a shell splits them: on blanks outside
+/// quotes, with the quotes and escapes taken off. `""` is a word of its
+/// own, and an empty one.
+fn shell_words(piece: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    let mut characters = piece.chars();
+    while let Some(character) = characters.next() {
+        match quote {
+            Some(open) if character == open => quote = None,
+            Some(_) => word.get_or_insert_default().push(character),
+            None => match character {
+                '\'' | '"' => {
+                    quote = Some(character);
+                    word.get_or_insert_default();
+                }
+                '\\' => word.get_or_insert_default().extend(characters.next()),
+                blank if blank.is_ascii_whitespace() => words.extend(word.take()),
+                _ => word.get_or_insert_default().push(character),
+            },
+        }
+    }
+    words.extend(word);
+    words
 }
 
 /// Is this name one a shell passes to exec unchanged? A quote, an
@@ -531,33 +619,6 @@ mod tests {
     const SPAWNED: [&str; 2] = ["brew", "git"];
 
     const INTERIOR: [&str; 3] = ["nvim", "ssh-keygen", "rustup"];
-
-    /// A command's words the way a shell splits them: on blanks
-    /// outside quotes, with the quotes taken off. `""` is a word of
-    /// its own, and an empty one.
-    fn shell_words(piece: &str) -> Vec<String> {
-        let mut words = Vec::new();
-        let mut word: Option<String> = None;
-        let mut quote: Option<char> = None;
-        let mut characters = piece.chars();
-        while let Some(character) = characters.next() {
-            match quote {
-                Some(open) if character == open => quote = None,
-                Some(_) => word.get_or_insert_default().push(character),
-                None => match character {
-                    '\'' | '"' => {
-                        quote = Some(character);
-                        word.get_or_insert_default();
-                    }
-                    '\\' => word.get_or_insert_default().extend(characters.next()),
-                    blank if blank.is_ascii_whitespace() => words.extend(word.take()),
-                    _ => word.get_or_insert_default().push(character),
-                },
-            }
-        }
-        words.extend(word);
-        words
-    }
 
     /// Freeze, the interior half of `every_cite_resolves`: an interior
     /// entry cites a config the drills carry, and the line it names is
@@ -718,7 +779,6 @@ mod tests {
     #[test]
     fn an_interior_tool_by_any_name_but_its_own_is_refused() {
         assert!(sound(r#"niwa.run("ssh-keygen -t ed25519")"#));
-        assert!(sound(r#"niwa.run("env ssh-keygen -t ed25519")"#));
         for (command, word) in [
             ("/usr/bin/ssh-keygen -t ed25519", "/usr/bin/ssh-keygen"),
             ("./ssh-keygen -t ed25519", "./ssh-keygen"),
@@ -743,6 +803,137 @@ mod tests {
         }
         let probe = "niwa.run(`/usr/bin/ssh-keygen -q -t ed25519 -N \"\" -f {niwa.home}/probe-key`, { unless = false })";
         assert!(refusal(probe).happened.contains("runs ssh-keygen as"));
+    }
+
+    /// A wrapper's option can take an argument, and the walk reads that
+    /// argument as the program. So every word after a wrapper that
+    /// names a tool niwa spawns is refused, whichever word the wrapper
+    /// runs.
+    #[test]
+    fn a_spawned_tool_anywhere_behind_a_wrapper_is_refused() {
+        for command in [
+            "nice -n 5 brew install jq",
+            "echo jq | xargs -I X brew install X",
+            "env -u FOO brew install jq",
+            "exec -a x brew install jq",
+            "nohup nice -n 5 /opt/homebrew/bin/brew install jq",
+            "env -u FOO 'brew' install jq",
+        ] {
+            let source = format!("niwa.run(\"{command}\")");
+            assert_eq!(
+                refusal(&source).happened,
+                format!("the command `{command}` names brew"),
+            );
+        }
+    }
+
+    /// A wrapper may run an interior tool by any word after it, and may
+    /// look for it on a PATH of its own, so an interior tool behind a
+    /// wrapper is refused, bare or by path.
+    #[test]
+    fn an_interior_tool_behind_a_wrapper_is_refused() {
+        for (command, wrapper) in [
+            ("env ssh-keygen -t ed25519", "env"),
+            ("env -i ssh-keygen -t ed25519", "env"),
+            ("env -P /usr/bin ssh-keygen -t ed25519", "env"),
+            ("command -p ssh-keygen -t ed25519", "command"),
+            ("nice -n 5 /usr/bin/ssh-keygen -t ed25519", "nice"),
+            ("exec -a x /usr/bin/ssh-keygen -t ed25519", "exec"),
+        ] {
+            let source = format!("niwa.run(\"{command}\")");
+            let trouble = refusal(&source);
+            assert_eq!(
+                trouble.happened,
+                format!("the command `{command}` hands ssh-keygen to `{wrapper}`"),
+            );
+            assert_eq!(
+                trouble.next.as_deref(),
+                Some("write ssh-keygen as the command's own program, with no wrapper before it")
+            );
+        }
+        assert!(sound(r#"niwa.run("nice -n 5 echo ssh")"#));
+    }
+
+    /// A keyword is syntax, and the program is the word after it, in a
+    /// condition as much as in a body.
+    #[test]
+    fn a_tool_behind_a_keyword_is_refused() {
+        for command in [
+            "if brew install jq; then :; fi",
+            "if true; then brew install jq; fi",
+            "if false; then :; elif brew install jq; then :; fi",
+            "if false; then :; else brew install jq; fi",
+            "while brew install jq; do break; done",
+            "until brew install jq; do :; done",
+            "while false; do brew install jq; done",
+            "! brew install jq",
+        ] {
+            let source = format!("niwa.run(\"{command}\")");
+            assert_eq!(
+                refusal(&source).happened,
+                format!("the command `{command}` names brew"),
+            );
+        }
+        for command in [
+            "if /usr/bin/ssh-keygen -t ed25519; then :; fi",
+            "while /usr/bin/ssh-keygen -t ed25519; do break; done",
+            "! /usr/bin/ssh-keygen -t ed25519",
+        ] {
+            let source = format!("niwa.run(\"{command}\")");
+            assert_eq!(
+                refusal(&source).happened,
+                format!("the command `{command}` runs ssh-keygen as `/usr/bin/ssh-keygen`"),
+            );
+        }
+        assert!(sound(
+            r#"niwa.run("if test -f $HOME/x; then echo yes; else echo no; fi")"#
+        ));
+        assert!(sound(
+            r#"niwa.run("for word in brew git; do echo $word; done")"#
+        ));
+        assert!(sound(r#"niwa.run("case $HOME in /*) echo abs;; esac")"#));
+    }
+
+    /// The shell takes quotes off a word before it reads an assignment,
+    /// so a quoted PATH is PATH.
+    #[test]
+    fn a_quoted_path_is_still_path() {
+        for (source, command) in [
+            (
+                "niwa.run(\"export PA''TH=/usr/bin; ssh-keygen\")",
+                "export PA''TH=/usr/bin; ssh-keygen",
+            ),
+            (
+                "niwa.run('export \"PATH\"=/usr/bin; ssh-keygen')",
+                "export \"PATH\"=/usr/bin; ssh-keygen",
+            ),
+            (
+                "niwa.run(`P\\ATH=/usr/bin ssh-keygen`)",
+                "P\\ATH=/usr/bin ssh-keygen",
+            ),
+        ] {
+            assert_eq!(
+                refusal(source).happened,
+                format!("the command `{command}` sets PATH"),
+            );
+        }
+    }
+
+    /// `hash` binds a name to a path, and a bare name after it reaches
+    /// that path rather than the shim.
+    #[test]
+    fn hash_is_refused() {
+        for command in [
+            "hash -p /usr/bin/ssh-keygen ssh-keygen; ssh-keygen",
+            "echo hi && hash -r",
+            "command hash -p /bin/echo x",
+        ] {
+            let source = format!("niwa.run(\"{command}\")");
+            assert_eq!(
+                refusal(&source).happened,
+                format!("the command `{command}` runs hash"),
+            );
+        }
     }
 
     /// A command that names PATH finds its tools somewhere other than

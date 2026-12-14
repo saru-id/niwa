@@ -407,6 +407,7 @@ fn leading(piece: &str) -> Option<&str> {
             crate::shell::Reading::Program
         },
     )
+    .0
     .map(crate::shell::resolved)
 }
 

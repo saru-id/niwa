@@ -58,38 +58,43 @@ pub enum Reading {
 }
 
 /// The word that names the program a command runs, past the words a
-/// shell reads before it.
+/// shell reads before it, and the first wrapper the walk stepped over
+/// on the way.
 ///
 /// Variable assignments and wrappers with their own options are always
 /// stepped over. Everything else the caller classifies through `read`.
 /// The returned word is the program as the command wrote it, not yet
 /// resolved to its last component: a caller that must judge the raw word
 /// still can. None means the command reaches no program.
+///
+/// The program past a wrapper is a guess. An option can take an
+/// argument, as `nice -n 5` does, and the walk reads that argument as
+/// the program. So the wrapper comes back too, for a caller that must
+/// not guess.
 pub fn program<'a>(
     words: impl Iterator<Item = &'a str>,
     read: impl Fn(&str) -> Reading,
-) -> Option<&'a str> {
-    let mut wrapped = false;
+) -> (Option<&'a str>, Option<&'a str>) {
+    let mut wrapper = None;
     for word in words {
         if assigns(word) {
             continue;
         }
         // A wrapper's own options stand between it and the program it
         // runs, so a word that looks like one is stepped over too.
-        if wrapped && word.starts_with('-') {
+        if wrapper.is_some() && word.starts_with('-') {
             continue;
         }
         match read(word) {
             Reading::Before => {}
-            Reading::Stops => return None,
+            Reading::Stops => return (None, wrapper),
             Reading::Program => {
-                if WRAPPERS.contains(&resolved(word)) {
-                    wrapped = true;
-                } else {
-                    return Some(word);
+                if !WRAPPERS.contains(&resolved(word)) {
+                    return (Some(word), wrapper);
                 }
+                wrapper = wrapper.or(Some(word));
             }
         }
     }
-    None
+    (None, wrapper)
 }
