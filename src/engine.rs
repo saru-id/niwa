@@ -672,6 +672,12 @@ impl Engine {
         })
     }
 
+    /// Whether this plan pass answered any declaration with the
+    /// verdict of the winner of its identity.
+    pub fn answered_early(&self) -> bool {
+        !self.answered.borrow().is_empty()
+    }
+
     /// The plan pass's items, in declaration order, and the
     /// declarations it answered with their winner's verdict.
     pub fn into_parts(

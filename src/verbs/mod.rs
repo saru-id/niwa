@@ -54,16 +54,19 @@ pub fn run_pass(
     engine: Option<Rc<Engine>>,
     facts: &crate::facts::Facts,
 ) -> Result<Analysis, Error> {
-    run_config(paths, engine, facts, false)
+    run_config(paths, engine, facts, None)
 }
 
-/// `run_pass`, with the config's `print` silenced when `silent` holds,
-/// for a pass whose run of the config already printed once.
+/// What a plan pass's config printed, line by line, held until the
+/// pass is trusted.
+type Printed = Rc<RefCell<Vec<Vec<u8>>>>;
+
+/// `run_pass`, with the config's `print` held in `printed` when given.
 fn run_config(
     paths: &Paths,
     engine: Option<Rc<Engine>>,
     facts: &crate::facts::Facts,
-    silent: bool,
+    printed: Option<Printed>,
 ) -> Result<Analysis, Error> {
     if !paths.config.join("init.luau").is_file() {
         return Err(Error::ConfigMissing {
@@ -81,8 +84,8 @@ fn run_config(
         _ => Limits::default(),
     };
     let runtime = Runtime::new(paths, &limits, |lua| {
-        if silent {
-            silence(lua)?;
+        if let Some(printed) = printed {
+            hold(lua, printed)?;
         }
         crate::api::build(lua, &ctx, facts)
     })?;
@@ -200,20 +203,59 @@ fn silence(lua: &mlua::Lua) -> mlua::Result<()> {
     )
 }
 
+/// A config's `print` that keeps each line in `printed`. Each value
+/// becomes text through the `tostring` the runtime ships, as the
+/// built-in `print` does, whatever the config later binds to that name.
+fn hold(lua: &mlua::Lua, printed: Printed) -> mlua::Result<()> {
+    let tostring: mlua::Function = lua.globals().get("tostring")?;
+    lua.globals().set(
+        "print",
+        lua.create_function(move |_, values: mlua::MultiValue| {
+            let mut line = Vec::new();
+            for (index, value) in values.into_iter().enumerate() {
+                if index > 0 {
+                    line.push(b'\t');
+                }
+                let text: mlua::LuaString = tostring.call(value)?;
+                line.extend_from_slice(&text.as_bytes());
+            }
+            printed.borrow_mut().push(line);
+            Ok(())
+        })?,
+    )
+}
+
+/// Print the lines a trusted plan pass held, through the runtime's own
+/// `print`. That `print` writes to the C library's standard output,
+/// whose buffer a pipe flushes only at exit, so the lines land where
+/// they land when the config prints them itself.
+fn replay(printed: &[Vec<u8>]) -> Result<(), Error> {
+    let lua = mlua::Lua::new();
+    let print: mlua::Function = lua.globals().get("print")?;
+    for line in printed {
+        print.call::<()>(lua.create_string(line)?)?;
+    }
+    Ok(())
+}
+
 /// The plan-pass prologue every reading verb shares: journal, the
 /// quiet run, a plan-mode engine, one run of the config, and the
 /// display plan. `only` and `skip_privileged` are what the execute
 /// pass will hold, when a plan precedes one.
 ///
-/// A pass that answered a declaration with a winner the pass itself
-/// does not declare, at that place with that spec, is thrown away
-/// whole, and the config plans again. The second pass drops those
-/// winners. If it too answers with a winner it does not declare, the
-/// third drops every winner. A pass with no winners answers nothing
-/// early, so it cannot disagree, and no run plans more than three
-/// times. Each pass has its own engine and its own run of the config,
-/// so a discarded pass leaves nothing behind. It asks the machine
-/// again, and its `print` is silent.
+/// A plan pass that answered any declaration early is trusted only if
+/// it ends without an error and its own analysis declares every winner
+/// it answered with, at that place with that spec. Otherwise it is
+/// thrown away whole, and the config plans again with less. After the
+/// first pass, a disagreement drops the wrong winners. An error, or a
+/// second disagreement, drops every winner. A pass with no winners
+/// answers nothing early: it is the plan pass with no quiet run, and
+/// its outcome, success or error, is final. So no run plans more than
+/// three times, and a pass that answered nothing early is final at
+/// once. Each pass has its own engine and its own run of the config,
+/// so a discarded pass leaves nothing behind. A pass that may be
+/// thrown away holds what the config prints, and only the trusted
+/// pass's lines are printed. A discarded pass asks the machine again.
 pub fn plan_pass(
     out: &crate::out::Out,
     paths: &Paths,
@@ -222,9 +264,9 @@ pub fn plan_pass(
 ) -> Result<(crate::model::action::Plan, Analysis), Error> {
     let facts = crate::facts::Facts::gather(paths);
     let mut winners = host_winners(paths, &facts);
-    let mut pass = 0;
+    let mut first = true;
     loop {
-        pass += 1;
+        let printed = (!winners.is_empty()).then(Printed::default);
         let engine = Rc::new(Engine::new(
             crate::engine::Mode::Plan {
                 winners: winners.clone(),
@@ -235,32 +277,48 @@ pub fn plan_pass(
             crate::journal::Journal::load(&paths.state)?,
             out.clone(),
         )?);
-        let analysis = run_config(paths, Some(Rc::clone(&engine)), &facts, pass > 1)?;
-        let plan = plan_of(engine, &analysis.overridden());
-        let wrong: std::collections::HashSet<_> = plan
-            .answered
-            .iter()
-            .map(|item| &item.declaration.identity)
-            .filter(|identity| {
-                winners.get(*identity).is_some_and(|winner| {
-                    !analysis.effective.iter().any(|declared| {
-                        declared.identity == winner.identity
-                            && declared.unit == winner.unit
-                            && declared.provenance == winner.provenance
-                            && declared.spec == winner.spec
+        let outcome = match run_config(paths, Some(Rc::clone(&engine)), &facts, printed.clone()) {
+            Err(_) if engine.answered_early() => {
+                winners.clear();
+                None
+            }
+            Err(error) => Some(Err(error)),
+            Ok(analysis) => {
+                let plan = plan_of(engine, &analysis.overridden());
+                let wrong: std::collections::HashSet<_> = plan
+                    .answered
+                    .iter()
+                    .map(|item| &item.declaration.identity)
+                    .filter(|identity| {
+                        winners.get(*identity).is_some_and(|winner| {
+                            !analysis.effective.iter().any(|declared| {
+                                declared.identity == winner.identity
+                                    && declared.unit == winner.unit
+                                    && declared.provenance == winner.provenance
+                                    && declared.spec == winner.spec
+                            })
+                        })
                     })
-                })
-            })
-            .cloned()
-            .collect();
-        if wrong.is_empty() {
-            return Ok((plan, analysis));
+                    .cloned()
+                    .collect();
+                if wrong.is_empty() {
+                    Some(Ok((plan, analysis)))
+                } else if first {
+                    winners.retain(|identity, _| !wrong.contains(identity));
+                    None
+                } else {
+                    winners.clear();
+                    None
+                }
+            }
+        };
+        if let Some(outcome) = outcome {
+            if let Some(printed) = printed {
+                replay(&printed.borrow())?;
+            }
+            return outcome;
         }
-        if pass == 1 {
-            winners.retain(|identity, _| !wrong.contains(identity));
-        } else {
-            winners.clear();
-        }
+        first = false;
     }
 }
 

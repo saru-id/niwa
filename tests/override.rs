@@ -143,10 +143,17 @@ fn autohide(home: &Path) -> Option<bool> {
 }
 
 fn set_autohide(home: &Path, value: bool) {
+    set_dock(home, &[("autohide", plist::Value::Boolean(value))]);
+}
+
+/// Lay the Dock's preferences with these keys and nothing else.
+fn set_dock(home: &Path, keys: &[(&str, plist::Value)]) {
     let dir = home.join("Library/Preferences");
     std::fs::create_dir_all(&dir).unwrap();
-    let mut dock = plist::Dictionary::new();
-    dock.insert("autohide".to_string(), plist::Value::Boolean(value));
+    let dock: plist::Dictionary = keys
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), value.clone()))
+        .collect();
     plist::Value::Dictionary(dock)
         .to_file_binary(dir.join("com.apple.dock.plist"))
         .unwrap();
@@ -559,6 +566,32 @@ const COUNT_KIND: &str = "local niwa = require(\"@niwa\")\n\
        reverse = false,\n\
      })\n";
 
+/// A module line that declares the counting kind's resource.
+const THING: &str = "local thing = require(\"@self/modules/kinds\")\n\
+     thing { name = \"t\", value = \"pass\" }\n";
+
+/// A host value the quiet pass reads as true and every plan pass as
+/// false: the `present` of a run that never succeeds.
+const PRESENT_HOST: &str = "local p = niwa.run('/usr/bin/false', { unless = false, optional = true })\n\
+     niwa.dock { autohide = p.present }\n";
+
+/// A module that raises an error when its Dock result reads changed,
+/// with a line printed before and after.
+const WOULD_FAIL: &str = "print(\"before\")\n\
+     local r = niwa.dock { autohide = false }\n\
+     if r.changed then error(\"boom\") end\n\
+     print(\"after\")\n";
+
+/// A module that declares the Dock key, counts the plan pass, prints a
+/// line, and then fails in every plan pass: the file it declares reads
+/// changed there, and unchanged in the quiet pass.
+const BROKEN: &str = "local thing = require(\"@self/modules/kinds\")\n\
+     thing { name = \"t\", value = \"pass\" }\n\
+     niwa.dock { autohide = true }\n\
+     print(\"loaded\")\n\
+     local f = niwa.file(\"~/.f\", { content = \"x\" })\n\
+     if f.changed then error(\"broken\") end\n";
+
 /// The pass before the plan asks the machine nothing and prints
 /// nothing: the machine's name is read once, and a line the config
 /// prints appears once. A custom check runs where the plan pass
@@ -876,7 +909,8 @@ fn a_config_that_fails_only_in_the_quiet_pass_plans_and_applies_as_before() {
 /// The config runs twice in a plan, and each run has its own time
 /// limit. A config that takes more than half the limit plans, though
 /// the two runs together take more than the limit. One that takes more
-/// than the limit fails once, with one message.
+/// than the limit fails once, with one message. One that runs past it
+/// only in a plan pass that answered early runs past it twice.
 #[test]
 fn the_time_limit_holds_each_run_of_the_config_alone() {
     let spin = |seconds: &str| {
@@ -900,6 +934,37 @@ fn the_time_limit_holds_each_run_of_the_config_alone() {
     assert_eq!(code, Some(2), "{error}");
     let (code, error) = spin("4");
     assert_eq!(code, Some(1), "{error}");
+    assert_eq!(
+        error.matches("ran past its time limit").count(),
+        1,
+        "{error}"
+    );
+
+    // Behind a result only the plan pass reads changed, the quiet run
+    // stays short and names the host's winner. The plan pass that
+    // answered early runs past the limit, and the one with no winners
+    // runs past it again: the limit twice before the run fails.
+    let home = overriding(
+        &format!(
+            "{THING}local d = niwa.dock {{ autohide = true }}
+             local f = niwa.file(\"~/.f\", {{ content = \"x\" }})
+             if f.changed then\n  local t = os.clock()\n  while os.clock() - t < 4 do end\nend\n"
+        ),
+        "niwa.dock { autohide = false }\n",
+        false,
+    );
+    write(home.path(), "modules/kinds.luau", COUNT_KIND);
+    let started = std::time::Instant::now();
+    let plan = command(home.path())
+        .args(["plan"])
+        .env("PATH", home.path().join("bin"))
+        .env("NIWA_SCRIPT_CAP", "3s")
+        .output()
+        .unwrap();
+    let error = stderr(&plan);
+    assert_eq!(plan.status.code(), Some(1), "{error}");
+    assert!(started.elapsed() >= std::time::Duration::from_secs(6));
+    assert_eq!(logged(home.path(), "count.log"), 2);
     assert_eq!(
         error.matches("ran past its time limit").count(),
         1,
@@ -986,66 +1051,119 @@ fn a_command_behind_a_key_the_quiet_pass_reads_wrong_runs_once() {
     assert!(plan.contains("1 would change"), "{plan}");
 }
 
-/// Three plan passes at most. The first answers the module's Dock key
+/// Three plan passes at most. The first answers the module's autohide
 /// with the host's value the quiet pass read, which the plan pass does
-/// not declare. The second drops that winner, so the module's result
-/// reads its own change, and the host's file, built from that result,
-/// no longer matches the winner the second pass answered the module's
-/// file with. The third has no winners, and plans as a run with no
-/// early answers. A custom check logs one line per plan pass, and the
-/// line the config prints appears once.
+/// not declare. The second drops that winner, so the module's autohide
+/// reads its own change, and the host's tile size, built from that
+/// result, no longer matches the winner the second pass answered the
+/// module's tile size with. The third has no winners at all, and plans
+/// as a run with no early answers. Had it kept the winner of the
+/// minimize effect, the module's tile size would read its own change
+/// there, the host's minimize effect built from it would disagree too,
+/// and a fourth pass would run. A custom check logs one line per plan
+/// pass, and the line the config prints appears once.
 #[test]
 fn a_plan_pass_that_disagrees_twice_plans_a_third_time_without_winners() {
     let home = overriding(
         "local shared = require(\"@self/modules/shared\")\n\
          local thing = require(\"@self/modules/kinds\")\n\
          thing { name = \"t\", value = \"pass\" }\n\
-         local r = niwa.dock { autohide = false }\n\
-         shared.put(r)\n\
-         local y = niwa.file(\"~/.y\", { content = \"module\" })\n\
-         niwa.file(\"~/.y-\" .. tostring(y.changed), { content = \"x\" })\n\
+         shared.put(\"autohide\", niwa.dock { autohide = false })\n\
+         shared.put(\"tilesize\", niwa.dock { tilesize = 64 })\n\
+         niwa.dock { minimize_effect = \"scale\" }\n\
          print(\"config loaded\")\n",
         "local shared = require(\"@self/modules/shared\")\n\
          local p = niwa.run('/usr/bin/false', { unless = false, optional = true })\n\
          niwa.dock { autohide = p.present }\n\
-         niwa.file(\"~/.y\", { content = shared.get().changed and \"a\" or \"b\" })\n",
+         niwa.dock { tilesize = shared.get(\"autohide\").changed and 32 or 48 }\n\
+         niwa.dock { minimize_effect = shared.get(\"tilesize\").changed and \"genie\" or \"suck\" }\n",
         false,
     );
-    write(home.path(), "modules/shared.luau", SHARED);
+    write(
+        home.path(),
+        "modules/shared.luau",
+        "local held = {}\n\
+         return {\n  put = function(k, r) held[k] = r end,\n  get = function(k) return held[k] end,\n}\n",
+    );
     write(home.path(), "modules/kinds.luau", COUNT_KIND);
-    set_autohide(home.path(), true);
+    set_dock(
+        home.path(),
+        &[
+            ("autohide", plist::Value::Boolean(true)),
+            ("tilesize", plist::Value::Integer(48.into())),
+        ],
+    );
     let plan = with_stubs(home.path(), &["plan"]);
     assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
     assert_eq!(logged(home.path(), "count.log"), 3);
-    let plan = stdout(&plan);
-    assert_eq!(plan.matches("config loaded").count(), 1, "{plan}");
-    assert!(plan.contains(".y-true"), "{plan}");
-    assert!(!plan.contains(".y-false"), "{plan}");
+    assert_eq!(stdout(&plan).matches("config loaded").count(), 1);
     applied(home.path());
-    assert_eq!(made(home.path(), ".y-"), [".y-true"]);
+    let dock =
+        plist::Value::from_file(home.path().join("Library/Preferences/com.apple.dock.plist"))
+            .unwrap();
+    let dock = dock.as_dictionary().unwrap();
+    assert_eq!(dock.get("autohide"), Some(&plist::Value::Boolean(false)));
     assert_eq!(
-        std::fs::read_to_string(home.path().join(".y")).unwrap(),
-        "a"
+        dock.get("tilesize"),
+        Some(&plist::Value::Integer(32.into()))
     );
+    assert_eq!(
+        dock.get("mineffect"),
+        Some(&plist::Value::String("genie".to_string()))
+    );
+}
+
+/// The quiet pass reads the host's value as true, and the machine
+/// holds false, so the plan pass that answers early reads the module's
+/// result as changed, and the config raises its error. That pass is
+/// thrown away, and the pass with no winners reads the result
+/// unchanged, as a run with no early answers does: the config plans
+/// and applies, and each line it prints appears once.
+#[test]
+fn a_config_a_wrong_winner_would_make_fail_plans_and_applies() {
+    let home = overriding(WOULD_FAIL, PRESENT_HOST, false);
+    set_autohide(home.path(), false);
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+    assert_eq!(stderr(&plan), "");
+    assert_eq!(stdout(&plan).matches("before").count(), 1);
+    assert_eq!(stdout(&plan).matches("after").count(), 1);
+    let apply = apply_output(home.path(), &[]);
+    assert_eq!(apply.status.code(), Some(0), "{}", stderr(&apply));
+    assert_eq!(stderr(&apply), "");
     assert_eq!(autohide(home.path()), Some(false));
 }
 
-/// A known limit: a wrong winner can make the first plan pass fail
-/// before the pass can be checked. The quiet pass reads the host's
-/// value as true, the machine holds false, and the module's result
-/// reads the change to true, so the config raises its error. The run
-/// fails. With no early answers the result reads unchanged, and the
-/// run plans and applies.
+/// The config fails in every plan pass. The pass that answered the
+/// module's Dock key early fails, and so does the pass with no winners.
+/// The error and its text are the second pass's, once, and the line
+/// the config printed before it appears once.
 #[test]
-fn a_config_a_wrong_winner_makes_fail_fails_the_plan() {
-    let home = overriding(
-        "local r = niwa.dock { autohide = false }\nif r.changed then error(\"boom\") end\n",
-        "local p = niwa.run('/usr/bin/false', { unless = false, optional = true })\n\
-         niwa.dock { autohide = p.present }\n",
-        false,
-    );
-    set_autohide(home.path(), false);
+fn a_broken_config_with_an_early_answer_fails_after_two_plan_passes() {
+    let home = overriding(BROKEN, "niwa.dock { autohide = false }\n", false);
+    write(home.path(), "modules/kinds.luau", COUNT_KIND);
     let plan = with_stubs(home.path(), &["plan"]);
     assert_eq!(plan.status.code(), Some(1));
-    assert!(stderr(&plan).contains("boom"), "{}", stderr(&plan));
+    let error = stderr(&plan);
+    assert_eq!(
+        error.matches("the config failed to load").count(),
+        1,
+        "{error}"
+    );
+    assert!(error.contains("broken"), "{error}");
+    assert_eq!(stdout(&plan), "loaded\n");
+    assert_eq!(logged(home.path(), "count.log"), 2);
+}
+
+/// The quiet pass names the host's winner of a key no module declares,
+/// so nothing is answered early, and a plan pass that fails is final
+/// at once. The line the config printed before the error appears once.
+#[test]
+fn a_broken_config_with_no_early_answer_plans_once() {
+    let home = overriding(BROKEN, "niwa.dock { tilesize = 48 }\n", false);
+    write(home.path(), "modules/kinds.luau", COUNT_KIND);
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(1));
+    assert_eq!(stdout(&plan), "loaded\n");
+    assert_eq!(logged(home.path(), "count.log"), 1);
 }
