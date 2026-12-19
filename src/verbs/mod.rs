@@ -289,18 +289,16 @@ pub fn plan_pass(
                 let wrong: std::collections::HashSet<_> = plan
                     .answered
                     .iter()
-                    .map(|item| &item.declaration.identity)
-                    .filter(|identity| {
-                        winners.get(*identity).is_some_and(|winner| {
-                            !analysis.effective.iter().any(|declared| {
-                                declared.identity == winner.identity
-                                    && declared.unit == winner.unit
-                                    && declared.provenance == winner.provenance
-                                    && declared.spec == winner.spec
+                    .filter(|answer| {
+                        plan.items
+                            .iter()
+                            .find(|item| item.declaration.identity == answer.declaration.identity)
+                            .is_none_or(|winner| {
+                                crate::engine::truth_of(&answer.action)
+                                    != crate::engine::scoped(only, skip_privileged, winner)
                             })
-                        })
                     })
-                    .cloned()
+                    .map(|answer| answer.declaration.identity.clone())
                     .collect();
                 if wrong.is_empty() {
                     Some(Ok((plan, analysis)))

@@ -1209,3 +1209,83 @@ fn an_error_in_an_early_answer_plans_again_without_winners() {
         "module\nhost\nmodule\nhost\n"
     );
 }
+
+/// `privileged` on `niwa.run` is not part of the spec. The host's run
+/// is privileged only when a file it declares reads unchanged, or only
+/// when it reads changed, so the quiet pass and the plan pass disagree
+/// about it. Under `--no-privileged` the module's early answer then
+/// differs from what the host's own run gets in the same pass, the pass
+/// is thrown away, and the pass with no winners answers the module with
+/// its own verdict, as c112137 does: the branch behind it is taken on
+/// the first apply in both shapes. The custom check logs one line per
+/// plan pass and one for the execute pass.
+#[test]
+fn a_privileged_flag_the_quiet_pass_reads_wrong_plans_again() {
+    for privileged in ["not s.changed", "s.changed"] {
+        let home = overriding(
+            &format!(
+                "{THING}local r = niwa.run('echo ran >>\"$HOME/runs.log\"; /usr/bin/touch \"$HOME/x\"', \
+                 {{ creates = \"~/x\" }})\n\
+                 if r.changed then niwa.file(\"~/.branched\", {{ content = \"x\" }}) end\n"
+            ),
+            &format!(
+                "local s = niwa.file(\"~/.seen\", {{ content = \"x\" }})\n\
+                 niwa.run('echo ran >>\"$HOME/runs.log\"; /usr/bin/touch \"$HOME/x\"', \
+                 {{ creates = \"~/x\", timeout = \"1m\", privileged = {privileged} }})\n"
+            ),
+            false,
+        );
+        write(home.path(), "modules/kinds.luau", COUNT_KIND);
+        applied_with(home.path(), &["--no-privileged"]);
+        assert!(home.path().join(".branched").is_file(), "{privileged}");
+        assert_eq!(logged(home.path(), "count.log"), 3, "{privileged}");
+    }
+}
+
+/// A custom check that reads Lua state the init sets between the
+/// module and the host file. At the module's place the host's spec
+/// reads in sync; at the host's place it reads a change. The early
+/// answer differs from the host's own verdict in the same pass, so the
+/// pass is thrown away, and the module's own verdict answers, as in
+/// c112137: the command behind it does not run, and the host's value
+/// lands. The check logs each spec it reads once per plan pass.
+#[test]
+fn an_early_answer_the_winner_does_not_get_plans_again() {
+    let home = home(
+        &format!(
+            "local thing = require(\"@self/modules/kinds\")\n\
+             local r = thing {{ name = \"t\", value = \"module\" }}\n\
+             if r.changed then niwa.run({RAN}) end\n"
+        ),
+        "require(\"@self/modules/state\").set()\n",
+        "local thing = require(\"@self/modules/kinds\")\nthing { name = \"t\", value = \"host\" }\n",
+    );
+    write(
+        home.path(),
+        "modules/kinds.luau",
+        "local niwa = require(\"@niwa\")\nlocal st = require(\"@self/modules/state\")\n\
+         return niwa.resource(\"probe.thing\", {\n\
+           check = function(h, s)\n\
+             h.exec(\"count \" .. s.value)\n\
+             if not st.ready() then return true end\n\
+             return h.exec(\"/bin/cat \\\"$HOME/thing\\\" 2>/dev/null\").stdout == s.value\n\
+           end,\n\
+           apply = function(h, s) h.exec(\"printf %s \" .. s.value .. \" >\\\"$HOME/thing\\\"\") end,\n\
+           describe = function(s) return \"thing \" .. s.value end,\n\
+           reverse = false,\n\
+         })\n",
+    );
+    write(home.path(), "modules/state.luau", STATE);
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("count.log")).unwrap(),
+        "module\nhost\nmodule\nhost\n"
+    );
+    applied(home.path());
+    assert_eq!(runs(home.path()), 0);
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("thing")).unwrap(),
+        "host"
+    );
+}

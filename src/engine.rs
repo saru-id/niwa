@@ -68,7 +68,7 @@ pub enum Mode {
 
 /// What a settled resource tells the config: the truth behind the
 /// frozen result table.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Truth {
     pub changed: bool,
     pub present: bool,
@@ -310,11 +310,7 @@ impl Engine {
             return Ok(None);
         };
         self.tried_early.set(true);
-        let held = only
-            .as_deref()
-            .is_some_and(|only| !winner.unit.is_named(only))
-            || (*skip_privileged && winner.privileged);
-        let action = if held {
+        let action = if held(only.as_deref(), *skip_privileged, winner) {
             Action::InSync
         } else {
             verdict(winner)?
@@ -843,7 +839,28 @@ fn find<'a>(
     })
 }
 
-const fn truth_of(action: &Action) -> Truth {
+/// Whether the execute pass holds this declaration: outside the unit
+/// `--only` names, or privileged under `--no-privileged`.
+pub fn held(only: Option<&str>, skip_privileged: bool, declaration: &Declaration) -> bool {
+    only.is_some_and(|only| !declaration.unit.is_named(only))
+        || (skip_privileged && declaration.privileged)
+}
+
+/// What the config reads from a plan item under the run's scope: that
+/// nothing moved when the execute pass holds it, its verdict otherwise.
+pub fn scoped(
+    only: Option<&str>,
+    skip_privileged: bool,
+    item: &crate::model::action::Item,
+) -> Truth {
+    if held(only, skip_privileged, &item.declaration) {
+        Truth::UNCHANGED
+    } else {
+        truth_of(&item.action)
+    }
+}
+
+pub const fn truth_of(action: &Action) -> Truth {
     let (changed, present) = match action {
         Action::InSync | Action::Unchecked => (false, true),
         Action::Create => (true, false),
