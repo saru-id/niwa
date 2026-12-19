@@ -108,6 +108,11 @@ pub struct Engine {
     /// Plan mode: the declarations answered with the verdict of their
     /// identity's host winner, each with that verdict.
     answered: RefCell<Vec<(Declaration, Action)>>,
+    /// Plan mode: whether the pass began an early answer. It is set
+    /// before the winner's verdict is computed, so an error raised
+    /// while computing it counts as an error in a pass that answered
+    /// early.
+    tried_early: std::cell::Cell<bool>,
     /// How many resources changed so far, for the failure screen's
     /// "applied · not reached" honesty.
     changed: RefCell<usize>,
@@ -167,6 +172,7 @@ impl Engine {
             truths: RefCell::new(HashMap::new()),
             items: RefCell::new(Vec::new()),
             answered: RefCell::new(Vec::new()),
+            tried_early: std::cell::Cell::new(false),
             changed: RefCell::new(0),
             protected: RefCell::new(Vec::new()),
             restarts_pending: RefCell::new(Vec::new()),
@@ -303,6 +309,7 @@ impl Engine {
         else {
             return Ok(None);
         };
+        self.tried_early.set(true);
         let held = only
             .as_deref()
             .is_some_and(|only| !winner.unit.is_named(only))
@@ -672,10 +679,11 @@ impl Engine {
         })
     }
 
-    /// Whether this plan pass answered any declaration with the
-    /// verdict of the winner of its identity.
-    pub fn answered_early(&self) -> bool {
-        !self.answered.borrow().is_empty()
+    /// Whether this plan pass began to answer any declaration with the
+    /// verdict of the winner of its identity, whether or not the answer
+    /// was reached.
+    pub const fn answered_early(&self) -> bool {
+        self.tried_early.get()
     }
 
     /// The plan pass's items, in declaration order, and the

@@ -1167,3 +1167,45 @@ fn a_broken_config_with_no_early_answer_plans_once() {
     assert_eq!(stdout(&plan), "loaded\n");
     assert_eq!(logged(home.path(), "count.log"), 1);
 }
+
+/// A flag the init sets between the module and the host file, for a
+/// custom check that reads Lua state.
+const STATE: &str = "local st = { ready = false }\n\
+     return {\n  set = function() st.ready = true end,\n  ready = function() return st.ready end,\n}\n";
+
+/// The early answer runs the custom check with the host's spec at the
+/// module's place, where the flag the init sets later is still unset,
+/// and the check raises an error there. The pass tried an early answer,
+/// so the error is not final: the pass with no winners runs each check
+/// where its own declaration stands, and the config plans. The stub
+/// logs each check, two per plan pass.
+#[test]
+fn an_error_in_an_early_answer_plans_again_without_winners() {
+    let home = home(
+        "local thing = require(\"@self/modules/kinds\")\nthing { name = \"t\", value = \"module\" }\n",
+        "require(\"@self/modules/state\").set()\n",
+        "local thing = require(\"@self/modules/kinds\")\nthing { name = \"t\", value = \"host\" }\n",
+    );
+    write(
+        home.path(),
+        "modules/kinds.luau",
+        "local niwa = require(\"@niwa\")\nlocal st = require(\"@self/modules/state\")\n\
+         return niwa.resource(\"probe.thing\", {\n\
+           check = function(h, s)\n\
+             h.exec(\"count \" .. s.value)\n\
+             if s.value == \"host\" and not st.ready() then error(\"not ready\") end\n\
+             return false\n\
+           end,\n\
+           apply = function(h, s) end,\n\
+           describe = function(s) return \"thing \" .. s.value end,\n\
+           reverse = false,\n\
+         })\n",
+    );
+    write(home.path(), "modules/state.luau", STATE);
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("count.log")).unwrap(),
+        "module\nhost\nmodule\nhost\n"
+    );
+}

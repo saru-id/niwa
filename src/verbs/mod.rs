@@ -243,15 +243,16 @@ fn replay(printed: &[Vec<u8>]) -> Result<(), Error> {
 /// display plan. `only` and `skip_privileged` are what the execute
 /// pass will hold, when a plan precedes one.
 ///
-/// A plan pass that answered any declaration early is trusted only if
-/// it ends without an error and its own analysis declares every winner
+/// A plan pass that began to answer any declaration early, whether or
+/// not the answer was reached, is trusted only if it ends without an
+/// error and its own analysis declares every winner
 /// it answered with, at that place with that spec. Otherwise it is
 /// thrown away whole, and the config plans again with less. After the
 /// first pass, a disagreement drops the wrong winners. An error, or a
 /// second disagreement, drops every winner. A pass with no winners
 /// answers nothing early: it is the plan pass with no quiet run, and
 /// its outcome, success or error, is final. So no run plans more than
-/// three times, and a pass that answered nothing early is final at
+/// three times, and a pass that began no early answer is final at
 /// once. Each pass has its own engine and its own run of the config,
 /// so a discarded pass leaves nothing behind. A pass that may be
 /// thrown away holds what the config prints, and only the trusted
