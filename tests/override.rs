@@ -1033,6 +1033,28 @@ fn a_host_declaration_behind_a_changed_result_keeps_the_command_running() {
     assert_eq!(autohide_writes(home.path()), 0);
 }
 
+/// A known limit: the quiet pass reads the host's value as true, built
+/// from `present`, which is the module's value, so it names no
+/// override of the module. Every real pass declares false. The
+/// module's declaration answers with its own verdict, and a command
+/// behind it runs on every apply while the key holds the host's value.
+#[test]
+fn a_host_value_the_quiet_pass_reads_as_the_modules_keeps_the_command_running() {
+    let home = overriding(
+        COMMAND_BEHIND_THE_KEY,
+        "local p = niwa.run('/usr/bin/false', { unless = false, optional = true })\n\
+         niwa.dock { autohide = p.present }\n",
+        false,
+    );
+    for round in 1..=3 {
+        applied(home.path());
+        assert_eq!(runs(home.path()), round);
+        assert_eq!(plan_exit(home.path()), Some(2));
+    }
+    assert_eq!(autohide_writes(home.path()), 1);
+    assert_eq!(autohide(home.path()), Some(false));
+}
+
 /// The quiet pass reads the host's value as true, built from
 /// `present`, and every real pass declares false, the module's own
 /// value. The plan pass that answered the module's declaration with
