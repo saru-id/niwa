@@ -1489,8 +1489,8 @@ fn an_early_answer_the_winner_does_not_get_plans_again() {
 /// The module declares the key only when a formula's `version` reads,
 /// which is nil in every plan pass and the installed version in the
 /// execute pass. The plan pass sees only the host's declaration; the
-/// execute pass makes the module's too. Only the plan's winner of the
-/// key writes: one journal step, the host's value, and an apply that
+/// execute pass makes the module's too, with another value. It writes
+/// nothing: one journal step, the host's value, and an apply that
 /// counts the one change that lands.
 #[test]
 fn a_declaration_only_the_execute_pass_makes_writes_nothing() {

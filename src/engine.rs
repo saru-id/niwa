@@ -49,9 +49,12 @@ pub enum Mode {
         declined: std::collections::HashSet<String>,
         /// The plan's winner of each identity a host file wins or two
         /// declarations with different specs share, with its plan
-        /// verdict. Only the winner writes such an identity: another
-        /// declaration with another spec writes nothing, even one only
-        /// this pass makes, so the key is written once.
+        /// verdict, taken from the whole plan before `--only` scopes
+        /// it. A declaration of such an identity whose spec differs
+        /// from the winner's writes nothing, even one only this pass
+        /// makes. A declaration with the winner's spec is no loser: it
+        /// writes at its own place, and the winner then finds the key
+        /// in sync.
         winners: Vec<crate::model::action::Item>,
         /// Declarations a host file overrides, with the plan pass's
         /// verdict for each. The plan resolved their identities to the
@@ -59,8 +62,8 @@ pub enum Mode {
         /// answers the config as the plan pass answered it, so a branch
         /// on its result goes the way it went in the plan. The list
         /// holds only what the plan pass declared. A declaration that
-        /// only this pass makes is not in it, and this pass settles it
-        /// like any other.
+        /// only this pass makes is not in it: `winners` holds it when
+        /// its identity has a winner and its spec differs.
         overridden: Vec<crate::model::action::Item>,
         /// Declarations the plan pass answered with the verdict of
         /// the host declaration that wins their identity, each with
@@ -442,13 +445,15 @@ impl Engine {
         if let Some(item) = find(overridden, declaration) {
             return Some(answered.unwrap_or_else(|| truth_of(&item.action)));
         }
-        // A declaration the plan pass did not make: it answers with the
-        // verdict the plan gave the winner. The winner matches by unit
-        // and place, not spec, because a spec built from a result can
-        // differ between the passes and the winner must still write.
-        // A declaration with the winner's spec writes the winner's
-        // value, and the winner then reads in sync, so it writes as
-        // before.
+        // Another declaration of a contested identity, with a spec that
+        // differs from the plan winner's, whether or not the plan pass
+        // made it: it writes nothing and answers with its plan answer,
+        // or else with the verdict the plan gave the winner. The winner
+        // matches by unit and place, not spec, because a spec built
+        // from a result can differ between the passes and the winner
+        // must still write. A declaration with the winner's spec is no
+        // loser: it writes at its own place, and that keeps the key
+        // written when this pass does not reach the winner.
         if let Some(winner) = winners
             .iter()
             .find(|winner| winner.declaration.identity == declaration.identity)
