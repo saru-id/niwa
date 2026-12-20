@@ -1,12 +1,9 @@
 --!strict
 -- A module sets the Dock's autohide to true and branches on the
 -- result: when the key changed, it declares a file. The host file sets
--- the key to false and wins. The module's declaration answers with the
--- verdict of the host's declaration: the plan pass compares the host's
--- value with the machine, and the execute pass answers with that same
--- verdict. So both passes take the branch: the first apply makes
--- the file the plan promised, and the plan after it is empty. The key
--- is written once, with the host's value, and the Dock restarts once.
+-- the key to false and wins. The first apply makes the file, and the
+-- plan after it is empty. Over two applies the key is written once,
+-- with the host's value, and the Dock restarts once.
 return scenario {
 	name = "a-branch-on-an-overridden-key-goes-one-way",
 	cites = { "C01-01", "C04-03" },

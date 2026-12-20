@@ -185,17 +185,19 @@ pub fn secrets_used(paths: &Paths) -> Option<Vec<(String, Option<String>)>> {
 }
 
 /// The host declaration that wins each identity, from a quiet run of
-/// the config before a plan pass. The run is the one `check` makes,
-/// with no engine: it compares nothing, runs no command, looks up no
-/// secret, and every result it reads says nothing changed. It reads
-/// the plan pass's facts and prints nothing. It has its own time
-/// limit, so a plan runs the config's code twice. It cannot fail the
-/// run: when it raises an error or finds a conflict it names no
-/// winner, and the plan pass reports what is wrong. A host declaration
-/// that depends on a result can make it name a winner the real passes
-/// do not declare, or miss one they do. `plan_pass` plans again
-/// without a winner it named wrongly. A declaration whose winner it
-/// missed answers with its own verdict.
+/// the config before a plan pass. It runs the config with no engine,
+/// as `check` does, but skips `check`'s tests of `@self` sources and
+/// of the gate. It compares nothing, runs no command, looks up no
+/// secret, and every result it reads says nothing changed and that the
+/// resource is present. It reads the plan pass's facts and prints
+/// nothing. It has its own time limit, so a plan runs the config's
+/// code twice. It cannot fail the run: when it raises an error or
+/// finds a conflict it names no winner, and the plan pass reports what
+/// is wrong. A host declaration that depends on a result can make it
+/// name a winner the plan pass does not declare, or miss one it does.
+/// `plan_pass` plans again when an early answer from a wrong winner
+/// differs from what the plan's own winner gets. A declaration whose
+/// winner it missed answers with its own verdict.
 fn host_winners(
     paths: &Paths,
     facts: &crate::facts::Facts,
@@ -279,20 +281,24 @@ fn replay(held: &Held) -> Result<(), Error> {
 /// display plan. `only` and `skip_privileged` are what the execute
 /// pass will hold, when a plan precedes one.
 ///
-/// A plan pass that began to answer any declaration early, whether or
-/// not the answer was reached, is trusted only if it ends without an
-/// error and its own analysis declares every winner
-/// it answered with, at that place with that spec. Otherwise it is
-/// thrown away whole, and the config plans again with less. After the
-/// first pass, a disagreement drops the wrong winners. An error, or a
-/// second disagreement, drops every winner. A pass with no winners
-/// answers nothing early: it is the plan pass with no quiet run, and
-/// its outcome, success or error, is final. So no run plans more than
-/// three times, and a pass that began no early answer is final at
-/// once. Each pass has its own engine and its own run of the config,
-/// so a discarded pass leaves nothing behind. A pass that may be
-/// thrown away holds what the config prints, and only the trusted
-/// pass's lines are printed. A discarded pass asks the machine again.
+/// The rule: a plan pass's early answers stand only if the pass
+/// finishes without an error, holds no more of what the config prints
+/// than `HELD_CAP`, and gives each early answer exactly what the pass's
+/// own winner of that identity gets, under the scope the execute pass
+/// holds. Otherwise the pass is thrown away whole, and the config plans
+/// again with less. A pass that began an early answer counts as one
+/// that answered early, even when computing the answer raised the
+/// error. After the first pass, early answers that differ drop their
+/// winners. An error in a pass that answered early, held output past
+/// the cap, or a second difference drops every winner. A pass with no
+/// winners answers nothing early and holds nothing: it is the plan
+/// pass with no quiet run, and its outcome, success or error, is
+/// final. So no run plans more than three times, and a pass that began
+/// no early answer is final at once unless it printed past the cap.
+/// Each pass has its own engine and its own run of the config, so a
+/// discarded pass leaves nothing behind. A pass that may be thrown
+/// away holds what the config prints, and only the kept pass's bytes
+/// are printed. A discarded pass asks the machine again.
 pub fn plan_pass(
     out: &crate::out::Out,
     paths: &Paths,
