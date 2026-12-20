@@ -1313,3 +1313,71 @@ fn a_declaration_only_the_execute_pass_makes_writes_nothing() {
     assert_eq!(autohide_writes(home.path()), 1);
     assert_eq!(autohide(home.path()), Some(false));
 }
+
+/// A module that prints `lines` numbered lines of 1023 characters, so
+/// each line is 1024 bytes with its newline, and then declares the
+/// Dock key the host file overrides.
+fn printing(lines: usize) -> String {
+    format!(
+        "{THING}for i = 1, {lines} do print(string.format(\"%04d\", i) .. string.rep(\"x\", 1019)) end\n\
+         niwa.dock {{ autohide = true }}\n"
+    )
+}
+
+/// The numbers of the printed lines in `output`, in the order they
+/// appear.
+fn printed_numbers(output: &str) -> Vec<usize> {
+    output
+        .lines()
+        .filter(|line| line.len() == 1023)
+        .filter_map(|line| line.get(..4)?.parse().ok())
+        .collect()
+}
+
+/// A plan pass holds at most 1 MiB of what the config prints. A config
+/// that prints more is planned again with no winners, which prints as
+/// it goes: every line once, in order, after two plan passes. A config
+/// that prints exactly 1 MiB keeps its early answer and plans once.
+#[test]
+fn a_pass_that_prints_past_the_cap_plans_again_without_winners() {
+    for (lines, passes) in [(1025, 2), (1024, 1)] {
+        let home = overriding(&printing(lines), "niwa.dock { autohide = false }\n", false);
+        write(home.path(), "modules/kinds.luau", COUNT_KIND);
+        let plan = with_stubs(home.path(), &["plan"]);
+        assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+        assert_eq!(
+            printed_numbers(&stdout(&plan)),
+            (1..=lines).collect::<Vec<_>>()
+        );
+        assert_eq!(logged(home.path(), "count.log"), passes, "{lines} lines");
+    }
+}
+
+/// A value whose `__tostring` raises an error stops `print` after the
+/// values before it. The held bytes are what the built-in `print`
+/// writes: caught, the next line continues the partial one. A partial
+/// line nothing follows gains a newline when it is printed: a known
+/// limit, where the built-in `print` leaves it without one.
+#[test]
+fn a_print_that_fails_partway_holds_what_the_built_in_writes() {
+    const BAD: &str =
+        "local bad = setmetatable({}, { __tostring = function() error(\"no text\") end })\n";
+    let home = overriding(
+        &format!("{BAD}pcall(print, \"a\", bad)\nprint(\"b\")\nniwa.dock {{ autohide = true }}\n"),
+        "niwa.dock { autohide = false }\n",
+        false,
+    );
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+    assert!(stdout(&plan).ends_with("\nab\n"), "{}", stdout(&plan));
+
+    let home = overriding(
+        &format!("{BAD}print(\"a\", bad)\nniwa.dock {{ autohide = true }}\n"),
+        "niwa.dock { autohide = false }\n",
+        false,
+    );
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(1));
+    assert!(stderr(&plan).contains("no text"), "{}", stderr(&plan));
+    assert_eq!(stdout(&plan), "a\n");
+}

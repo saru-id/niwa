@@ -57,9 +57,37 @@ pub fn run_pass(
     run_config(paths, engine, facts, None)
 }
 
-/// What a plan pass's config printed, line by line, held until the
-/// pass is trusted.
-type Printed = Rc<RefCell<Vec<Vec<u8>>>>;
+/// What a plan pass's config printed, held until the pass is trusted.
+type Printed = Rc<RefCell<Held>>;
+
+/// The bytes a held `print` wrote, and whether they passed the cap.
+#[derive(Default)]
+struct Held {
+    bytes: Vec<u8>,
+    over: bool,
+}
+
+/// The most a plan pass holds of what its config prints: 1 MiB. A
+/// config prints for a person, and 1 MiB is about 13,000 lines of 80
+/// characters, more than a plan shows anyone. The held bytes live
+/// outside the config's memory limit of 256 MB, so the cap keeps them
+/// small beside it. A pass that prints more is planned again with no
+/// winners, and that pass prints as it goes.
+const HELD_CAP: usize = 1 << 20;
+
+impl Held {
+    /// Keep `bytes`, or, past the cap, let everything held go.
+    fn keep(&mut self, bytes: &[u8]) {
+        if self.over {
+            return;
+        }
+        self.bytes.extend_from_slice(bytes);
+        if self.bytes.len() > HELD_CAP {
+            self.over = true;
+            self.bytes = Vec::new();
+        }
+    }
+}
 
 /// `run_pass`, with the config's `print` held in `printed` when given.
 fn run_config(
@@ -203,36 +231,44 @@ fn silence(lua: &mlua::Lua) -> mlua::Result<()> {
     )
 }
 
-/// A config's `print` that keeps each line in `printed`. Each value
-/// becomes text through the `tostring` the runtime ships, as the
-/// built-in `print` does, whatever the config later binds to that name.
+/// A config's `print` that keeps in `printed` the bytes the built-in
+/// `print` writes, in its order: each value becomes text through the
+/// `tostring` the runtime ships, then a tab before every value but the
+/// first, then a newline. A value whose text raises an error stops it
+/// after the values before it, as it stops the built-in.
 fn hold(lua: &mlua::Lua, printed: Printed) -> mlua::Result<()> {
     let tostring: mlua::Function = lua.globals().get("tostring")?;
     lua.globals().set(
         "print",
         lua.create_function(move |_, values: mlua::MultiValue| {
-            let mut line = Vec::new();
             for (index, value) in values.into_iter().enumerate() {
-                if index > 0 {
-                    line.push(b'\t');
-                }
                 let text: mlua::LuaString = tostring.call(value)?;
-                line.extend_from_slice(&text.as_bytes());
+                let mut held = printed.borrow_mut();
+                if index > 0 {
+                    held.keep(b"\t");
+                }
+                held.keep(&text.as_bytes());
             }
-            printed.borrow_mut().push(line);
+            printed.borrow_mut().keep(b"\n");
             Ok(())
         })?,
     )
 }
 
-/// Print the lines a trusted plan pass held, through the runtime's own
-/// `print`. That `print` writes to the C library's standard output,
-/// whose buffer a pipe flushes only at exit, so the lines land where
-/// they land when the config prints them itself.
-fn replay(printed: &[Vec<u8>]) -> Result<(), Error> {
+/// Print what a trusted plan pass held, line by line, through the
+/// runtime's own `print`. That `print` writes to the C library's
+/// standard output, whose buffer a pipe flushes when it fills and at
+/// exit. niwa writes nothing to standard output during a plan pass,
+/// so the lines land where they land when the config prints them
+/// itself. A last line with no newline gains one.
+fn replay(held: &Held) -> Result<(), Error> {
     let lua = mlua::Lua::new();
     let print: mlua::Function = lua.globals().get("print")?;
-    for line in printed {
+    let mut lines: Vec<&[u8]> = held.bytes.split(|byte| *byte == b'\n').collect();
+    if lines.last().is_some_and(|last| last.is_empty()) {
+        lines.pop();
+    }
+    for line in lines {
         print.call::<()>(lua.create_string(line)?)?;
     }
     Ok(())
@@ -278,7 +314,15 @@ pub fn plan_pass(
             crate::journal::Journal::load(&paths.state)?,
             out.clone(),
         )?);
-        let outcome = match run_config(paths, Some(Rc::clone(&engine)), &facts, printed.clone()) {
+        let ran = run_config(paths, Some(Rc::clone(&engine)), &facts, printed.clone());
+        let over = printed
+            .as_ref()
+            .is_some_and(|printed| printed.borrow().over);
+        let outcome = match ran {
+            _ if over => {
+                winners.clear();
+                None
+            }
             Err(_) if engine.answered_early() => {
                 winners.clear();
                 None
