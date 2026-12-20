@@ -724,12 +724,13 @@ fn a_command_between_the_module_and_the_host_reads_the_machine_as_it_stood() {
     assert_eq!(autohide(home.path()), Some(false));
 }
 
-/// The module declares the host's own value. Only the host's
-/// declaration writes the key, at the host's place: a command between
-/// them reads the machine before the write, and the module's result
-/// reads the host's verdict.
+/// The module declares the host's own value. A declaration with the
+/// winner's spec is no loser: it writes at its own place and reads its
+/// own verdict in both passes. A command between them sees the value,
+/// the host's declaration finds it in sync, and the key is written
+/// once.
 #[test]
-fn a_module_declaration_with_the_hosts_value_writes_nothing() {
+fn a_module_declaration_with_the_hosts_value_writes_it_at_its_place() {
     let home = home(
         "local dock = niwa.dock { autohide = false }\n\
          if dock.changed then\n  niwa.file(\"~/.branched\", { content = \"x\" })\nend\n",
@@ -740,11 +741,106 @@ fn a_module_declaration_with_the_hosts_value_writes_nothing() {
     applied(home.path());
     assert_eq!(
         std::fs::read_to_string(home.path().join("seen.log")).unwrap(),
-        "none\n"
+        "false\n"
     );
     assert_eq!(autohide(home.path()), Some(false));
     assert_eq!(autohide_writes(home.path()), 1);
     assert!(home.path().join(".branched").is_file());
+}
+
+/// The plan's winner of the key sits behind `if not j.version`, which
+/// every plan pass takes and the execute pass does not. Another
+/// declaration of the key with the same value, in the host file or in
+/// the module, writes it at its own place: the key is written once,
+/// and the plan after the apply is empty.
+#[test]
+fn a_winner_the_execute_pass_does_not_reach_leaves_the_same_value_to_write() {
+    let branch = "local j = niwa.brew.formula \"jq\"\n\
+         if not j.version then niwa.dock { autohide = false } end\n";
+    for (module, host) in [
+        (
+            String::new(),
+            format!("niwa.dock {{ autohide = false }}\n{branch}"),
+        ),
+        (
+            "niwa.dock { autohide = false }\n".to_string(),
+            branch.to_string(),
+        ),
+    ] {
+        let home = overriding(&module, &host, false);
+        let cellar = home.path().join("brew/Cellar/jq/1.7");
+        std::fs::create_dir_all(&cellar).unwrap();
+        std::fs::write(cellar.join("INSTALL_RECEIPT.json"), "{}").unwrap();
+        set_autohide(home.path(), true);
+        applied(home.path());
+        assert_eq!(autohide(home.path()), Some(false), "{module}");
+        assert_eq!(autohide_writes(home.path()), 1, "{module}");
+        assert_eq!(plan_exit(home.path()), Some(0), "{module}");
+    }
+}
+
+/// The module's run and the host's run share a spec, and only the
+/// host's is privileged, which the spec leaves out. Under
+/// `--no-privileged` the host's run is held, and the module's runs and
+/// reads its own verdict in both passes: the plan's branch is the
+/// apply's, and the second apply has nothing to do.
+#[test]
+fn a_same_spec_run_under_no_privileged_takes_the_plans_branch() {
+    let home = home(
+        "local r = niwa.run('echo ran >>\"$HOME/runs.log\"; /usr/bin/touch \"$HOME/x\"', { creates = \"~/x\" })\n\
+         if r.changed then niwa.file(\"~/.branched\", { content = \"x\" }) end\n",
+        "",
+        "niwa.run('echo ran >>\"$HOME/runs.log\"; /usr/bin/touch \"$HOME/x\"', \
+         { creates = \"~/x\", privileged = true })\n",
+    );
+    let plan = stdout(&with_stubs(home.path(), &["plan"]));
+    assert!(plan.contains("~/.branched"), "{plan}");
+    applied_with(home.path(), &["--no-privileged"]);
+    assert_eq!(runs(home.path()), 1);
+    assert!(home.path().join(".branched").is_file());
+    let again = applied_with(home.path(), &["--no-privileged"]);
+    assert!(again.contains("nothing to do"), "{again}");
+}
+
+/// The module declares the host's own value of a custom resource whose
+/// check reads Lua state the init sets between the module and the host
+/// file. The module reads its own verdict in both passes, so the apply
+/// runs no command the plan did not list.
+#[test]
+fn a_same_spec_custom_check_runs_no_command_the_plan_did_not_list() {
+    let home = home(
+        &format!(
+            "local thing = require(\"@self/modules/kinds\")\n\
+             local r = thing {{ name = \"t\", value = \"host\" }}\n\
+             if r.changed then niwa.run({RAN}) end\n"
+        ),
+        "require(\"@self/modules/state\").set()\n",
+        "local thing = require(\"@self/modules/kinds\")\nthing { name = \"t\", value = \"host\" }\n",
+    );
+    write(
+        home.path(),
+        "modules/kinds.luau",
+        "local niwa = require(\"@niwa\")\nlocal st = require(\"@self/modules/state\")\n\
+         return niwa.resource(\"probe.thing\", {\n\
+           check = function(h, s)\n\
+             if not st.ready() then return true end\n\
+             return h.exec(\"/bin/cat \\\"$HOME/thing\\\" 2>/dev/null\").stdout == s.value\n\
+           end,\n\
+           apply = function(h, s) h.exec(\"printf %s \" .. s.value .. \" >\\\"$HOME/thing\\\"\") end,\n\
+           describe = function(s) return \"thing \" .. s.value end,\n\
+           reverse = false,\n\
+         })\n",
+    );
+    write(home.path(), "modules/state.luau", STATE);
+    let plan = stdout(&with_stubs(home.path(), &["plan"]));
+    assert!(!plan.contains("runs.log"), "{plan}");
+    applied(home.path());
+    assert_eq!(runs(home.path()), 0);
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("thing")).unwrap(),
+        "host"
+    );
+    assert_eq!(plan_exit(home.path()), Some(0));
 }
 
 /// A custom kind that copies a file. Its check reads the copy.

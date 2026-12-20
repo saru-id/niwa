@@ -49,9 +49,9 @@ pub enum Mode {
         declined: std::collections::HashSet<String>,
         /// The plan's winner of each identity a host file wins or two
         /// declarations with different specs share, with its plan
-        /// verdict. Only the winner writes such an identity: any other
-        /// declaration of it writes nothing, even one only this pass
-        /// makes, so the key is written once, at the winner's place.
+        /// verdict. Only the winner writes such an identity: another
+        /// declaration with another spec writes nothing, even one only
+        /// this pass makes, so the key is written once.
         winners: Vec<crate::model::action::Item>,
         /// Declarations a host file overrides, with the plan pass's
         /// verdict for each. The plan resolved their identities to the
@@ -436,17 +436,19 @@ impl Engine {
         if let Some(item) = find(overridden, declaration) {
             return Some(answered.unwrap_or_else(|| truth_of(&item.action)));
         }
-        // Any other declaration of a contested identity writes nothing,
-        // whatever its spec and whether or not the plan pass made it.
-        // It answers with its plan answer, or else with the verdict the
-        // plan gave the winner. The winner matches by unit and place,
-        // not spec, because a spec built from a result can differ
-        // between the passes and the winner must still write.
+        // A declaration the plan pass did not make: it answers with the
+        // verdict the plan gave the winner. The winner matches by unit
+        // and place, not spec, because a spec built from a result can
+        // differ between the passes and the winner must still write.
+        // A declaration with the winner's spec writes the winner's
+        // value, and the winner then reads in sync, so it writes as
+        // before.
         if let Some(winner) = winners
             .iter()
             .find(|winner| winner.declaration.identity == declaration.identity)
             && (winner.declaration.unit != declaration.unit
                 || winner.declaration.provenance != declaration.provenance)
+            && winner.declaration.spec != declaration.spec
         {
             return Some(
                 answered.unwrap_or_else(|| scoped(only.as_deref(), *skip_privileged, winner)),
