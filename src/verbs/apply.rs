@@ -97,6 +97,7 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
             skip_privileged: options.no_privileged,
             only: options.only.clone(),
             declined,
+            winners: intent.contested(),
             overridden: std::mem::take(&mut intent.overridden),
             answered: std::mem::take(&mut intent.answered),
         },

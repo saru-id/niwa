@@ -47,6 +47,12 @@ pub enum Mode {
         /// Identities the person passed over in the interactive
         /// walk; they stand as they are, this run.
         declined: std::collections::HashSet<String>,
+        /// The plan's winner of each identity a host file wins or two
+        /// declarations with different specs share, with its plan
+        /// verdict. Only the winner writes such an identity: another
+        /// declaration with another spec writes nothing, even one only
+        /// this pass makes, so the key is written once.
+        winners: Vec<crate::model::action::Item>,
         /// Declarations a host file overrides, with the plan pass's
         /// verdict for each. The plan resolved their identities to the
         /// host's spec, so this pass leaves them as they stand. Each
@@ -409,6 +415,7 @@ impl Engine {
             skip_privileged,
             only,
             declined,
+            winners,
             overridden,
             ..
         } = &self.mode
@@ -428,6 +435,24 @@ impl Engine {
         // each declaration there answers with the first.
         if let Some(item) = find(overridden, declaration) {
             return Some(answered.unwrap_or_else(|| truth_of(&item.action)));
+        }
+        // A declaration the plan pass did not make: it answers with the
+        // verdict the plan gave the winner. The winner matches by unit
+        // and place, not spec, because a spec built from a result can
+        // differ between the passes and the winner must still write.
+        // A declaration with the winner's spec writes the winner's
+        // value, and the winner then reads in sync, so it writes as
+        // before.
+        if let Some(winner) = winners
+            .iter()
+            .find(|winner| winner.declaration.identity == declaration.identity)
+            && (winner.declaration.unit != declaration.unit
+                || winner.declaration.provenance != declaration.provenance)
+            && winner.declaration.spec != declaration.spec
+        {
+            return Some(
+                answered.unwrap_or_else(|| scoped(only.as_deref(), *skip_privileged, winner)),
+            );
         }
         if only
             .as_deref()

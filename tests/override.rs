@@ -1289,3 +1289,27 @@ fn an_early_answer_the_winner_does_not_get_plans_again() {
         "host"
     );
 }
+
+/// The module declares the key only when a formula's `version` reads,
+/// which is nil in every plan pass and the installed version in the
+/// execute pass. The plan pass sees only the host's declaration; the
+/// execute pass makes the module's too. Only the plan's winner of the
+/// key writes: one journal step, the host's value, and an apply that
+/// counts the one change that lands.
+#[test]
+fn a_declaration_only_the_execute_pass_makes_writes_nothing() {
+    let home = overriding(
+        "local j = niwa.brew.formula \"jq\"\nif j.version then niwa.dock { autohide = true } end\n",
+        "niwa.dock { autohide = false }\n",
+        false,
+    );
+    let cellar = home.path().join("brew/Cellar/jq/1.7");
+    std::fs::create_dir_all(&cellar).unwrap();
+    std::fs::write(cellar.join("INSTALL_RECEIPT.json"), "{}").unwrap();
+    let plan = stdout(&with_stubs(home.path(), &["plan"]));
+    assert!(plan.contains("2 checked · 1 would change"), "{plan}");
+    let apply = applied(home.path());
+    assert!(apply.contains("2 checked · 1 changed"), "{apply}");
+    assert_eq!(autohide_writes(home.path()), 1);
+    assert_eq!(autohide(home.path()), Some(false));
+}

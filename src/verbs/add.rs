@@ -84,6 +84,7 @@ fn add(out: &Out, provider: &str, name: &str) -> Result<ExitCode, Error> {
             skip_privileged: false,
             only: None,
             declined: std::collections::HashSet::new(),
+            winners: Vec::new(),
             overridden: Vec::new(),
             answered: Vec::new(),
         },
