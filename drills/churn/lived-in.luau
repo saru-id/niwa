@@ -47,6 +47,7 @@ return churn {
 	-- entry would hide them from every law.
 	moves { path = "~/Library/Caches/CloudKit/", why = "cloudd keeps its own record of the containers it syncs" },
 	moves { path = "~/Library/Caches/com.apple.CloudTelemetry/", why = "the telemetry service keeps what it has sent" },
+	moves { path = "~/Library/Caches/com.apple.akd/", why = "the account authentication daemon keeps a URL cache, SQLite in write-ahead mode" },
 	moves { path = "~/Library/Caches/com.apple.amsengagementd/", why = "the media engagement daemon keeps a URL cache, SQLite in write-ahead mode" },
 	moves { path = "~/Library/Caches/com.apple.ap.adprivacyd/", why = "the ad privacy daemon keeps a URL cache, SQLite in write-ahead mode" },
 	moves { path = "~/Library/Caches/com.apple.AppleMediaServices/", why = "the App Store daemon keeps its metrics store, SQLite in write-ahead mode" },
@@ -159,6 +160,7 @@ return churn {
 	moves { path = "~/Library/Preferences/com.apple.protectedcloudstorage.protectedcloudkeysyncing.plist", why = "the cloud key syncing daemon records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.Safari.PasswordBreachAgent.plist", why = "the breach agent records when it last checked" },
 	moves { path = "~/Library/Preferences/com.apple.SafariBookmarksSyncAgent.plist", why = "the bookmark sync agent records its own last run" },
+	moves { path = "~/Library/Preferences/com.apple.screencapture.plist", why = "the screen capture service records when it last reported its analytics" },
 	moves { path = "~/Library/Preferences/com.apple.siri.sirisuggestions.plist", why = "the Siri suggestion daemon records what it suggested" },
 	moves { path = "~/Library/Preferences/com.apple.siriactionsd.plist", why = "the Siri actions daemon records what it holds" },
 	moves { path = "~/Library/Preferences/com.apple.siriknowledged.plist", why = "the Siri knowledge daemon records its own last run" },
