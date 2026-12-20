@@ -1,0 +1,10 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 499
+expression: text
+---
+ init ──────────────────────────────
+~ drill.marker:alpha   marker alpha
+~ drill.entry:omega    register entry omega
+~ drill.rooted:deep    rooted deep
+~ 3 checked · 3 would change

@@ -45,7 +45,7 @@ fn add(out: &Out, provider: &str, name: &str) -> Result<ExitCode, Error> {
     let paths = Paths::resolve()?;
     super::refuse_mid_merge(&paths, "adding")?;
     let _lock = crate::apply::Lock::take(&paths.state)?;
-    let analysis = super::run_pass(&paths, None)?;
+    let analysis = super::run_pass(&paths, None, &crate::facts::Facts::gather(&paths))?;
 
     let identity = Identity::new(kind, name);
     let kind = identity.kind.clone();
@@ -84,6 +84,9 @@ fn add(out: &Out, provider: &str, name: &str) -> Result<ExitCode, Error> {
             skip_privileged: false,
             only: None,
             declined: std::collections::HashSet::new(),
+            winners: Vec::new(),
+            overridden: Vec::new(),
+            answered: Vec::new(),
         },
         paths,
         journal,

@@ -34,7 +34,7 @@ fn pull(out: &Out, all: bool) -> Result<ExitCode, Error> {
     let paths = Paths::resolve()?;
     super::refuse_mid_merge(&paths, "pulling")?;
     let _lock = crate::apply::Lock::take(&paths.state)?;
-    let analysis = super::run_pass(&paths, None)?;
+    let analysis = super::run_pass(&paths, None, &crate::facts::Facts::gather(&paths))?;
     let mut journal = Journal::load(&paths.state)?;
     let mut baseline = Baseline::load(&paths.state);
 

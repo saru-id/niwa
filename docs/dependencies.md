@@ -59,7 +59,8 @@ pinned in place of what it weighs. For the crates in the dependency graph,
 
 ### serde and serde_json
 
-- Does: serialization for the journal and the `--json` interface.
+- Does: serialization for the journal and the `--json` interface, and
+  for the compiled drill contracts the runner hands the shim.
 - Why not our own: serde is the Rust serialization layer; a hand-rolled
   format would be a liability in a schema-versioned file.
 - Maintenance: dtolnay, current, foundational to the ecosystem.
@@ -68,8 +69,10 @@ pinned in place of what it weighs. For the crates in the dependency graph,
 
 ### sha2
 
-- Does: SHA-256 digests, for acknowledging file bytes in the journal
-  and verifying release checksums.
+- Does: SHA-256 digests, for acknowledging file bytes in the journal,
+  verifying release checksums, and marking a drill machine's files in
+  the runner, where a digest is what keeps file contents out of a
+  rendered diff.
 - Why not our own: rewriting a cryptographic hash is how tools get
   quietly wrong hashes.
 - Maintenance: RustCrypto team, current.
@@ -84,8 +87,8 @@ pinned in place of what it weighs. For the crates in the dependency graph,
   yourself is the mistake. age is a small, audited format built for
   exactly this shape of problem.
 - Maintenance: the reference Rust implementation, actively maintained.
-- Weight: the largest tree here (curve and AEAD crates, BSD-3-Clause
-  dalek crates among them), all pure Rust.
+- Weight: the largest tree here (curve, AEAD and post-quantum key
+  exchange crates, BSD-3-Clause dalek crates among them), all pure Rust.
 - License: MIT OR Apache-2.0; curve25519-dalek and friends BSD-3-Clause.
 
 ### jiff
@@ -162,6 +165,23 @@ pinned in place of what it weighs. For the crates in the dependency graph,
 - Weight: dev-only (rand and friends).
 - License: MIT OR Apache-2.0.
 
+### rexpect
+
+- Does: drives niwa through a real pseudo-terminal in the drill runner. It
+  spawns the binary, waits for a prompt, answers it, and reads the exit
+  status, which is what the `/usr/bin/script -q` and `perl alarm` pair did
+  for the shell drills.
+- Why not our own: a correct expect loop is forkpty, non-blocking reads, a
+  deadline on every wait, and a bounded kill on the way out. Each of those
+  has a way to go wrong that only shows up as a flaky test, which is the one
+  thing this tier may not have.
+- Maintenance: the rust-cli organization, current, releases through 2026,
+  edition 2024.
+- Weight: the drill runner's alone; niwa's own manifest is untouched, so
+  nothing reaches the release binary (nix, regex, tempfile, thiserror, and
+  comma are already here). The optional `which` feature stays off.
+- License: MIT OR Apache-2.0.
+
 ### cargo-llvm-cov
 
 - Does: produces the coverage report `make verify` adds. It instruments
@@ -174,6 +194,49 @@ pinned in place of what it weighs. For the crates in the dependency graph,
 - Pin: none enforced; 0.8.7 is the version the coverage run is exercised
   with. It runs on developer machines only, so CI does not pin it.
 - License: Apache-2.0 OR MIT.
+
+### tart
+
+- Does: makes and unmakes the macOS guests the real-world drills run on.
+  It clones a pinned image copy-on-write, boots the clone with no window
+  and the payload mounted read-only, answers with the address to reach it
+  at, and deletes it afterwards.
+- Why not our own: the alternative is Apple's Virtualization framework
+  directly, which means owning image formats, disk snapshots, NAT
+  addressing and a registry client. tart is the tool that already does
+  that, and the whole of what niwa asks of it is six subcommands.
+- Maintenance: Cirrus Labs, current, releases through 2026, and the
+  publisher of the base image below.
+- Pin: 2.32.1 exactly, in `drills/runner/src/vm.rs`. The argv is the
+  whole interface, and a release that renamed `tart ip --wait` or
+  `tart run --dir` would boot a guest and fail further in.
+  `drills doctor` reads the installed version and refuses another.
+  It runs on the machine that hosts the real-world drills, by hand
+  only, so CI installs it nowhere.
+- License: Fair Source License 0.9, with a use limitation of 100 cores.
+  It is a developer tool on one Mac and never ships, so nothing in a
+  release carries it and `cargo deny` sees nothing of it.
+
+### macos-sequoia-vanilla
+
+- Does: the factory-new base state. A Mac with no package manager and
+  nothing in the home but what the installer put there, which is what
+  the two installer scenarios have to start from. It does carry the
+  Command Line Tools, so the installer's trigger-and-wait for them is
+  the one branch a real-world scenario cannot reach.
+- Why not our own: building a macOS image means driving Apple's own
+  installer through a first-boot assistant. The published image is that
+  work, done once, by the people who publish the tool that runs it.
+- Maintenance: Cirrus Labs, rebuilt with each macOS point release.
+- Pin: the digest
+  `sha256:57a83b1b52f928f5b11b0963927178fd6c4cac52c315279f227c27cc5ab81587`,
+  in `drills/images.luau`. A digest is the whole image, so a re-tagged
+  `latest` cannot change what a drill ran on. The lived-in state is
+  built from that digest by `drills/images/lived-in.sh` and pinned by
+  the stamp the recipe leaves in the guest, because an image built here
+  has no digest to pin.
+- License: the image carries Apple's own macOS software license, which
+  allows two guests per host. `drills/runner/src/vm.rs` allows two.
 
 ## Site dependencies
 

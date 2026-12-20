@@ -1,0 +1,347 @@
+name: nightly
+
+# What the two gates cannot reach: the drills against a real macOS, on
+# machines this project does not own. `check` proves the tool on one
+# runner in minutes. This runs the catalog on machines GitHub throws
+# away, and files what it finds.
+on:
+  schedule:
+    # Nightly. The minute is off the hour because runs scheduled on the
+    # hour wait in a longer queue.
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: The word the generated batch is drawn from. Without one the date is the seed.
+        required: false
+        type: string
+      minutes:
+        description: How long a batch job may go on starting cases.
+        required: false
+        default: "60"
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    # GitHub runs a step without a shell as `bash -e`, with no pipefail, while
+    # the workflow linters read every run block as `-eo pipefail`. Naming the
+    # shell makes the linted semantics the executed ones.
+    shell: bash
+
+concurrency:
+  # One nightly at a time, and a running one is never cancelled: it holds
+  # machines that are already part way through cases.
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    # A fork must not run the nightly: it files issues on the repository it
+    # runs in, and a scheduled run in a fork would file them there.
+    if: github.repository == 'saru-id/niwa'
+    runs-on: macos-15
+    # Minutes on a warm machine. Forty-five leaves room for a cold runner,
+    # because a tight timeout reads as a flake.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      seed: ${{ steps.batch.outputs.seed }}
+      written: ${{ steps.jobs.outputs.written }}
+      generated: ${{ steps.jobs.outputs.generated }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Restore the Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: check
+          # `check` is the only writer of this key. A second writer would
+          # race it.
+          save-if: false
+      - name: Build the workspace
+        run: cargo build --workspace
+      - name: Draw the batch
+        id: batch
+        env:
+          ASKED: ${{ inputs.seed }}
+        run: |
+          # A dispatch names the seed it wants to reproduce. A scheduled run
+          # has nobody to name one, so the date is the word: two nights are
+          # two batches, and either one can be drawn again by name.
+          seed="${ASKED:-$(date -u +%Y-%m-%d)}"
+          # Generated first, then written down. The tool is what refuses a
+          # seed nothing can be drawn from, and a seed carried to four other
+          # jobs before anything read it would be a night of refusals.
+          ./target/debug/drills generate --seed "$seed"
+          printf 'seed=%s\n' "$seed" >>"$GITHUB_OUTPUT"
+      - name: Run the written stub pass
+        # A red here is the night's news and not the end of it: the ledger
+        # this leaves is half the divergence join, and the real tier still
+        # has to run for the join to say whether the machine or the scenario
+        # is what broke.
+        continue-on-error: true
+        env:
+          NIWA_BIN: ${{ github.workspace }}/target/debug/niwa
+        run: |
+          # The standard invocation and nothing else: what the join compares
+          # has to be the same run the tool gate runs, or a difference
+          # between the two worlds could be a difference between two
+          # commands.
+          ./target/debug/drills run
+      - name: Move the written stub ledger aside
+        # The two stub passes each write target/drills/stub/ran.json, and the
+        # second would land on the first. Moving it is one line here; a
+        # ledger path threaded through the tool would be a second way of
+        # naming a file only this job ever reads twice.
+        run: |
+          # A pass that fell over before it judged anything left no ledger.
+          # That is the night's news and not a reason to end the night here.
+          mkdir -p target/drills/stub/written
+          [ ! -f target/drills/stub/ran.json ] ||
+            mv target/drills/stub/ran.json target/drills/stub/written/ran.json
+      - name: Run the generated stub pass
+        continue-on-error: true
+        env:
+          NIWA_BIN: ${{ github.workspace }}/target/debug/niwa
+          SEED: ${{ steps.batch.outputs.seed }}
+        run: ./target/debug/drills run --generated --seed "$SEED"
+      - name: Read the jobs
+        id: jobs
+        env:
+          SEED: ${{ steps.batch.outputs.seed }}
+        run: |
+          # Each answer lands in a variable of its own first. A command
+          # substitution inside printf's arguments hides the exit status of
+          # the command that failed, and this job would carry an empty
+          # matrix on to four machines.
+          written="$(./target/debug/drills matrix --for runner)"
+          generated="$(./target/debug/drills matrix --for runner --generated --seed "$SEED")"
+          {
+            printf 'written=%s\n' "$written"
+            printf 'generated=%s\n' "$generated"
+          } >>"$GITHUB_OUTPUT"
+      - name: Keep the plan on the run
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: drills-plan
+          # Both stub ledgers: the written pass's under written/ and the
+          # generated pass's beside it. The report joins each of them against
+          # the real world, so a night that uploaded one would have half a
+          # join.
+          path: |
+            target/drills/stub/
+            target/drills/generated/
+          # Two weeks. A red night is read the morning after, and a run
+          # nobody opened in a fortnight is one nobody is going to.
+          retention-days: 14
+
+  written:
+    name: written · ${{ matrix.label }} · slot ${{ matrix.slot }}
+    needs: plan
+    # A matrix cannot expand an empty list, and a set of scenarios where
+    # none asks for a runner is an empty list.
+    if: needs.plan.outputs.written != '[]'
+    strategy:
+      # One red machine must not take the others down with it: each job is
+      # a claim of its own.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.written) }}
+    runs-on: ${{ matrix.label }}
+    # A batch of hand-written cases on a real machine. Ninety minutes is a
+    # generous ceiling: a case's time on a hosted runner is not measured, so
+    # the box is set wide rather than fitted to a number.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Note when this job started
+        id: started
+        # Before the checkout and the build, because those are minutes of the
+        # box too. The deadline the run is given is what is left of the
+        # dispatch's clock once they are paid for.
+        run: printf 'at=%s\n' "$(date +%s)" >>"$GITHUB_OUTPUT"
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Restore the Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: check
+          # `check` is the only writer of this key. A second writer would
+          # race it.
+          save-if: false
+      - name: Build the workspace
+        run: cargo build --workspace
+      - name: Run this slot
+        env:
+          NIWA_BIN: ${{ github.workspace }}/target/debug/niwa
+          LABEL: ${{ matrix.label }}
+          SLOT: ${{ matrix.slot }}
+          SLOTS: ${{ matrix.slots }}
+          MINUTES: ${{ inputs.minutes || '60' }}
+          STARTED: ${{ steps.started.outputs.at }}
+        run: |
+          # What is left of the clock after the build. A deadline counted
+          # from the run's own first case would let a slow build push the
+          # last case past the job's timeout, and a job the timeout kills
+          # leaves no ledger at all.
+          left=$((MINUTES - ($(date +%s) - STARTED) / 60))
+          [ "$left" -gt 0 ] || left=0
+          ./target/debug/drills run --world real --runner \
+            --label "$LABEL" --slot "$SLOT" --slots "$SLOTS" \
+            --deadline "$left"
+      - name: Keep what the slot left
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: drills-written-${{ matrix.label }}-${{ matrix.slot }}
+          path: target/drills/real/
+          # Two weeks. A red night is read the morning after, and a run
+          # nobody opened in a fortnight is one nobody is going to.
+          retention-days: 14
+
+  generated:
+    name: generated · ${{ matrix.label }} · slot ${{ matrix.slot }}
+    # After the written tier and not beside it. Five macOS jobs at once is
+    # the whole allowance, and two batch tiers in flight would be nine jobs
+    # queueing behind each other with the box running on every one of them.
+    needs: [plan, written]
+    # `written` may have been skipped, and a skipped job is not a reason to
+    # skip this one.
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.generated != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.generated) }}
+    runs-on: ${{ matrix.label }}
+    # The backstop behind `--deadline`. The tool stops starting cases at the
+    # clock the dispatch names; this ends a job that wedged inside one.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Note when this job started
+        id: started
+        # Before the checkout and the build, because those are minutes of the
+        # box too.
+        run: printf 'at=%s\n' "$(date +%s)" >>"$GITHUB_OUTPUT"
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Restore the Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: check
+          # `check` is the only writer of this key. A second writer would
+          # race it.
+          save-if: false
+      - name: Build the workspace
+        run: cargo build --workspace
+      - name: Draw the same batch
+        env:
+          SEED: ${{ needs.plan.outputs.seed }}
+        run: ./target/debug/drills generate --seed "$SEED"
+      - name: Run this slot
+        env:
+          NIWA_BIN: ${{ github.workspace }}/target/debug/niwa
+          SEED: ${{ needs.plan.outputs.seed }}
+          LABEL: ${{ matrix.label }}
+          SLOT: ${{ matrix.slot }}
+          SLOTS: ${{ matrix.slots }}
+          MINUTES: ${{ inputs.minutes || '60' }}
+          STARTED: ${{ steps.started.outputs.at }}
+        run: |
+          # The deadline is a start gate inside the tool: a case started past
+          # it would run its whole length past it, and a job killed by the
+          # timeout above leaves no ledger at all. What is passed is what is
+          # left of the clock once the build is paid for.
+          left=$((MINUTES - ($(date +%s) - STARTED) / 60))
+          [ "$left" -gt 0 ] || left=0
+          ./target/debug/drills run --world real --runner --generated \
+            --seed "$SEED" \
+            --label "$LABEL" --slot "$SLOT" --slots "$SLOTS" \
+            --deadline "$left"
+      - name: Keep what the slot left
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: drills-generated-${{ matrix.label }}-${{ matrix.slot }}
+          path: target/drills/real/
+          # Two weeks. A red night is read the morning after, and a run
+          # nobody opened in a fortnight is one nobody is going to.
+          retention-days: 14
+
+  intel:
+    name: intel
+    needs: plan
+    runs-on: macos-15-intel
+    # A release build, a package, an install, an apply and an uninstall. An
+    # Intel runner builds this workspace in well under an hour.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Run the smoke
+        run: .github/scripts/intel-smoke.sh "$RUNNER_TEMP/intel"
+      - name: Keep the transcript
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: drills-intel
+          path: ${{ runner.temp }}/intel/transcript/
+          # Two weeks. A red night is read the morning after, and a run
+          # nobody opened in a fortnight is one nobody is going to.
+          retention-days: 14
+
+  report:
+    name: report
+    needs: [plan, written, generated, intel]
+    # Every job answers for itself, and a night where one of them never ran
+    # is exactly the night worth reporting.
+    if: always() && needs.plan.result != 'skipped'
+    runs-on: ubuntu-24.04
+    # Reading ledgers and filing one issue. Fifteen ends a stuck job.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # The one job that files anything. Nothing above it can write to this
+      # repository at all.
+      issues: write
+      # `gh run download` reads this run's own artifacts.
+      actions: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Gather what the night left
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --dir "$RUNNER_TEMP/night"
+      - name: File what is red
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHT_SEED: ${{ needs.plan.outputs.seed }}
+        run: .github/scripts/nightly-issue.sh "$RUNNER_TEMP/night"

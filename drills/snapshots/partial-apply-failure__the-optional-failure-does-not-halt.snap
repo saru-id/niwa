@@ -1,0 +1,9 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+ init ──────────────────────────────
++ brew.formula:broken
++ ~/.nice-configured
++ ~/.after-the-batch
+✓ 6 checked · 1 changed · 1 failed · [t]

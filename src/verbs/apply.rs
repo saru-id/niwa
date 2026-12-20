@@ -58,8 +58,12 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
     let _lock = Lock::take(&paths.state)?;
 
     // Pass one: predict.
-    let (mut intent, _) = super::plan_pass(out, &paths)?;
+    let (mut intent, _) =
+        super::plan_pass(out, &paths, options.only.as_deref(), options.no_privileged)?;
 
+    // The winners come from the whole plan: a host winner outside
+    // `--only` still holds another declaration of its key.
+    let winners = intent.contested();
     scope_to_only(&mut intent, options.only.as_deref())?;
 
     let pending = intent.pending();
@@ -96,6 +100,9 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
             skip_privileged: options.no_privileged,
             only: options.only.clone(),
             declined,
+            winners,
+            overridden: std::mem::take(&mut intent.overridden),
+            answered: std::mem::take(&mut intent.answered),
         },
         paths.clone(),
         journal,
@@ -103,7 +110,12 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
     )?);
     let prefetches = arm_progress(&engine, &paths, &intent, pending);
 
-    let run = super::run_pass(&paths, Some(Rc::clone(&engine))).and_then(|_| engine.finish());
+    let run = super::run_pass(
+        &paths,
+        Some(Rc::clone(&engine)),
+        &crate::facts::Facts::gather(&paths),
+    )
+    .and_then(|_| engine.finish());
     for handle in prefetches {
         let _ = handle.join();
     }
@@ -128,10 +140,12 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
 
     let skipped = engine.privileged_skipped();
     if !skipped.is_empty() {
-        out.note(&format!(
-            "{} need administrator rights and were left as they are",
-            count(skipped.len(), "step")
-        ));
+        let predicate = if skipped.len() == 1 {
+            "needs administrator rights and was left as it is"
+        } else {
+            "need administrator rights and were left as they are"
+        };
+        out.note(&format!("{} {predicate}", count(skipped.len(), "step")));
     }
 
     if options.verify {
@@ -307,7 +321,7 @@ fn sandbox_rehearsal(out: &Out, real: &Paths) -> Result<ExitCode, Error> {
 }
 
 fn rehearse(out: &Out, paths: &Paths) -> Result<ExitCode, Error> {
-    let (intent, _) = super::plan_pass(out, paths)?;
+    let (intent, _) = super::plan_pass(out, paths, None, false)?;
 
     let mut journal = Journal::load(&paths.state)?;
     let lock = crate::lockfile::Lockfile::load(paths)?;
@@ -403,7 +417,9 @@ fn spawn_prefetches(
 }
 
 /// `--only` scopes the run to one unit; a name nothing answers to is
-/// a refusal, not a silent no-op.
+/// a refusal, not a silent no-op. A unit whose every declaration a
+/// host file overrides has no item, only overridden declarations, and
+/// it still answers to its name.
 fn scope_to_only(intent: &mut crate::model::action::Plan, only: Option<&str>) -> Result<(), Error> {
     let Some(only) = only else {
         return Ok(());
@@ -411,6 +427,7 @@ fn scope_to_only(intent: &mut crate::model::action::Plan, only: Option<&str>) ->
     if !intent
         .items
         .iter()
+        .chain(&intent.overridden)
         .any(|item| item.declaration.unit.is_named(only))
     {
         return Err(Error::Apply {
@@ -439,12 +456,14 @@ fn privileged_block(out: &Out, intent: &crate::model::action::Plan) {
         return;
     }
     out.plain("");
+    let predicate = if privileged.len() == 1 {
+        "needs administrator rights"
+    } else {
+        "need administrator rights"
+    };
     out.result(
         Mark::Waiting,
-        &format!(
-            "{} need administrator rights",
-            count(privileged.len(), "step")
-        ),
+        &format!("{} {predicate}", count(privileged.len(), "step")),
     );
     for item in privileged {
         out.note(&format!(
@@ -525,7 +544,7 @@ fn checklist_line(declaration: &crate::model::Declaration) -> String {
 /// silence, and name the resource and source line of anything that
 /// still reports a change.
 fn verify(out: &Out, paths: &Paths, ignore_privileged: bool, only: Option<&str>) -> ExitCode {
-    let second = super::plan_pass(out, paths).map(|(plan, _)| plan);
+    let second = super::plan_pass(out, paths, only, ignore_privileged).map(|(plan, _)| plan);
     let second = match second {
         Ok(second) => second,
         Err(error) => {

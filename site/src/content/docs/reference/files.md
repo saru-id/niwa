@@ -98,7 +98,7 @@ is stored under the hash the lockfile pins, so two machines resolving the same
 | `$ZDOTDIR/.zshrc`, or `~/.zshrc` | one PATH line, carrying the comment that lets `uninstall` remove exactly it |
 | `~/Library/LaunchAgents/rs.niwa.watcher.plist` | the watcher's launchd job |
 | `~/Library/LaunchAgents/<label>.plist` | one plist per `niwa.service`, named after its label |
-| `~/Library/LaunchAgents/homebrew.mxcl.<name>.plist` | read to check a `niwa.brew.service` |
+| `~/Library/LaunchAgents/sh.brew.<name>.plist`, or `homebrew.mxcl.<name>.plist` | read to check a `niwa.brew.service`. The name depends on the Homebrew version, and niwa accepts either |
 | `~/Library/Preferences/` | user preference domains, and one of the watcher's two watch paths |
 | `/Library/Preferences/` | the only place an absolute `defaults` domain may live |
 | `/Library/Managed Preferences/` | read to find the keys an organization already governs |

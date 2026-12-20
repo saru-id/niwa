@@ -56,6 +56,16 @@ export const ENV_VARS: readonly EnvVar[] = [
     role: 'How often a long run prints a progress line, in seconds. The default is 30.',
   },
   {
+    name: 'NIWA_DEADLINE_CAP',
+    reader: 'tool',
+    role: 'Shortens the deadline every child of niwa runs under. It belongs to the testing tiers, and a value longer than the deadline changes nothing.',
+  },
+  {
+    name: 'NIWA_SCRIPT_CAP',
+    reader: 'tool',
+    role: 'Shortens the wall clock one config run gets. The default is 10 seconds, and a longer value changes nothing.',
+  },
+  {
     name: 'NO_COLOR',
     reader: 'tool',
     role: 'Set and not empty: no color. The marks stay, so the screen still reads.',

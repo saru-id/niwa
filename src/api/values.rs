@@ -151,6 +151,7 @@ fn make_secret(lua: &Lua, ctx: &Ctx, arg: &mlua::Value) -> mlua::Result<Table> {
         return Err(mlua::Error::external(crate::error::Error::SecretMissing {
             name,
             looked,
+            during: crate::error::Stage::Plan,
         }));
     }
 

@@ -1,0 +1,8 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+ init ──────────────────────────────
++ ~/.zshrc
+apply 1 change? [y/N] y
+✓ 1 checked · 1 changed · [t]

@@ -27,18 +27,56 @@ pub struct Limits {
 }
 
 impl Default for Limits {
+    /// The one place that reads `NIWA_SCRIPT_CAP`. What the value does
+    /// is all in `within`, where a test hands one in without touching
+    /// the environment every other test runs under.
+    ///
+    /// A released niwa ignores the variable: a short cap downgrades
+    /// secret resolution from the keychain to a repo file and turns the
+    /// plan pass into a rubber stamp, and that knob must not exist in a
+    /// shipped binary. The drills run the debug binary, so the testing
+    /// tiers keep it.
     fn default() -> Self {
-        // Generous for a config, hostile to a hang: an accidental
-        // `while true` dies in seconds pointing at the config line,
-        // and a runaway table cannot exhaust the machine.
-        Self {
-            time: Duration::from_secs(10),
-            memory: 256 * 1024 * 1024,
-        }
+        Self::within(cap_in_build(
+            std::env::var_os("NIWA_SCRIPT_CAP").as_deref(),
+            cfg!(debug_assertions),
+        ))
     }
 }
 
+/// The cap the environment names, but only in a debug build.
+/// `debug_build` is the whole of the difference, split from the
+/// environment read so a test can prove a released niwa returns
+/// nothing here whatever the variable holds.
+const fn cap_in_build(
+    spelled: Option<&std::ffi::OsStr>,
+    debug_build: bool,
+) -> Option<&std::ffi::OsStr> {
+    if debug_build { spelled } else { None }
+}
+
 impl Limits {
+    /// The limits one config run is built with, under the cap it was
+    /// given. Ten seconds is generous for a config and hostile to a
+    /// hang: an accidental `while true` dies in seconds pointing at
+    /// the config line, and a runaway table cannot exhaust the
+    /// machine.
+    ///
+    /// Ten seconds is also longer than a test can wait out and shorter
+    /// than the effects an execute pass drives, so a drill proving the
+    /// two clocks are separate shortens this one. The variable belongs
+    /// to the testing tiers; `docs/testing.md` names it.
+    ///
+    /// `execute` is out of the cap's reach on purpose: the execute
+    /// pass's own clock is what lets a slow installer land inside a
+    /// script that still has lines to run.
+    fn within(spelled: Option<&std::ffi::OsStr>) -> Self {
+        Self {
+            time: crate::util::cap(Duration::from_secs(10), spelled),
+            memory: 256 * 1024 * 1024,
+        }
+    }
+
     /// The execute pass runs real effects inside the script's clock:
     /// installers and downloads take minutes and carry their own
     /// deadlines. Two hours bounds a worst-case first provisioning
@@ -151,6 +189,48 @@ mod tests {
             panic!("expected a script error");
         };
         assert!(detail.contains("time limit"), "{detail}");
+    }
+
+    /// The cap shortens the script clock and never lengthens it, and
+    /// the execute pass keeps the two hours it needs for an installer
+    /// whatever the variable says.
+    #[test]
+    fn the_script_cap_only_ever_shortens() {
+        use std::ffi::OsStr;
+        let ten = Duration::from_secs(10);
+        assert_eq!(
+            crate::util::cap(ten, Some(OsStr::new("800ms"))),
+            Duration::from_millis(800)
+        );
+        assert_eq!(crate::util::cap(ten, Some(OsStr::new("30s"))), ten);
+        assert_eq!(crate::util::cap(ten, Some(OsStr::new("soon"))), ten);
+        assert_eq!(crate::util::cap(ten, None), ten);
+        assert_eq!(Limits::execute().time, Duration::from_hours(2));
+    }
+
+    /// The cap reaches the clock a run is built with. The test hands
+    /// the value in rather than exporting it. `set_var` is unsafe, and
+    /// one test's environment is every parallel test's.
+    #[test]
+    fn the_script_cap_shortens_the_clock_a_run_is_built_with() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            Limits::within(Some(OsStr::new("800ms"))).time,
+            Duration::from_millis(800)
+        );
+        assert_eq!(Limits::within(None).time, Duration::from_secs(10));
+    }
+
+    /// A released niwa ignores `NIWA_SCRIPT_CAP` however it is spelled;
+    /// the testing tiers, built with debug assertions, read it.
+    #[test]
+    fn a_release_build_ignores_the_script_cap() {
+        use std::ffi::OsStr;
+        assert_eq!(cap_in_build(Some(OsStr::new("800ms")), false), None);
+        assert_eq!(
+            cap_in_build(Some(OsStr::new("800ms")), true),
+            Some(OsStr::new("800ms"))
+        );
     }
 
     #[test]

@@ -15,6 +15,14 @@ before every commit. Run `make verify` before you call any work
 finished: it adds the drills and the coverage report. Neither gate is
 ever skipped.
 
+A scenario file under `drills/scenarios/` is code, not data. The drill
+runner reads it as Luau and runs its steps as the person who started
+the run. `make check` never runs a scenario's steps, so reading a
+branch is safe. A scenario's steps run only when a maintainer runs
+`make drills` or `make verify`, or after a merge on the nightly. A
+scenario from a pull request nobody has merged is code nobody has
+reviewed, and running the drills is running it.
+
 ## CI
 
 GitHub Actions runs `check` and `site-check` on every pull request and
@@ -28,6 +36,14 @@ request, and scans the code for security problems. A push to main
 deploys the site when it touches the tool or the site. A version tag
 builds the release artifacts, verifies them, and publishes them with a
 record of how they were built.
+
+A nightly workflow runs the drills against real macOS on runners
+GitHub throws away, and smokes the x86_64 build on an Intel one. It is
+the only workflow that files anything: the job that reports a red
+night is the one job that may write issues, and every other job in the
+tree can only read. A red is filed once per scenario and machine and
+commented on after that, so a failure that lasts a week is one issue.
+A green night says nothing.
 
 Every third-party action is pinned to a full commit SHA, with a comment
 naming the tag. Every tool CI installs is pinned to an exact version.
@@ -43,9 +59,23 @@ checksum.
   interface chapter of the design, and is covered by a snapshot test.
 - Errors answer four questions, in order: what was being done, what
   happened, what to do next, and what state the machine is in.
-- Tests and drills never touch the real home directory, real
-  preferences, real services, or real package managers. They run in
-  sandboxes. Every spawned process has a timeout.
+- Tests and stub-world drills never touch the real home directory,
+  real preferences, real services, or real package managers. They run
+  in sandboxes. Every spawned process has a timeout.
+- Real-world drills are the one exception. They run only on a machine
+  something attests can be thrown away. `Disposal` in the drill runner
+  is that attestation, and it holds two things today: a virtual
+  machine the runner cloned and will delete, and a GitHub-hosted
+  runner, which five facts read together identify and which GitHub
+  deletes when the job ends. Four of those facts are in the
+  environment and the fifth is in the machine's own account database,
+  which is what a shell cannot export. The second is consulted only
+  under an explicit flag. The runner refuses a real-world drill on any
+  other machine, before it builds anything. Three things hold there as
+  they hold everywhere: every spawned process has a timeout, no drill
+  signs in with a real Apple ID, and no drill reaches a real remote.
+  Such a drill reaches the network only where the claim is about the
+  network, which is the release the installer fetches.
 
 ## Prose rules
 

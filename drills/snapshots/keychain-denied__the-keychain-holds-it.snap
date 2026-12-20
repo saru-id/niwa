@@ -1,0 +1,8 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 214
+expression: text
+---
+ init ──────────────────────────────
++ ~/.netrc
+~ 1 checked · 1 would change

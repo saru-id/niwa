@@ -1,8 +1,8 @@
-# Shared helpers for drills. Every drill is a hermetic end-to-end
-# scenario: a throwaway home, the real binary, numbered self-checking
-# steps, and assertions on files and exit codes.
+# shellcheck shell=sh
+# The sandbox and helpers for the shell drill: a throwaway home, the
+# real binary, and numbered self-checking steps.
 #
-# Drills never touch the real home, real preferences, real services,
+# A drill never touches the real home, real preferences, real services,
 # or real package managers. Every spawned process has a deadline.
 
 set -eu
@@ -32,15 +32,18 @@ export LLVM_PROFILE_FILE="${LLVM_PROFILE_FILE:-$SANDBOX/%p-%m.profraw}"
 export NIWA_MANAGED_PREFS="$SANDBOX/managed"
 mkdir -p "$NIWA_MANAGED_PREFS"
 
-# Homebrew resolves into the sandbox by default; the real Cellar must
-# never answer a drill's survey. Drills that stub brew re-export the
-# same value.
+# Homebrew resolves into the sandbox; the real Cellar must never
+# answer a drill's survey.
 export HOMEBREW_PREFIX="$SANDBOX/brew"
 mkdir -p "$HOMEBREW_PREFIX/Cellar" "$HOMEBREW_PREFIX/Caskroom"
 
-# Default stubs for every tool that could reach the real machine. A
-# drill that forgets to stub one of these must hit a harmless no-op,
-# never the real thing. Drills prepend their own bin to override.
+# Stubs for the tools that end a process or reach launchd, the window
+# server, the keychain, the network, or the machine's name and hardware
+# id. A call to one of these never reaches the real tool, except git,
+# which passes local work through and refuses a remote clone. Every
+# other tool is the real one, `defaults` among them: the drill's
+# config declares only files, and its niwa reaches none of them that
+# change the machine.
 STUBS="$SANDBOX/stubs"
 mkdir -p "$STUBS"
 for tool in killall launchctl osascript ioreg; do
@@ -49,13 +52,13 @@ for tool in killall launchctl osascript ioreg; do
     chmod 755 "$STUBS/$tool"
 done
 # security answers "item not found"; the real keychain never hears
-# from a drill. Drills proving keychain behavior write their own.
+# from a drill.
 printf '#!/bin/sh\necho "security $*" >>"%s/system.log"\nexit 44\n' \
     "$SANDBOX" >"$STUBS/security"
 chmod 755 "$STUBS/security"
-# curl fails fast: no drill reaches the network unless it stubs its
-# own. git passes through to the real binary for local work but
-# refuses remote clones the same way.
+# curl fails fast: no drill reaches the network. git passes through to
+# the real binary for local work but refuses remote clones the same
+# way.
 printf '#!/bin/sh\necho "curl $*" >>"%s/system.log"\nexit 22\n' \
     "$SANDBOX" >"$STUBS/curl"
 chmod 755 "$STUBS/curl"
@@ -83,64 +86,11 @@ export PATH="$STUBS:/usr/bin:/bin"
 cleanup() { rm -rf "$SANDBOX"; }
 trap cleanup EXIT
 
-# stub_brew [logfile]: the one general-purpose brew. Lays receipts in
-# the sandbox prefix for install (formulae and casks in their own
-# rooms), removes them for uninstall, and answers brew services with
-# an agent plist. Drills proving brew-specific behavior (failure
-# shapes, outdated, slowness) write their own stub instead.
-stub_brew() {
-    _brewlog="${1:-$SANDBOX/brew.log}"
-    BIN="$SANDBOX/bin"
-    mkdir -p "$BIN" "$HOMEBREW_PREFIX/Cellar" "$HOMEBREW_PREFIX/Caskroom"
-    cat >"$BIN/brew" <<BREW_STUB
-#!/bin/sh
-echo "brew \$*" >>"$_brewlog"
-case "\$1" in
-install)
-    shift
-    kind="Cellar"
-    for name in "\$@"; do
-        if [ "\$name" = "--cask" ]; then kind="Caskroom"; continue; fi
-        mkdir -p "$HOMEBREW_PREFIX/\$kind/\$name/1.0.0"
-        [ "\$kind" = "Cellar" ] && echo '{"installed_on_request":true}' \
-            >"$HOMEBREW_PREFIX/Cellar/\$name/1.0.0/INSTALL_RECEIPT.json"
-    done
-    ;;
-uninstall)
-    shift
-    kind="Cellar"
-    for name in "\$@"; do
-        if [ "\$name" = "--cask" ]; then kind="Caskroom"; continue; fi
-        rm -rf "$HOMEBREW_PREFIX/\$kind/\$name"
-    done
-    ;;
-services)
-    if [ "\$2" = "start" ]; then
-        mkdir -p "$HOME/Library/LaunchAgents"
-        printf '<?xml version="1.0"?><plist version="1.0"><dict/></plist>' \
-            >"$HOME/Library/LaunchAgents/homebrew.mxcl.\$3.plist"
-    elif [ "\$2" = "stop" ]; then
-        rm -f "$HOME/Library/LaunchAgents/homebrew.mxcl.\$3.plist"
-    fi
-    ;;
-esac
-exit 0
-BREW_STUB
-    chmod 755 "$BIN/brew"
-}
-
-# bounded <seconds> <command...>: a hard deadline for anything a
-# drill runs outside the niwa() wrapper (pseudo-tty walks, the
-# installer). macOS ships no timeout tool; perl's alarm serves.
-bounded() {
-    _limit="$1"
-    shift
-    /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$_limit" "$@"
-}
-
 # niwa <args...>: run the binary against the sandbox with a hard
 # deadline; the exit code lands in $STATUS without tripping set -e.
 # The deadline is perl's alarm, because macOS ships no timeout tool.
+# The drill that sources this file reads STATUS.
+# shellcheck disable=SC2034
 niwa() {
     STATUS=0
     /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 60 \

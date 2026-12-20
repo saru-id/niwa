@@ -176,6 +176,39 @@ fn the_apply_screen_shows_the_work_then_the_summary() {
     });
 }
 
+/// One privileged step and nothing else. The waiting block counts it
+/// and the closing note reports it skipped, and both must read "1 step
+/// needs … and was left as it is" — the singular the plural screens
+/// (no-privileged-skip, privileged-prompt-once) do not exercise.
+fn one_privileged_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    write(
+        home.path(),
+        "init.luau",
+        r#"local niwa = require("@niwa")
+local rooted = niwa.resource("test.rooted", {
+    check = function() return false end,
+    apply = function() end,
+    reverse = false,
+    describe = function(spec) return "rooted " .. spec.name end,
+    privileged = true,
+})
+rooted { name = "deep" }
+"#,
+    );
+    home
+}
+
+#[test]
+fn the_privileged_lines_agree_when_one_step_is_skipped() {
+    let home = one_privileged_home();
+    let run = niwa(home.path(), &["apply", "--yes", "--no-privileged"], false);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    insta::with_settings!({filters => vec![(r"\d+\.\d+s", "[t]")]}, {
+        insta::assert_snapshot!("apply_one_privileged_skipped_piped", run.stdout);
+    });
+}
+
 #[test]
 fn the_protected_screen_offers_a_force_the_shell_cannot_rewrite() {
     let home = tempfile::tempdir().unwrap();
@@ -254,6 +287,15 @@ fn the_dashboard_screen_answers_in_one_look() {
 
 #[test]
 fn the_machines_screen_reads_the_fleet_from_stamps() {
+    // The screen pads each age to a column, so an age that grows a
+    // digit moves the rest of its row. Stamps a fixed distance behind
+    // the clock hold every age, and every row, to the same bytes on
+    // any day.
+    let weeks_ago = |weeks: i64| {
+        jiff::Timestamp::now()
+            .checked_sub(jiff::SignedDuration::from_hours(weeks * 7 * 24))
+            .unwrap()
+    };
     let home = tempfile::tempdir().unwrap();
     write(
         home.path(),
@@ -263,18 +305,22 @@ fn the_machines_screen_reads_the_fleet_from_stamps() {
     write(
         home.path(),
         "state/laptop.toml",
-        "machine_id = \"AAAA-1111\"\nname = \"laptop\"\napplied = \"2026-08-01T09:00:00Z\"\nniwa = \"0.1.0\"\nresources = 12\n",
+        &format!(
+            "machine_id = \"AAAA-1111\"\nname = \"laptop\"\napplied = \"{}\"\nniwa = \"0.1.0\"\nresources = 12\n",
+            weeks_ago(3)
+        ),
     );
     write(
         home.path(),
         "state/workbox.toml",
-        "machine_id = \"BBBB-2222\"\nname = \"workbox\"\napplied = \"2026-06-15T09:00:00Z\"\nniwa = \"0.1.0\"\nresources = 40\ntags = [\"work\"]\n",
+        &format!(
+            "machine_id = \"BBBB-2222\"\nname = \"workbox\"\napplied = \"{}\"\nniwa = \"0.1.0\"\nresources = 40\ntags = [\"work\"]\n",
+            weeks_ago(9)
+        ),
     );
     let run = niwa(home.path(), &["machines"], false);
     assert_eq!(run.code, 0);
-    insta::with_settings!({filters => vec![(r"\d+[smhdw] ago|just now", "[ago]")]}, {
-        insta::assert_snapshot!(run.stdout);
-    });
+    insta::assert_snapshot!(run.stdout);
 }
 
 #[test]

@@ -1,0 +1,14 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+ init ──────────────────────────────
++ ~/.before-the-noise
++ brew.formula:hello
++ ~/.after-the-noise
+✗ brew.formula:hello failed · init.luau:3
+  brew install hello (exit 0)
+  ==> Downloading the bottle
+  ==> Pouring the bottle
+  Warning: the post-install step did not finish
+✗ 1 change applied · 2 not reached · re-run to continue (done work is skipped)

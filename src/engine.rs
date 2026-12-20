@@ -25,7 +25,17 @@ use crate::plan::compare;
 
 pub enum Mode {
     /// Read the machine, predict results, change nothing.
-    Plan,
+    Plan {
+        /// The host declaration that wins each identity, as a quiet
+        /// run of the config before this pass found it. A host file
+        /// loads after the modules, so this pass meets a module's
+        /// declaration before the host's.
+        winners: HashMap<Identity, Declaration>,
+        /// What the execute pass will hold: one unit by name, and
+        /// privileged work.
+        only: Option<String>,
+        skip_privileged: bool,
+    },
     /// Change the machine; `force` lifts the overwrite protection.
     Execute {
         force: crate::model::action::ForceScope,
@@ -37,12 +47,36 @@ pub enum Mode {
         /// Identities the person passed over in the interactive
         /// walk; they stand as they are, this run.
         declined: std::collections::HashSet<String>,
+        /// The plan's winner of each identity a host file wins or two
+        /// declarations with different specs share, with its plan
+        /// verdict, taken from the whole plan before `--only` scopes
+        /// it. A declaration of such an identity whose spec in this
+        /// pass differs from the plan winner's spec writes nothing,
+        /// even one only this pass makes. A declaration with the plan
+        /// winner's spec is no loser: it writes at its own place.
+        winners: Vec<crate::model::action::Item>,
+        /// Declarations a host file overrides, with the plan pass's
+        /// verdict for each. The plan resolved their identities to the
+        /// host's spec, so this pass leaves them as they stand. Each
+        /// answers the config as the plan pass answered it, so a branch
+        /// on its result goes the way it went in the plan. The list
+        /// holds only what the plan pass declared. A declaration that
+        /// only this pass makes is not in it: `winners` holds it when
+        /// its identity has a winner and its spec differs.
+        overridden: Vec<crate::model::action::Item>,
+        /// Declarations the plan pass answered with the verdict of
+        /// the host declaration that wins their identity, each with
+        /// that verdict. Each answers this pass with it again, so the
+        /// config takes the branches it took in the plan. Whether it
+        /// writes is still the plan's fold. The answer is the plan's
+        /// prediction of what the winner does, not what it then did.
+        answered: Vec<crate::model::action::Item>,
     },
 }
 
 /// What a settled resource tells the config: the truth behind the
 /// frozen result table.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Truth {
     pub changed: bool,
     pub present: bool,
@@ -79,6 +113,19 @@ pub struct Engine {
     /// Planned actions by identity, in declaration order, for the
     /// plan verb's screen.
     items: RefCell<Vec<(Declaration, Action)>>,
+    /// Plan mode: the declarations answered with the verdict of their
+    /// identity's host winner, each with that verdict.
+    answered: RefCell<Vec<(Declaration, Action)>>,
+    /// Plan mode: whether the pass began an early answer. It is set
+    /// before the winner's verdict is computed, so an error raised
+    /// while computing it counts as an error in a pass that answered
+    /// early.
+    tried_early: std::cell::Cell<bool>,
+    /// Plan mode: whether computing an early answer raised an error.
+    /// The config can catch that error and go on, so the pass can end
+    /// without one and still hold a branch the execute pass never
+    /// takes.
+    early_failed: std::cell::Cell<bool>,
     /// How many resources changed so far, for the failure screen's
     /// "applied · not reached" honesty.
     changed: RefCell<usize>,
@@ -125,7 +172,7 @@ impl Engine {
     ) -> Result<Self, Error> {
         let apply_id = match mode {
             Mode::Execute { .. } => Some(journal.begin_apply()),
-            Mode::Plan => None,
+            Mode::Plan { .. } => None,
         };
         let lock = Lockfile::load(&paths)?;
         Ok(Self {
@@ -137,6 +184,9 @@ impl Engine {
             batch: RefCell::new(Vec::new()),
             truths: RefCell::new(HashMap::new()),
             items: RefCell::new(Vec::new()),
+            answered: RefCell::new(Vec::new()),
+            tried_early: std::cell::Cell::new(false),
+            early_failed: std::cell::Cell::new(false),
             changed: RefCell::new(0),
             protected: RefCell::new(Vec::new()),
             restarts_pending: RefCell::new(Vec::new()),
@@ -203,14 +253,16 @@ impl Engine {
     /// `None` when the answer is deferred behind the batch barrier.
     pub fn settle(&self, declaration: &Declaration) -> Result<Option<Truth>, Error> {
         match &self.mode {
-            Mode::Plan => {
-                let action = {
+            Mode::Plan { .. } => {
+                let compared = |declaration: &Declaration| {
                     let journal = self.journal.borrow();
                     compare(declaration, &self.paths, &journal, &self.lock)
                 };
+                let action = compared(declaration);
                 let truth = truth_of(&action);
                 self.items.borrow_mut().push((declaration.clone(), action));
-                Ok(Some(truth))
+                let answer = self.answer(declaration, |winner| Ok::<_, Error>(compared(winner)))?;
+                Ok(Some(answer.unwrap_or(truth)))
             }
             Mode::Execute { force, .. } => {
                 if let Some(held) = self.gate(declaration) {
@@ -230,7 +282,7 @@ impl Engine {
                         declaration: declaration.clone(),
                         optional: declaration.is_optional(),
                     });
-                    return Ok(None);
+                    return Ok(self.answered(declaration));
                 }
                 // Program order: anything else lands only after the
                 // pending packages do.
@@ -240,14 +292,64 @@ impl Engine {
                 if truth.changed {
                     self.tick(1);
                 }
-                Ok(Some(truth))
+                Ok(Some(self.answered(declaration).unwrap_or(truth)))
             }
         }
     }
 
+    /// Plan mode: a declaration whose identity a host declaration wins
+    /// with another spec answers with that winner's verdict, which
+    /// `verdict` gives. That verdict changes nothing and lists no item.
+    /// When the execute pass will hold the winner, the answer is that
+    /// nothing moved. The execute pass answers the declaration with
+    /// what this returns. `None` means the declaration answers with its
+    /// own verdict.
+    pub fn answer<E>(
+        &self,
+        declaration: &Declaration,
+        verdict: impl FnOnce(&Declaration) -> Result<Action, E>,
+    ) -> Result<Option<Truth>, E> {
+        let Mode::Plan {
+            winners,
+            only,
+            skip_privileged,
+        } = &self.mode
+        else {
+            return Ok(None);
+        };
+        let Some(winner) = winners
+            .get(&declaration.identity)
+            .filter(|winner| winner.spec != declaration.spec)
+        else {
+            return Ok(None);
+        };
+        self.tried_early.set(true);
+        let action = if held(only.as_deref(), *skip_privileged, winner) {
+            Action::InSync
+        } else {
+            verdict(winner).inspect_err(|_| self.early_failed.set(true))?
+        };
+        let truth = truth_of(&action);
+        self.answered
+            .borrow_mut()
+            .push((declaration.clone(), action));
+        Ok(Some(truth))
+    }
+
+    /// Execute mode: what the plan pass answered this declaration with
+    /// its winner's verdict. Declarations that share an identity and a
+    /// place share a spec, or the conflict lint refused the run, so the
+    /// first match is the answer they all had.
+    fn answered(&self, declaration: &Declaration) -> Option<Truth> {
+        let Mode::Execute { answered, .. } = &self.mode else {
+            return None;
+        };
+        find(answered, declaration).map(|item| truth_of(&item.action))
+    }
+
     /// Is this pass predicting rather than acting?
     pub const fn is_planning(&self) -> bool {
-        matches!(self.mode, Mode::Plan)
+        matches!(self.mode, Mode::Plan { .. })
     }
 
     /// Does the journal already acknowledge this identity?
@@ -295,7 +397,7 @@ impl Engine {
     /// the resource settled without running them.
     pub fn custom_gate(&self, declaration: &Declaration) -> Result<Option<Truth>, Error> {
         match &self.mode {
-            Mode::Plan => Ok(None),
+            Mode::Plan { .. } => Ok(None),
             Mode::Execute { .. } => {
                 if let Some(held) = self.gate(declaration) {
                     return Ok(Some(held));
@@ -307,33 +409,74 @@ impl Engine {
         }
     }
 
-    /// The gauntlet every executing resource passes. Outside the
-    /// person's choice — declined in the walk, or another module under
-    /// `--only` — nothing moves and the result reads as the machine
-    /// stands; privileged work under `--no-privileged` is counted and
-    /// named, never attempted without rights. `None` means proceed.
+    /// The gauntlet every executing resource passes. Declined in the
+    /// walk, nothing moves and the result reads as the machine stands.
+    /// Overridden by a host file, nothing moves and the result reads
+    /// as the plan pass answered it. Under another module's `--only`,
+    /// nothing moves, and the result reads as the machine stands unless
+    /// the plan pass answered it with its winner's verdict. Privileged
+    /// work under `--no-privileged` is counted and named, never
+    /// attempted without rights, and reads the same way. `None` means
+    /// proceed.
     fn gate(&self, declaration: &Declaration) -> Option<Truth> {
         let Mode::Execute {
             skip_privileged,
             only,
             declined,
+            winners,
+            overridden,
             ..
         } = &self.mode
         else {
             return None;
         };
-        if declined.contains(&declaration.identity.to_string())
-            || only
-                .as_deref()
-                .is_some_and(|only| !declaration.unit.is_named(only))
-        {
+        if declined.contains(&declaration.identity.to_string()) {
             return Some(Truth::UNCHANGED);
+        }
+        let answered = self.answered(declaration);
+        // Declarations that share an identity and a place share a
+        // spec, or the conflict lint refused the run. A built-in
+        // kind's verdict depends on the spec and on state the plan
+        // pass does not change, so for a built-in kind the first
+        // match gives the verdict they all had. A custom kind whose
+        // check keeps state can give two verdicts at one place, and
+        // each declaration there answers with the first.
+        if let Some(item) = find(overridden, declaration) {
+            return Some(answered.unwrap_or_else(|| truth_of(&item.action)));
+        }
+        // Another declaration of a contested identity, with a spec that
+        // differs from the plan winner's spec, whether or not the plan
+        // pass made it: it writes nothing and answers with its plan
+        // answer, or else with the verdict the plan gave the winner.
+        // The winner matches by unit and place, not spec, because a
+        // spec built from a result can differ between the passes and
+        // the winner must still write. A declaration with the plan
+        // winner's spec is no loser: it writes at its own place, and
+        // that keeps the key written when this pass does not reach the
+        // winner. When the winner's own spec differs between the
+        // passes, such a declaration and the winner both write.
+        if let Some(winner) = winners
+            .iter()
+            .find(|winner| winner.declaration.identity == declaration.identity)
+            && (winner.declaration.unit != declaration.unit
+                || winner.declaration.provenance != declaration.provenance)
+            && winner.declaration.spec != declaration.spec
+        {
+            return Some(
+                answered.unwrap_or_else(|| scoped(only.as_deref(), *skip_privileged, winner)),
+            );
+        }
+        if only
+            .as_deref()
+            .is_some_and(|only| !declaration.unit.is_named(only))
+        {
+            return Some(answered.unwrap_or(Truth::UNCHANGED));
         }
         if *skip_privileged && declaration.privileged {
             self.privileged_skipped
                 .borrow_mut()
                 .push(declaration.identity.to_string());
-            return Some(Truth::UNCHANGED);
+            return Some(answered.unwrap_or(Truth::UNCHANGED));
         }
         None
     }
@@ -385,12 +528,12 @@ impl Engine {
             *self.changed.borrow_mut() += 1;
             self.tick(1);
         }
-        Ok(Truth {
+        Ok(self.answered(declaration).unwrap_or(Truth {
             changed,
             present: true,
             failed: false,
             version: None,
-        })
+        }))
     }
 
     /// Run the pending package batch as one installer invocation per
@@ -569,16 +712,37 @@ impl Engine {
         })
     }
 
-    /// The plan pass's items, in declaration order.
-    pub fn into_items(self) -> Vec<crate::model::action::Item> {
-        self.items
-            .into_inner()
-            .into_iter()
-            .map(|(declaration, action)| crate::model::action::Item {
-                declaration,
-                action,
-            })
-            .collect()
+    /// Whether this plan pass began to answer any declaration with the
+    /// verdict of the winner of its identity, whether or not the answer
+    /// was reached.
+    pub const fn answered_early(&self) -> bool {
+        self.tried_early.get()
+    }
+
+    /// Whether this plan pass began an early answer it did not reach,
+    /// whether or not the config caught the error.
+    pub const fn early_failed(&self) -> bool {
+        self.early_failed.get()
+    }
+
+    /// The plan pass's items, in declaration order, and the
+    /// declarations it answered with their winner's verdict.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Vec<crate::model::action::Item>,
+        Vec<crate::model::action::Item>,
+    ) {
+        let items = |list: RefCell<Vec<(Declaration, Action)>>| {
+            list.into_inner()
+                .into_iter()
+                .map(|(declaration, action)| crate::model::action::Item {
+                    declaration,
+                    action,
+                })
+                .collect()
+        };
+        (items(self.items), items(self.answered))
     }
 
     /// Close an execute pass: run whatever the batch still holds,
@@ -662,6 +826,11 @@ impl Engine {
     /// Close a failed execute pass: keep what landed for undo, but
     /// never keep an empty entry.
     pub fn abort(&self) {
+        // The failure report is the next thing a person reads, and
+        // the progress line is still on that row. Taking it off here
+        // is what keeps the count from running into the first word
+        // of the report.
+        self.screen.progress_clear();
         self.settle_restarts();
         if let Some(id) = self.apply_id {
             self.journal.borrow_mut().discard_empty_apply(id);
@@ -702,7 +871,39 @@ fn humanize(seconds: u64) -> String {
     }
 }
 
-const fn truth_of(action: &Action) -> Truth {
+/// The item a list holds for this declaration, by identity and place.
+fn find<'a>(
+    items: &'a [crate::model::action::Item],
+    declaration: &Declaration,
+) -> Option<&'a crate::model::action::Item> {
+    items.iter().find(|item| {
+        item.declaration.identity == declaration.identity
+            && item.declaration.provenance == declaration.provenance
+    })
+}
+
+/// Whether the execute pass holds this declaration: outside the unit
+/// `--only` names, or privileged under `--no-privileged`.
+pub fn held(only: Option<&str>, skip_privileged: bool, declaration: &Declaration) -> bool {
+    only.is_some_and(|only| !declaration.unit.is_named(only))
+        || (skip_privileged && declaration.privileged)
+}
+
+/// What the config reads from a plan item under the run's scope: that
+/// nothing moved when the execute pass holds it, its verdict otherwise.
+pub fn scoped(
+    only: Option<&str>,
+    skip_privileged: bool,
+    item: &crate::model::action::Item,
+) -> Truth {
+    if held(only, skip_privileged, &item.declaration) {
+        Truth::UNCHANGED
+    } else {
+        truth_of(&item.action)
+    }
+}
+
+pub const fn truth_of(action: &Action) -> Truth {
     let (changed, present) = match action {
         Action::InSync | Action::Unchecked => (false, true),
         Action::Create => (true, false),

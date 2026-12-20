@@ -21,7 +21,7 @@ fn migrate(out: &Out) -> Result<ExitCode, Error> {
     // a newer niwa refuses here with the way out named.
     let _ = Journal::load(&paths.state)?;
     let _ = crate::lockfile::Lockfile::load(&paths)?;
-    super::run_pass(&paths, None)?;
+    super::run_pass(&paths, None, &crate::facts::Facts::gather(&paths))?;
     out.result(
         Mark::Ok,
         &format!(

@@ -1,0 +1,9 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+~ undo would reverse 3 changes
+  file:~/.beside-once
+  once:mark-once · cannot be taken back: `mark-once` already ran
+  run:echo ran >>$HOME/.once-log · cannot be taken back: `echo ran >>$HOME/.once-log` already ran
+✓ 1 change reversed

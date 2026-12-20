@@ -26,14 +26,17 @@ pub fn agent_plist(paths: &Paths, label: &str) -> PathBuf {
         .join(format!("{label}.plist"))
 }
 
-/// Where Homebrew puts a started service's plist.
-pub fn brew_service_plist(paths: &Paths, name: &str) -> PathBuf {
+/// Whether Homebrew has started a service: the plist it writes is
+/// there. Homebrew names that plist `sh.brew.<name>` or
+/// `homebrew.mxcl.<name>` depending on its version, and a machine
+/// keeps whichever name its Homebrew wrote, so either one counts.
+pub fn brew_service_started(paths: &Paths, name: &str) -> bool {
     // Tap-qualified names install under the formula's own tail.
     let name = name.rsplit('/').next().unwrap_or(name);
-    paths
-        .home
-        .join("Library/LaunchAgents")
-        .join(format!("homebrew.mxcl.{name}.plist"))
+    let agents = paths.home.join("Library/LaunchAgents");
+    ["sh.brew", "homebrew.mxcl"]
+        .iter()
+        .any(|prefix| agents.join(format!("{prefix}.{name}.plist")).is_file())
 }
 
 /// Build the plist a declaration describes. `~` in the program and

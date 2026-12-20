@@ -1,0 +1,8 @@
+---
+source: drills/runner/src/execute.rs
+assertion_line: 563
+expression: text
+---
+ init ──────────────────────────────
++ brew.formula:tree
+✓ 3 checked · 1 changed · [t]

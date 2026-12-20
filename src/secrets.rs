@@ -82,9 +82,11 @@ fn search(
                         }
                         // The file is there and will not open: that is
                         // a key problem, not an absence, and the words
-                        // must send the person to the key.
+                        // must send the person to the key. Every line
+                        // here follows the words "looked in", so this
+                        // one reads on from them.
                         _ => looked.push(format!(
-                            "secrets/{name}.age exists but did not decrypt · is this machine's sealing key the repo's? (`niwa seal-key restore`)"
+                            "secrets/{name}.age, which is there and did not open · is this machine's sealing key the repo's? (`niwa seal-key restore`)"
                         )),
                     }
                 }
@@ -147,6 +149,13 @@ pub fn identity(paths: &Paths) -> Result<age::x25519::Identity, Error> {
             });
         }
     }
+    // The sealing key stays X25519. A key of another kind is a
+    // different key file and a different recipient in every sealed
+    // archive, which is a change to the design and not to this call.
+    #[allow(
+        deprecated,
+        reason = "age deprecates new X25519 keys in favor of post-quantum ones; the design names X25519"
+    )]
     let identity = age::x25519::Identity::generate();
     std::fs::create_dir_all(&paths.state)
         .map_err(|error| Error::apply("creating the state directory", error))?;

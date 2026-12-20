@@ -37,7 +37,7 @@ pub fn run(out: &Out, diff: bool, json: bool) -> ExitCode {
 
 fn build(out: &Out) -> Result<(Plan, bool), Error> {
     let paths = Paths::resolve()?;
-    let (plan, analysis) = super::plan_pass(out, &paths)?;
+    let (plan, analysis) = super::plan_pass(out, &paths, None, false)?;
     Ok((plan, analysis.results_read))
 }
 

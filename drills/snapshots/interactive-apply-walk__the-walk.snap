@@ -1,0 +1,10 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+ init ──────────────────────────────
++ ~/.gitconfig
++ ~/.hushlogin
+file:~/.gitconfig · [y]es [s]kip [d]iff [a]ll [q]uit y
+file:~/.hushlogin · [y]es [s]kip [d]iff [a]ll [q]uit s
+✓ 3 checked · 1 changed · [t]

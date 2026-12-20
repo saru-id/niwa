@@ -21,8 +21,9 @@ fn export(out: &Out, markdown: bool) -> Result<ExitCode, Error> {
         ));
     }
     let paths = Paths::resolve()?;
-    let analysis = super::run_pass(&paths, None)?;
-    let name = crate::facts::Facts::gather(&paths).name;
+    let facts = crate::facts::Facts::gather(&paths);
+    let analysis = super::run_pass(&paths, None, &facts)?;
+    let name = facts.name;
 
     let mut document = String::new();
     let _ = writeln!(document, "# {name}\n");

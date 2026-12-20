@@ -1,0 +1,8 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+ init ──────────────────────────────
++ ~/.walk-case
+file:~/.walk-case · [y]es [s]kip [d]iff [a]ll [q]uit 
+✓ canceled · nothing changed

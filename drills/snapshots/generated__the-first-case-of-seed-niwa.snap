@@ -1,0 +1,30 @@
+---
+source: drills/runner/src/generate/mod.rs
+assertion_line: 126
+expression: "emit::render(&case, \"niwa\", VERSION, 8)"
+---
+--!strict
+-- generated · seed "niwa" · generator 3 · case 000
+-- declares github.release, brew.formula.tree, brew.cask · runs update, apply, undo, apply
+-- regenerate: cargo run -q -p drills-runner --bin drills -- generate --seed niwa --count 8
+return scenario {
+	name = "000-update-apply-undo-apply",
+	cites = {},
+	base = "lived-in",
+
+	steps = {
+		given.config [[
+			local niwa = require("@niwa")
+			niwa.github_release { repo = "drills/fd", bin = "fd" }
+			niwa.brew.formula "tree"
+			niwa.brew.cask "font-jetbrains-mono"
+		]],
+
+		sh [[mkdir -p "$HOME/.local/bin" "$HOMEBREW_PREFIX/Caskroom" "$HOMEBREW_PREFIX/Cellar"]],
+
+		run "niwa update",
+		run "niwa apply --yes",
+		run "niwa undo --yes",
+		run "niwa apply --yes",
+	},
+}

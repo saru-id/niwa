@@ -11,7 +11,7 @@
 #
 # NIWA_RELEASE_BASE overrides where releases are fetched from, for
 # mirrors and for testing. NIWA_VERSION pins a version.
-
+{
 set -eu
 
 main() {
@@ -128,6 +128,9 @@ else
 fi
 }
 
-# The whole script parses before one line runs: a connection that
-# drops mid-download executes nothing, instead of a prefix.
+# Every command stands in one group. It opens above `set -eu` and
+# closes on the last line. A shell that reads the script from a pipe
+# runs none of it until it reads the closing brace. So a download cut
+# short anywhere before that brace runs nothing.
 main "$@"
+}

@@ -5,7 +5,7 @@
 //! — unless one side is a host file, which is the override mechanism
 //! working as intended: later declaration wins, merged per key.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{Declaration, Identity, Provenance};
 
@@ -25,6 +25,33 @@ pub struct Analysis {
     /// Config-relative names of the chunks that loaded, for the
     /// unrequired-module lint.
     pub loaded: Vec<String>,
+}
+
+impl Analysis {
+    /// Every declaration a host file overrides, by identity and place:
+    /// the ones whose spec is not the spec their identity resolved to.
+    /// A declaration that only repeats the winner folds, and is not here.
+    pub fn overridden(&self) -> HashSet<(String, String)> {
+        let resolved: HashMap<&Identity, &super::Value> = self
+            .effective
+            .iter()
+            .map(|declaration| (&declaration.identity, &declaration.spec))
+            .collect();
+        self.all
+            .iter()
+            .filter(|declaration| {
+                resolved
+                    .get(&declaration.identity)
+                    .is_some_and(|spec| **spec != declaration.spec)
+            })
+            .map(|declaration| {
+                (
+                    declaration.identity.to_string(),
+                    declaration.provenance.to_string(),
+                )
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug)]
@@ -139,6 +166,7 @@ mod tests {
         let analysis = analyze(&declarations);
         assert_eq!(analysis.effective.len(), 1);
         assert!(analysis.conflicts.is_empty());
+        assert!(analysis.overridden().is_empty());
     }
 
     #[test]
@@ -164,6 +192,10 @@ mod tests {
         let analysis = analyze(&declarations);
         assert_eq!(analysis.effective.len(), 1);
         assert!(analysis.conflicts.is_empty());
+        assert_eq!(
+            analysis.overridden(),
+            HashSet::from([("defaults:d:k".to_string(), "test.luau:5".to_string())])
+        );
     }
 
     #[test]

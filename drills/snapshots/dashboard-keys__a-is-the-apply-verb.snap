@@ -1,0 +1,13 @@
+---
+source: drills/runner/src/execute.rs
+expression: text
+---
+ niwa · drillhost · 2 resources
+ 
+▸ 1 would change · file:~/.dash
+ 
+[a]pply  [p]lan  [r]eview  [u]pdate  [h]istory  [q]uit a
+ init ──────────────────────────────
++ ~/.dash
+apply 1 change? [y/N] y
+✓ 1 checked · 1 changed · [t]

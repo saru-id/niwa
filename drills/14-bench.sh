@@ -8,6 +8,7 @@
 # debug one on shared hardware — a regression that matters blows
 # through two seconds; scheduler noise does not.
 
+# shellcheck source=lib.sh source-path=SCRIPTDIR
 . "$(dirname "$0")/lib.sh"
 
 echo "drill: the budget"

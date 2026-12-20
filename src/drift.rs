@@ -435,7 +435,7 @@ fn still_present(paths: &Paths, journal: &Journal, raw: &str) -> bool {
         Kind::Npm => crate::npm::installed(key),
         Kind::Mise => crate::mise::installed(paths, key, None).is_some(),
         Kind::Service => crate::services::agent_plist(paths, key).is_file(),
-        Kind::BrewService => crate::services::brew_service_plist(paths, key).is_file(),
+        Kind::BrewService => crate::services::brew_service_started(paths, key),
         _ => false,
     }
 }
