@@ -21,14 +21,14 @@ added, such as `goto`, integers, and bitwise operators.
 
 ## Why a typed scripting language
 
-Three properties decided it. It has a real type system, so the API can
-describe itself: `niwa.finder` takes four views, the editor offers those
-four, and a fifth is an error before you save. It is sandboxed by
-construction rather than by removal, which is what the next section
-rests on. And it is small enough to embed in the tool, so a config error
-is a line number in your own file rather than a stack trace from
-somewhere else. The cost is real: editor support comes from `luau-lsp`,
-and there are fewer examples on the internet to copy from.
+Three properties of Luau decided it. Luau has a real type system, so the
+API can describe itself: `niwa.finder` takes four views, the editor
+offers those four, and a fifth is an error before you save. It ships with
+its sandbox, so niwa does not build one by taking things away. The next
+section rests on that. And it is small enough to embed in the tool, so a
+config error is a line number in your own file rather than a stack trace
+from somewhere else. The cost is real: editor support comes from
+`luau-lsp`, and there are fewer examples on the internet to copy from.
 
 Two Luau features also replaced concepts the API would otherwise
 need. String interpolation stands in for a template engine:
