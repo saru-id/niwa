@@ -724,6 +724,29 @@ fn a_command_between_the_module_and_the_host_reads_the_machine_as_it_stood() {
     assert_eq!(autohide(home.path()), Some(false));
 }
 
+/// The module declares the host's own value. Only the host's
+/// declaration writes the key, at the host's place: a command between
+/// them reads the machine before the write, and the module's result
+/// reads the host's verdict.
+#[test]
+fn a_module_declaration_with_the_hosts_value_writes_nothing() {
+    let home = home(
+        "local dock = niwa.dock { autohide = false }\n\
+         if dock.changed then\n  niwa.file(\"~/.branched\", { content = \"x\" })\nend\n",
+        "niwa.run('/usr/bin/plutil -extract autohide raw \"$HOME/Library/Preferences/com.apple.dock.plist\" \
+         >>\"$HOME/seen.log\" 2>/dev/null || echo none >>\"$HOME/seen.log\"', { unless = false })\n",
+        "niwa.dock { autohide = false }\n",
+    );
+    applied(home.path());
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("seen.log")).unwrap(),
+        "none\n"
+    );
+    assert_eq!(autohide(home.path()), Some(false));
+    assert_eq!(autohide_writes(home.path()), 1);
+    assert!(home.path().join(".branched").is_file());
+}
+
 /// A custom kind that copies a file. Its check reads the copy.
 const COPY_KIND: &str = "return niwa.resource(\"probe.copy\", {\n\
   check = function(h, s)\n\
