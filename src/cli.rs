@@ -3,7 +3,7 @@
 
 use clap::{Parser, Subcommand};
 
-/// niwa is a configuration tool for macOS. One Luau script declares
+/// niwa is a configuration tool for macOS. One Lua script declares
 /// what a machine should be. niwa makes it true, shows its work, and
 /// can undo it.
 #[derive(Parser)]
