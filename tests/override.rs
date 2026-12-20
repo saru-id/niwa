@@ -1683,3 +1683,51 @@ fn only_the_module_holds_a_declaration_only_the_execute_pass_makes() {
     assert_eq!(made(home.path(), ".d-"), [".d-false"]);
     assert!(home.path().join(".m").is_file());
 }
+
+/// The peak resident size, in bytes, of one `niwa plan` in `home`, read
+/// from `/usr/bin/time -l`. What the config prints goes nowhere.
+fn plan_peak(home: &Path) -> u64 {
+    let output = std::process::Command::new("/usr/bin/time")
+        .args([
+            "-l",
+            "/usr/bin/perl",
+            "-e",
+            "alarm shift; exec @ARGV or die \"exec: $!\"",
+            "--",
+            "60",
+        ])
+        .arg(env!("CARGO_BIN_EXE_niwa"))
+        .arg("plan")
+        .env_clear()
+        .env("HOME", home)
+        .env("NIWA_MANAGED_PREFS", home.join("managed"))
+        .env("HOMEBREW_PREFIX", home.join("brew"))
+        .env("PATH", home.join("bin"))
+        .envs(common::coverage_env())
+        .stdout(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    stderr(&output)
+        .lines()
+        .find(|line| line.contains("maximum resident set size"))
+        .and_then(|line| line.split_whitespace().next()?.parse().ok())
+        .unwrap()
+}
+
+/// One `print` of 100 MiB, with a host override, so the plan pass holds
+/// what the config prints, and with a host file that overrides
+/// nothing, so it does not. The hold checks the cap before it copies,
+/// so the two peaks are close.
+#[test]
+fn one_large_print_costs_the_hold_no_copy() {
+    let module = "print(string.rep(\"x\", 100 * 1024 * 1024))\nniwa.dock { autohide = true }\n";
+    let held = plan_peak(overriding(module, "niwa.dock { autohide = false }\n", false).path());
+    let plain = plan_peak(overriding(module, "", false).path());
+    // The plain peak is about 110 MB: the 100 MiB Lua string and the
+    // runtime. The hold may add at most its cap, 1 MiB, a ratio near
+    // 1.0. A copy of the printed text adds its 100 MiB again, a ratio
+    // near 1.9. A bound of 1.4 sits between them with room for noise
+    // in either.
+    assert!(held * 10 < plain * 14, "held {held} plain {plain}");
+}
