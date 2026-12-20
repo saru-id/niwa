@@ -1061,18 +1061,23 @@ fn a_host_declaration_behind_a_changed_result_keeps_the_command_running() {
 /// override of the module. Every real pass declares false. The
 /// module's declaration answers with its own verdict, and a command
 /// behind it runs on every apply while the key holds the host's value.
+/// The quiet pass's winner answers the host's own declaration early,
+/// and once the key holds false that answer differs from the host's
+/// verdict, so every plan after the first apply plans twice.
 #[test]
 fn a_host_value_the_quiet_pass_reads_as_the_modules_keeps_the_command_running() {
     let home = overriding(
-        COMMAND_BEHIND_THE_KEY,
-        "local p = niwa.run('/usr/bin/false', { unless = false, optional = true })\n\
-         niwa.dock { autohide = p.present }\n",
+        &format!("{THING}{COMMAND_BEHIND_THE_KEY}"),
+        PRESENT_HOST,
         false,
     );
+    write(home.path(), "modules/kinds.luau", COUNT_KIND);
     for round in 1..=3 {
         applied(home.path());
         assert_eq!(runs(home.path()), round);
+        let before = logged(home.path(), "count.log");
         assert_eq!(plan_exit(home.path()), Some(2));
+        assert_eq!(logged(home.path(), "count.log") - before, 2);
     }
     assert_eq!(autohide_writes(home.path()), 1);
     assert_eq!(autohide(home.path()), Some(false));
