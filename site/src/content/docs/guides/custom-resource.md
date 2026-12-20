@@ -6,7 +6,7 @@ next:
     label: Share a module
     why: a kind other people can use travels as a module
   - href: /reference/api/functions
-    label: Luau utilities
+    label: Lua utilities
     why: niwa.resource beside the rest of the functions
 ---
 

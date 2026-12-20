@@ -310,11 +310,11 @@ export const NAV: readonly NavGroup[] = [
     ],
   },
   {
-    label: 'Luau API',
+    label: 'Lua API',
     entries: [
       {
         path: '/reference/api',
-        title: 'The Luau API',
+        title: 'The Lua API',
         job: 'State the three layers, the exported types, and how the types reach the editor',
       },
       {
@@ -344,7 +344,7 @@ export const NAV: readonly NavGroup[] = [
       },
       {
         path: '/reference/api/functions',
-        title: 'Luau utilities',
+        title: 'Lua utilities',
         job: 'Utility functions and generic resource definition',
       },
       {

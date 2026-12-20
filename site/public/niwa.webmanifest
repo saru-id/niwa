@@ -1,7 +1,7 @@
 {
   "name": "niwa",
   "short_name": "niwa",
-  "description": "Declarative macOS setup, written in Luau.",
+  "description": "Declarative macOS setup, written in Lua.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

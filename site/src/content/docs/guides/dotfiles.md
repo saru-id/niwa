@@ -36,7 +36,7 @@ yours to keep: `niwa pull` offers the live bytes back to the repo
 instead of overwriting them.
 
 `mode` is a string of octal digits, `mode = "600"`. A number is refused
-by name, because Luau has no octal literal and a decimal there would set
+by name, because Lua has no octal literal and a decimal there would set
 the wrong bits.
 
 A directory source fans out to one resource per file inside it, each
