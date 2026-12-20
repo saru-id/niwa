@@ -359,6 +359,42 @@ fn an_overridden_formula_installs_where_the_host_declares_it() {
     assert_eq!((module.as_str(), host.as_str()), ("true-nil", "true-1.0"));
 }
 
+/// The host's value is built from `version`, which is nil in the plan
+/// pass and the installed version in the execute pass, so the winner's
+/// spec differs between the passes. The winner is the declaration at
+/// the winner's place, whatever its spec there: it still writes, once,
+/// and the module's other value writes nothing.
+#[test]
+fn a_winner_whose_spec_differs_between_the_passes_still_writes() {
+    let home = overriding(
+        "niwa.dock { tilesize = 30 }\n",
+        "local j = niwa.brew.formula \"jq\"\n\
+         niwa.dock { tilesize = if j.version then 48 else 36 }\n",
+        false,
+    );
+    let cellar = home.path().join("brew/Cellar/jq/1.7");
+    std::fs::create_dir_all(&cellar).unwrap();
+    std::fs::write(cellar.join("INSTALL_RECEIPT.json"), "{}").unwrap();
+    applied(home.path());
+    let dock =
+        plist::Value::from_file(home.path().join("Library/Preferences/com.apple.dock.plist"))
+            .unwrap();
+    let tilesize = dock.as_dictionary().unwrap().get("tilesize").cloned();
+    assert_eq!(tilesize, Some(plist::Value::Integer(48.into())));
+    let journal: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(home.path().join(".local/state/niwa/journal.json")).unwrap(),
+    )
+    .unwrap();
+    let writes = journal["applies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|apply| apply["steps"].as_array().unwrap())
+        .filter(|step| step["identity"] == "defaults:com.apple.dock:tilesize")
+        .count();
+    assert_eq!(writes, 1);
+}
+
 /// A custom kind's handlers run once, with the host's spec, where the
 /// host declares the resource. The command behind the module's result
 /// runs once.
