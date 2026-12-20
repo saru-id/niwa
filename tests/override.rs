@@ -1613,3 +1613,30 @@ fn an_early_answer_error_the_config_catches_plans_again_without_winners() {
     let after = stdout(&with_stubs(home.path(), &["plan"]));
     assert!(!after.contains("~/.ok-"), "{after}");
 }
+
+/// The h1 shape under `--only` the module: the module declares the key
+/// only in the execute pass, and the host file wins it. The host's
+/// unit is out of scope, so its declaration is held, and the module's
+/// is held as the plan winner's loser: the key is not written, and the
+/// module's result reads that nothing moved, as rule 6 says.
+#[test]
+fn only_the_module_holds_a_declaration_only_the_execute_pass_makes() {
+    let home = overriding(
+        "niwa.file(\"~/.m\", { content = \"x\" })\n\
+         local j = niwa.brew.formula \"jq\"\n\
+         if j.version then\n  local d = niwa.dock { autohide = true }\n  \
+         niwa.file(\"~/.d-\" .. tostring(d.changed), { content = \"x\" })\nend\n",
+        "niwa.dock { autohide = false }\n",
+        false,
+    );
+    let cellar = home.path().join("brew/Cellar/jq/1.7");
+    std::fs::create_dir_all(&cellar).unwrap();
+    std::fs::write(cellar.join("INSTALL_RECEIPT.json"), "{}").unwrap();
+    let apply = applied_with(home.path(), &["--only", "desktop"]);
+    assert!(apply.contains("2 checked · 2 changed"), "{apply}");
+    assert!(!apply.contains("autohide"), "{apply}");
+    assert_eq!(autohide(home.path()), None);
+    assert_eq!(autohide_writes(home.path()), 0);
+    assert_eq!(made(home.path(), ".d-"), [".d-false"]);
+    assert!(home.path().join(".m").is_file());
+}

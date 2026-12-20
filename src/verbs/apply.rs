@@ -61,6 +61,9 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
     let (mut intent, _) =
         super::plan_pass(out, &paths, options.only.as_deref(), options.no_privileged)?;
 
+    // The winners come from the whole plan: a host winner outside
+    // `--only` still holds another declaration of its key.
+    let winners = intent.contested();
     scope_to_only(&mut intent, options.only.as_deref())?;
 
     let pending = intent.pending();
@@ -97,7 +100,7 @@ fn apply(out: &Out, options: &Options) -> Result<ExitCode, Error> {
             skip_privileged: options.no_privileged,
             only: options.only.clone(),
             declined,
-            winners: intent.contested(),
+            winners,
             overridden: std::mem::take(&mut intent.overridden),
             answered: std::mem::take(&mut intent.answered),
         },
