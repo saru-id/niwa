@@ -47,6 +47,8 @@ return churn {
 	-- entry would hide them from every law.
 	moves { path = "~/Library/Caches/CloudKit/", why = "cloudd keeps its own record of the containers it syncs" },
 	moves { path = "~/Library/Caches/com.apple.CloudTelemetry/", why = "the telemetry service keeps what it has sent" },
+	moves { path = "~/Library/Caches/com.apple.amsengagementd/", why = "the media engagement daemon keeps a URL cache, SQLite in write-ahead mode" },
+	moves { path = "~/Library/Caches/com.apple.ap.adprivacyd/", why = "the ad privacy daemon keeps a URL cache, SQLite in write-ahead mode" },
 	moves { path = "~/Library/Caches/com.apple.AppleMediaServices/", why = "the App Store daemon keeps its metrics store, SQLite in write-ahead mode" },
 	moves { path = "~/Library/Caches/com.apple.dataaccess.dataaccessd/", why = "the account data daemon keeps a URL cache" },
 	moves { path = "~/Library/Caches/com.apple.feedbacklogger/", why = "the feedback logger keeps the logging configuration it fetched, and Siri's telemetry store beside it" },
@@ -76,6 +78,7 @@ return churn {
 	moves { path = "~/Library/Application Support/Knowledge/", why = "knowledgeC, the usage store CoreDuet keeps" },
 	moves { path = "~/Library/Application Support/com.apple.ProtectedCloudStorage/", why = "the protected cloud storage daemon keeps the key records it syncs" },
 	moves { path = "~/Library/Application Support/com.apple.TCC/", why = "the privacy database records what each app was asked for" },
+	moves { path = "~/Library/Application Support/com.apple.ap.promotedcontentd/", why = "the promoted content daemon remakes its store within a minute of boot, and rewrites the configuration it keeps there" },
 	moves { path = "~/Library/Application Support/com.apple.spotlight/", why = "Spotlight's list of the applications it indexes" },
 	moves { path = "~/Library/Application Support/locationaccessstored/", why = "the location access daemon builds its store of which app asked for a location" },
 	moves { path = "~/Library/Application Support/networkserviceproxy/", why = "the network service proxy keeps a Core Data store, SQLite in write-ahead mode" },
@@ -128,6 +131,7 @@ return churn {
 	moves { path = "~/Library/Preferences/com.apple.animoji.plist", why = "the avatar daemon records what it checked" },
 	moves { path = "~/Library/Preferences/com.apple.assistantd.plist", why = "the Siri daemon records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.biomesyncd.plist", why = "biomesyncd records its own last run" },
+	moves { path = "~/Library/Preferences/com.apple.bluetoothuserd.plist", why = "the Bluetooth user daemon starts when the machine is renamed and records the boot session it started in" },
 	moves { path = "~/Library/Preferences/com.apple.CallHistorySyncHelper.plist", why = "the call history sync helper records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.CloudKit.plist", why = "cloudd records its own state" },
 	moves { path = "~/Library/Preferences/com.apple.CloudSubscriptionFeatures.diagnostic.plist", why = "the subscription feature daemon records its own last run" },
@@ -139,6 +143,7 @@ return churn {
 	moves { path = "~/Library/Preferences/com.apple.DuetExpertCenter.AppPredictionExpert.plist", why = "CoreDuet records the predictions it scored" },
 	moves { path = "~/Library/Preferences/com.apple.financed.plist", why = "the Apple Pay daemon records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.homed.plist", why = "the HomeKit daemon records its own last run" },
+	moves { path = "~/Library/Preferences/com.apple.homeenergyd.plist", why = "the home energy daemon records its own state" },
 	moves { path = "~/Library/Preferences/com.apple.icloud.searchpartyuseragent.plist", why = "the Find My agent records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.iCloudNotificationAgent.plist", why = "the iCloud notification agent records its own last run" },
 	moves { path = "~/Library/Preferences/com.apple.imagent.plist", why = "the Messages agent records its own state" },
@@ -170,10 +175,13 @@ return churn {
 
 	-- The managed preference domains. /Library/Preferences is where a
 	-- privileged declaration writes, so these are named one file at a
-	-- time for the reason the user domains above are.
+	-- time for the reason the user domains above are. A scenario about
+	-- the login window's domain reads the file with expect.file, as one
+	-- about the global domain does.
 	moves { path = "[managed]/SystemConfiguration/", why = "configd rewrites the network and sharing state it keeps there" },
 	moves { path = "[managed]/com.apple.apsd.plist", why = "the push notification daemon records its own last run" },
 	moves { path = "[managed]/com.apple.SoftwareUpdate.plist", why = "softwareupdated records when it last looked for an update" },
+	moves { path = "[managed]/com.apple.loginwindow.plist", why = "loginwindow records the user at the automatic login, and rewrites the same keys within a minute of boot" },
 	moves { path = "[managed]/com.apple.networkextension.uuidcache.plist", why = "the network extension daemon keeps its own cache of identifiers" },
 	moves { path = "[managed]/com.apple.powerlogd.plist", why = "powerlogd records its own last run" },
 }
