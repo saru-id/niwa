@@ -119,6 +119,11 @@ pub struct Engine {
     /// while computing it counts as an error in a pass that answered
     /// early.
     tried_early: std::cell::Cell<bool>,
+    /// Plan mode: whether computing an early answer raised an error.
+    /// The config can catch that error and go on, so the pass can end
+    /// without one and still hold a branch the execute pass never
+    /// takes.
+    early_failed: std::cell::Cell<bool>,
     /// How many resources changed so far, for the failure screen's
     /// "applied · not reached" honesty.
     changed: RefCell<usize>,
@@ -179,6 +184,7 @@ impl Engine {
             items: RefCell::new(Vec::new()),
             answered: RefCell::new(Vec::new()),
             tried_early: std::cell::Cell::new(false),
+            early_failed: std::cell::Cell::new(false),
             changed: RefCell::new(0),
             protected: RefCell::new(Vec::new()),
             restarts_pending: RefCell::new(Vec::new()),
@@ -319,7 +325,7 @@ impl Engine {
         let action = if held(only.as_deref(), *skip_privileged, winner) {
             Action::InSync
         } else {
-            verdict(winner)?
+            verdict(winner).inspect_err(|_| self.early_failed.set(true))?
         };
         let truth = truth_of(&action);
         self.answered
@@ -705,6 +711,12 @@ impl Engine {
     /// was reached.
     pub const fn answered_early(&self) -> bool {
         self.tried_early.get()
+    }
+
+    /// Whether this plan pass began an early answer it did not reach,
+    /// whether or not the config caught the error.
+    pub const fn early_failed(&self) -> bool {
+        self.early_failed.get()
     }
 
     /// The plan pass's items, in declaration order, and the

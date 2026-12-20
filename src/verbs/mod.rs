@@ -282,21 +282,23 @@ fn replay(held: &Held) -> Result<(), Error> {
 /// pass will hold, when a plan precedes one.
 ///
 /// The rule: a plan pass's early answers stand only if the pass
-/// finishes without an error, holds no more of what the config prints
-/// than `HELD_CAP`, and gives each early answer exactly what the pass's
-/// own winner of that identity gets, under the scope the execute pass
-/// holds. Otherwise the pass is thrown away whole, and the config plans
-/// again with less. A pass that began an early answer counts as one
-/// that answered early, even when computing the answer raised the
-/// error. After the first pass, early answers that differ drop their
-/// winners. An error in a pass that answered early, held output past
-/// the cap, or a second difference drops every winner. A pass with no
-/// winners answers nothing early and holds nothing: it is the plan
-/// pass with no quiet run, and its outcome, success or error, is
-/// final. So no run plans more than three times, and a pass that began
-/// no early answer is final at once unless it printed past the cap.
-/// Each pass has its own engine and its own run of the config, so a
-/// discarded pass leaves nothing behind. A pass that may be thrown
+/// finishes without an error, reaches every early answer it begins,
+/// holds no more of what the config prints than `HELD_CAP`, and gives
+/// each early answer exactly what the pass's own winner of that
+/// identity gets, under the scope the execute pass holds. Otherwise
+/// the pass is thrown away whole, and the config plans again with
+/// less. An early answer that raised an error counts even when the
+/// config caught the error, and an error in a pass that began an early
+/// answer counts even when the answer raised it. After the first pass,
+/// early answers that differ drop their winners. An error in a pass
+/// that began an early answer, an early answer not reached, held
+/// output past the cap, or a second difference drops every winner. A
+/// pass with no winners answers nothing early and holds nothing: it is
+/// the plan pass with no quiet run, and its outcome, success or error,
+/// is final. So no run plans more than three times, and a pass that
+/// began no early answer is final at once unless it printed past the
+/// cap. Each pass has its own engine and its own run of the config, so
+/// a discarded pass leaves nothing behind. A pass that may be thrown
 /// away holds what the config prints, and only the kept pass's bytes
 /// are printed. A discarded pass asks the machine again.
 pub fn plan_pass(
@@ -325,7 +327,7 @@ pub fn plan_pass(
             .as_ref()
             .is_some_and(|printed| printed.borrow().over);
         let outcome = match ran {
-            _ if over => {
+            _ if over || engine.early_failed() => {
                 winners.clear();
                 None
             }

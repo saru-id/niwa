@@ -1575,3 +1575,41 @@ fn a_print_that_fails_partway_holds_what_the_built_in_writes() {
     assert!(stderr(&plan).contains("no text"), "{}", stderr(&plan));
     assert_eq!(stdout(&plan), "a\n");
 }
+
+/// The config catches with `pcall` the error the early answer raises:
+/// the host's spec fails its check at the module's place. The pass
+/// that began the answer and did not reach it is thrown away, and the
+/// config plans again without winners, as with an error it does not
+/// catch. Plan and apply then take one branch, as at c112137.
+#[test]
+fn an_early_answer_error_the_config_catches_plans_again_without_winners() {
+    let home = home(
+        "local thing = require(\"@self/modules/kinds\")\n\
+         local ok = pcall(thing, { name = \"t\", value = \"module\" })\n\
+         niwa.file(\"~/.ok-\" .. tostring(ok), { content = \"x\" })\n",
+        "require(\"@self/modules/state\").set()\n",
+        "local thing = require(\"@self/modules/kinds\")\nthing { name = \"t\", value = \"host\" }\n",
+    );
+    write(
+        home.path(),
+        "modules/kinds.luau",
+        "local niwa = require(\"@niwa\")\nlocal st = require(\"@self/modules/state\")\n\
+         return niwa.resource(\"probe.thing\", {\n\
+           check = function(h, s)\n\
+             if s.value == \"host\" and not st.ready() then error(\"not ready\") end\n\
+             return false\n\
+           end,\n\
+           apply = function(h, s) end,\n\
+           describe = function(s) return \"thing \" .. s.value end,\n\
+           reverse = false,\n\
+         })\n",
+    );
+    write(home.path(), "modules/state.luau", STATE);
+    let plan = stdout(&with_stubs(home.path(), &["plan"]));
+    assert!(plan.contains("~/.ok-true"), "{plan}");
+    assert!(!plan.contains("~/.ok-false"), "{plan}");
+    applied(home.path());
+    assert_eq!(made(home.path(), ".ok-"), [".ok-true"]);
+    let after = stdout(&with_stubs(home.path(), &["plan"]));
+    assert!(!after.contains("~/.ok-"), "{after}");
+}
