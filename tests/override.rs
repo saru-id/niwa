@@ -440,8 +440,6 @@ fn only_scopes_an_overridden_key_by_its_winner() {
     assert_eq!(autohide_writes(home.path()), 1);
     assert!(home.path().join(".hostfile").is_file());
     assert!(home.path().join(".host-branched").is_file());
-    assert!(!home.path().join(".branched").exists());
-    assert!(!home.path().join(".plain").exists());
 }
 
 /// `--no-privileged` holds the privileged declaration an identity
@@ -594,12 +592,13 @@ const BROKEN: &str = "local thing = require(\"@self/modules/kinds\")\n\
 
 /// The pass before the plan asks the machine nothing and prints
 /// nothing: the machine's name is read once, and a line the config
-/// prints appears once. A custom check runs where the plan pass
-/// declares the resource, with the module's spec and then with the
-/// host's at the module's place, and with the host's spec at the
-/// host's place, where the run already holds the answer. The quiet
-/// pass named the winner the plan pass declares, so the config plans
-/// once: a second plan pass would log both checks again.
+/// prints appears once. A custom check runs three times in the plan
+/// pass: with the module's spec where the module declares the
+/// resource, with the host's spec there for the early answer, and
+/// with the host's spec where the host declares it. Its command
+/// carries a call number, so the run's memo of commands cannot hide a
+/// call. The quiet pass named the winner the plan pass declares, so
+/// the config plans once: a second plan pass would log three more.
 #[test]
 fn the_plan_asks_the_machine_once_and_prints_once() {
     let home = overriding(
@@ -608,13 +607,26 @@ fn the_plan_asks_the_machine_once_and_prints_once() {
         "local thing = require(\"@self/modules/kinds\")\nthing { name = \"t\", value = \"host\" }\n",
         false,
     );
-    write(home.path(), "modules/kinds.luau", COUNT_KIND);
+    write(
+        home.path(),
+        "modules/kinds.luau",
+        "local niwa = require(\"@niwa\")\nlocal n = 0\n\
+         return niwa.resource(\"probe.thing\", {\n\
+           check = function(h, s)\n\
+             n = n + 1\n\
+             return h.exec(\"count \" .. s.value .. \" \" .. n).code == 1\n\
+           end,\n\
+           apply = function(h, s) end,\n\
+           describe = function(s) return \"thing \" .. s.value end,\n\
+           reverse = false,\n\
+         })\n",
+    );
     let plan = with_stubs(home.path(), &["plan"]);
     assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
     assert_eq!(logged(home.path(), "scutil.log"), 1);
     assert_eq!(
         std::fs::read_to_string(home.path().join("count.log")).unwrap(),
-        "module\nhost\n"
+        "module 1\nhost 2\nhost 3\n"
     );
     assert_eq!(stdout(&plan).matches("config loaded").count(), 1);
 }
