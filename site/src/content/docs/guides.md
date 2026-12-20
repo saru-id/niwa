@@ -48,4 +48,4 @@ Three other places answer three other questions.
   shortest useful one is
   [declared, actual, acknowledged](/concepts/model).
 - [Reference](/reference) is exhaustive. Every verb, every flag, every
-  call in the Luau API, and where each file lives.
+  call in the Lua API, and where each file lives.

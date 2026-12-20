@@ -1,19 +1,19 @@
 ---
-title: The Luau API
+title: The Lua API
 description: One table, three layers, one result type. This page states the shape of the API; the seven pages it routes to state every call in it.
 next:
   - href: /reference/api/packages
     label: Packages and tools
     why: seven calls install software, and most configs start there
   - href: /reference/api/functions
-    label: Luau utilities
+    label: Lua utilities
     why: it holds niwa.resource, the way past the nineteen built-in kinds
   - href: /reference/formats
     label: File formats
     why: it gives the exact shape of the .luaurc described here
 ---
 
-Your config is a Luau program. `require("@niwa")` returns one frozen table, and
+Your config is a Lua program. `require("@niwa")` returns one frozen table, and
 every effect on the machine is a call on it. There is no `io`, no `os.execute`,
 and no raw filesystem.
 
@@ -56,7 +56,7 @@ during `plan` too. A command needing administrator rights says
 
 ## Results and `changed`
 
-Every resource call returns a frozen `Result`. Branching is plain Luau. Program
+Every resource call returns a frozen `Result`. Branching is plain Lua. Program
 order is the order.
 
 ```luau
@@ -126,5 +126,5 @@ seven facts.
 | [System settings](/reference/api/settings) | 6 calls: preference domains, the Dock, the Finder, and three machine-wide settings |
 | [Services](/reference/api/services) | 3 calls: a launchd agent, a guarded command, a body that runs once |
 | [Manual steps](/reference/api/human) | 2 calls: the work only a person can do |
-| [Luau utilities](/reference/api/functions) | 8 functions, including `niwa.resource` |
+| [Lua utilities](/reference/api/functions) | 8 functions, including `niwa.resource` |
 | [Facts](/reference/api/facts) | 7 values the config can read about this machine |

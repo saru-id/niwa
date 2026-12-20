@@ -110,7 +110,7 @@ fn mode_field(spec: &SpecCtx<'_>, options: &Table) -> mlua::Result<Option<i64>> 
                 .map_err(|_| spec.fail("field `mode` does not parse as octal"))
         }
         mlua::Value::Integer(_) | mlua::Value::Number(_) => Err(spec.fail(
-            "field `mode` expects a string of octal digits, for example \"600\": Luau numbers have no octal form, and a decimal here would set the wrong bits",
+            "field `mode` expects a string of octal digits, for example \"600\": Lua numbers have no octal form, and a decimal here would set the wrong bits",
         )),
         other => Err(spec.fail(&format!(
             "field `mode` expects a string of octal digits, got {}",

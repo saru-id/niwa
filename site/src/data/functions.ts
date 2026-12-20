@@ -1,4 +1,4 @@
-/* The Luau utility functions, as data.
+/* The Lua utility functions, as data.
  *
  * These are the calls that are not resources: they return values, load
  * things, or define a kind. None of them produces a plan line. The

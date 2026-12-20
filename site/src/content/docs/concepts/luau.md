@@ -3,29 +3,34 @@ title: The config language
 description: Why the config is a typed script, what the sandbox buys, and where the types are actually enforced.
 next:
   - href: /reference/api
-    label: The Luau API
+    label: The Lua API
     why: the three layers and the exported types, in full
   - href: /concepts/limits
     label: What niwa will not do
     why: several of the refusals fall out of the sandbox
 ---
 
-The config is a Luau program. It runs top to bottom, and its order is
+The config is a Lua program. It runs top to bottom, and its order is
 the order things happen in. That one choice carries the rest of the
 tool, so it is worth saying what it buys.
 
+niwa runs the program with Luau. Luau is based on Lua 5.1 and keeps its
+features, except those it takes out for sandboxing. It adds types that
+you can use or leave out. It does not have what later Lua versions
+added, such as `goto`, integers, and bitwise operators.
+
 ## Why a typed scripting language
 
-Three properties decided it. It has a real type system, so the API can
-describe itself: `niwa.finder` takes four views, the editor offers those
-four, and a fifth is an error before you save. It is sandboxed by
-construction rather than by removal, which is what the next section
-rests on. And it is small enough to embed in the tool, so a config error
-is a line number in your own file rather than a stack trace from
-somewhere else. The cost is real: editor support comes from `luau-lsp`,
-and there are fewer examples on the internet to copy from.
+Three properties of Luau decided it. Luau has a real type system, so the
+API can describe itself: `niwa.finder` takes four views, the editor
+offers those four, and a fifth is an error before you save. It ships with
+its sandbox, so niwa does not build one by taking things away. The next
+section rests on that. And it is small enough to embed in the tool, so a
+config error is a line number in your own file rather than a stack trace
+from somewhere else. The cost is real: editor support comes from
+`luau-lsp`, and there are fewer examples on the internet to copy from.
 
-Two language features also replaced concepts the API would otherwise
+Two Luau features also replaced concepts the API would otherwise
 need. String interpolation stands in for a template engine:
 
 ```luau

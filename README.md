@@ -19,7 +19,7 @@
   <a href="https://github.com/saru-id/niwa/releases">Releases</a>
 </p>
 
-niwa is a configuration tool for macOS. A strict Luau program declares your packages, dotfiles, settings, services, and manual steps. niwa compares that declaration with the machine, prints the plan, and asks before changing anything.
+niwa is a configuration tool for macOS. A Lua program declares your packages, dotfiles, settings, services, and manual steps. niwa compares that declaration with the machine, prints the plan, and asks before changing anything.
 
 > [!WARNING]
 > niwa is under active construction and is not ready for regular use.
@@ -35,6 +35,8 @@ curl -fsSL niwa.rs | sh
 Run `niwa init` in a new shell. It creates a typed starter config from the current machine. Read [what the installer touches](https://niwa.rs/start) before running it.
 
 ## Describe your Mac
+
+niwa runs your config with Luau. Luau is based on Lua 5.1 and keeps its features, except those it takes out for sandboxing. It adds types that you can use or leave out. It does not have what later Lua versions added, such as `goto`, integers, and bitwise operators.
 
 Your config is a program, so declarations can share values and react to prior results. The shipped Luau types catch invalid calls in your editor and during `niwa check`.
 

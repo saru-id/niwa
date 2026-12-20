@@ -9,7 +9,7 @@ describe('the sidebar', () => {
       'Concepts',
       'Guides',
       'Commands',
-      'Luau API',
+      'Lua API',
       'Reference',
     ])
   })

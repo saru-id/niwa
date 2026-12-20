@@ -1,6 +1,6 @@
 # AGENTS.md
 
-niwa is a configuration tool for macOS. One Luau script declares what a
+niwa is a configuration tool for macOS. One Lua script declares what a
 machine should be. niwa makes it true, shows its work, and can undo it.
 
 The specification is the niwa design document, maintained alongside
