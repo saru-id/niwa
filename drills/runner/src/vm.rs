@@ -322,9 +322,10 @@ pub mod drive {
     ///
     /// It is the scenario's own id behind the prefix, so a person
     /// reading a failure knows which clone the report means without
-    /// looking anything up, and a nonce, because a scenario retried
-    /// on a fresh machine has two clones alive at once.
-    pub fn named(id: &str, nonce: u64) -> String {
+    /// looking anything up, and the run's serial number for the clone,
+    /// because a scenario retried on a fresh machine has two clones
+    /// alive at once.
+    pub fn named(id: &str, serial: u64) -> String {
         let held: String = id
             .chars()
             .map(|character| {
@@ -336,7 +337,7 @@ pub mod drive {
             })
             .take(NAME_CAP)
             .collect();
-        format!("{}{}-{nonce}", super::PREFIX, held.trim_matches('-'))
+        format!("{}{}-{serial}", super::PREFIX, held.trim_matches('-'))
     }
 
     /// Does this scenario keep the machine it failed on?

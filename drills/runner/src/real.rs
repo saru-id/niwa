@@ -80,7 +80,7 @@ pub struct Run {
     churn: Option<crate::machine::Churn>,
     /// No two clones of one run share a number, and a scenario judged
     /// on a second machine has two clones alive at once.
-    nonce: AtomicU64,
+    serial: AtomicU64,
     /// The runner and the slot this job is, on every ledger line.
     label: Option<String>,
     slot: usize,
@@ -158,7 +158,7 @@ impl Run {
             drift: None,
             marked: None,
             churn: None,
-            nonce: AtomicU64::new(0),
+            serial: AtomicU64::new(0),
             label: tier.label.clone(),
             slot: tier.slot,
         };
@@ -461,7 +461,7 @@ impl Run {
         // the teardown, so the count is of guests and never of
         // threads waiting to make one.
         let _permit = self.permits.take();
-        let name = named(&scenario.id, self.nonce.fetch_add(1, Ordering::Relaxed));
+        let name = named(&scenario.id, self.serial.fetch_add(1, Ordering::Relaxed));
         let pin = Pin {
             image: &image.name(),
             user: &image.user,
@@ -559,12 +559,12 @@ impl Run {
         };
         let _permit = self.permits.take();
         // A case judged again gets a home no case has lived in, which
-        // is what the nonce is for: the second attempt is a fresh
-        // home on the same machine.
+        // is what the serial number is for: the second attempt is a
+        // fresh home on the same machine.
         let case = format!(
             "{}-{}",
             scenario.id,
-            self.nonce.fetch_add(1, Ordering::Relaxed)
+            self.serial.fetch_add(1, Ordering::Relaxed)
         );
         // The serving computer is this one, so a case reaches it at
         // the loopback and the listener stands there and nowhere else.
@@ -779,7 +779,7 @@ mod tests {
             drift: None,
             marked: None,
             churn: None,
-            nonce: AtomicU64::new(0),
+            serial: AtomicU64::new(0),
             label: None,
             slot: 0,
         }
