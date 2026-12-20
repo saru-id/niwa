@@ -1235,23 +1235,23 @@ fn unanswered(response: &Response) -> String {
 /// `niwa uninstall` removes the file `current_exe()` names, and the
 /// developer's build is not a drill's to delete. A rebuild replaces
 /// the build's files, and a machine must not lose its shim in the
-/// middle of a run. A hard link costs nothing and keeps the file the
-/// machine was built with whatever happens to the build's own path, so
-/// it is what every machine gets. A file on another filesystem cannot
-/// be linked to, and that machine gets a copy: no scenario ever runs a
-/// file where the developer built it.
+/// middle of a run.
+///
+/// The machine gets a copy, never a second name for the build's file.
+/// macOS checks a program when it starts, and the kernel may name the
+/// file by any of its names. A file with a name in each machine lets
+/// that check read it by the name in a machine already deleted. The
+/// read fails and the system kills the process. A copy costs about a
+/// second over the stub suite, and on APFS it is a clone that takes no
+/// disk.
 pub fn stand_in(built: &Path, stood: &Path) -> Result<(), String> {
-    if std::fs::hard_link(built, stood).is_ok() {
-        return Ok(());
-    }
-    std::fs::copy(built, stood).map_err(|error| {
+    std::fs::copy(built, stood).map(drop).map_err(|error| {
         format!(
             "{} was not put on the machine at {}: {error}",
             built.display(),
             stood.display()
         )
-    })?;
-    Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -1664,6 +1664,33 @@ mod tests {
                 "{tool} no longer leads to a program"
             );
         }
+    }
+
+    /// A file stood on a machine has one name, in that machine alone.
+    /// The system checks a program by one of its file's names when it
+    /// starts, and a name in a machine already deleted gets it killed.
+    #[test]
+    fn a_stood_file_is_a_file_of_its_own() {
+        use std::os::unix::fs::MetadataExt as _;
+        let target = tempfile::tempdir().unwrap();
+        let built = target.path().join("niwa-drill-shim");
+        std::fs::copy(crate::probe::tests::shim(), &built).unwrap();
+        let before = std::fs::metadata(&built).unwrap();
+        let stood = target.path().join("stood");
+        stand_in(&built, &stood).unwrap();
+        let after = std::fs::metadata(&built).unwrap();
+        let own = std::fs::metadata(&stood).unwrap();
+        assert_eq!(own.nlink(), 1, "the stood file has another name");
+        assert_ne!(own.ino(), after.ino(), "the stood file is the built file");
+        assert_eq!(
+            after.nlink(),
+            before.nlink(),
+            "the built file gained a name"
+        );
+        assert_eq!(
+            std::fs::read(&stood).unwrap(),
+            std::fs::read(&built).unwrap()
+        );
     }
 
     /// The machine at this place on a ground, its tools linked to this
