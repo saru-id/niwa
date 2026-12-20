@@ -70,22 +70,26 @@ struct Held {
 /// The most a plan pass holds of what its config prints: 1 MiB. A
 /// config prints for a person, and 1 MiB is about 13,000 lines of 80
 /// characters, more than a plan shows anyone. The held bytes live
-/// outside the config's memory limit of 256 MB, so the cap keeps them
-/// small beside it. A pass that prints more is planned again with no
-/// winners, and that pass prints as it goes.
+/// outside the config's memory limit of 256 MiB, so the cap keeps them
+/// small beside it. The text of each value is built by `tostring`
+/// inside that limit before it reaches the hold, and the hold never
+/// copies more than the cap. A pass that prints more is planned again
+/// with no winners, and that pass prints as it goes.
 const HELD_CAP: usize = 1 << 20;
 
 impl Held {
-    /// Keep `bytes`, or, past the cap, let everything held go.
+    /// Keep `bytes`, or, when they would pass the cap, keep nothing
+    /// more and let everything held go.
     fn keep(&mut self, bytes: &[u8]) {
         if self.over {
             return;
         }
-        self.bytes.extend_from_slice(bytes);
-        if self.bytes.len() > HELD_CAP {
+        if self.bytes.len() + bytes.len() > HELD_CAP {
             self.over = true;
             self.bytes = Vec::new();
+            return;
         }
+        self.bytes.extend_from_slice(bytes);
     }
 }
 

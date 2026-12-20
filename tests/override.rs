@@ -1547,6 +1547,31 @@ fn a_pass_that_prints_past_the_cap_plans_again_without_winners() {
     }
 }
 
+/// One `print` of 3 MiB passes the cap in a single call: the hold lets
+/// it go without copying it, and the config plans again with no
+/// winners. Every byte is printed once, after the line before it.
+/// A line longer than the C library's output buffer can have niwa's
+/// own screen lines land inside it, with the hold or without.
+#[test]
+fn one_print_past_the_cap_plans_again_and_prints_once() {
+    let home = overriding(
+        &format!(
+            "{THING}print(\"head\")\nprint(string.rep(\"y\", 3 * 1024 * 1024))\n\
+             niwa.dock {{ autohide = true }}\n"
+        ),
+        "niwa.dock { autohide = false }\n",
+        false,
+    );
+    write(home.path(), "modules/kinds.luau", COUNT_KIND);
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+    let out = stdout(&plan);
+    assert_eq!(out.matches("head\n").count(), 1);
+    assert!(out.contains("head\nyy"));
+    assert_eq!(out.matches('y').count(), 3 * 1024 * 1024);
+    assert_eq!(logged(home.path(), "count.log"), 2);
+}
+
 /// A value whose `__tostring` raises an error stops `print` after the
 /// values before it. The held bytes are what the built-in `print`
 /// writes: caught, the next line continues the partial one. A partial
