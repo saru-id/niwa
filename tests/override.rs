@@ -501,11 +501,14 @@ fn no_privileged_holds_an_overridden_privileged_run_once() {
     assert_eq!(runs(home.path()), 0);
 }
 
-/// The quiet pass names the host's declaration as the winner. A module
-/// declaration only the passes that read results make loses to it and
-/// reads the host's verdict, so the command behind it runs once.
+/// A known limit: a module declaration only the passes that read
+/// results make. In the quiet pass the host's declaration overrides
+/// nothing, so the quiet pass names no winner, and the module's
+/// declaration answers with its own verdict, as at c112137. The key
+/// already holds the module's value, so the command behind it never
+/// runs. The host's value lands once, and the plan then empties.
 #[test]
-fn a_declaration_the_quiet_pass_never_makes_reads_the_winner() {
+fn a_declaration_the_quiet_pass_never_makes_answers_its_own_verdict() {
     let home = overriding(
         &format!(
             "local seen = niwa.file(\"~/.seen\", {{ content = \"x\" }})\n\
@@ -517,7 +520,7 @@ fn a_declaration_the_quiet_pass_never_makes_reads_the_winner() {
     );
     set_autohide(home.path(), true);
     applied(home.path());
-    assert_eq!(runs(home.path()), 1);
+    assert_eq!(runs(home.path()), 0);
     assert_eq!(autohide(home.path()), Some(false));
     assert_eq!(autohide_writes(home.path()), 1);
     assert_eq!(plan_exit(home.path()), Some(0));
@@ -1193,9 +1196,8 @@ fn a_host_declaration_behind_a_changed_result_keeps_the_command_running() {
 /// override of the module. Every real pass declares false. The
 /// module's declaration answers with its own verdict, and a command
 /// behind it runs on every apply while the key holds the host's value.
-/// The quiet pass's winner answers the host's own declaration early,
-/// and once the key holds false that answer differs from the host's
-/// verdict, so every plan after the first apply plans twice.
+/// The host's declaration overrides nothing in the quiet pass, so the
+/// quiet pass names no winner, and every plan plans once.
 #[test]
 fn a_host_value_the_quiet_pass_reads_as_the_modules_keeps_the_command_running() {
     let home = overriding(
@@ -1209,7 +1211,7 @@ fn a_host_value_the_quiet_pass_reads_as_the_modules_keeps_the_command_running() 
         assert_eq!(runs(home.path()), round);
         let before = logged(home.path(), "count.log");
         assert_eq!(plan_exit(home.path()), Some(2));
-        assert_eq!(logged(home.path(), "count.log") - before, 2);
+        assert_eq!(logged(home.path(), "count.log") - before, 1);
     }
     assert_eq!(autohide_writes(home.path()), 1);
     assert_eq!(autohide(home.path()), Some(false));
@@ -1570,6 +1572,22 @@ fn one_print_past_the_cap_plans_again_and_prints_once() {
     assert!(out.contains("head\nyy"));
     assert_eq!(out.matches('y').count(), 3 * 1024 * 1024);
     assert_eq!(logged(home.path(), "count.log"), 2);
+}
+
+/// A host file that overrides nothing names no winner: the plan pass
+/// holds nothing, prints as it goes, and plans once, however much the
+/// config prints.
+#[test]
+fn a_host_file_that_overrides_nothing_plans_once_whatever_it_prints() {
+    let home = overriding(&printing(2048), "niwa.dock { tilesize = 48 }\n", false);
+    write(home.path(), "modules/kinds.luau", COUNT_KIND);
+    let plan = with_stubs(home.path(), &["plan"]);
+    assert_eq!(plan.status.code(), Some(2), "{}", stderr(&plan));
+    assert_eq!(
+        printed_numbers(&stdout(&plan)),
+        (1..=2048).collect::<Vec<_>>()
+    );
+    assert_eq!(logged(home.path(), "count.log"), 1);
 }
 
 /// A value whose `__tostring` raises an error stops `print` after the
