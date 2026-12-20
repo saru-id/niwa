@@ -751,8 +751,8 @@ fn a_host_value_the_quiet_pass_reads_as_the_modules_is_written_once() {
 fn a_command_between_the_module_and_the_host_reads_the_machine_as_it_stood() {
     let home = home(
         "niwa.dock { autohide = true }\n",
-        "niwa.run('/usr/bin/plutil -extract autohide raw \"$HOME/Library/Preferences/com.apple.dock.plist\" \
-         >>\"$HOME/seen.log\" 2>/dev/null || echo none >>\"$HOME/seen.log\"', { unless = false })\n",
+        "niwa.run('v=$(/usr/bin/plutil -extract autohide raw \"$HOME/Library/Preferences/com.apple.dock.plist\" \
+         2>/dev/null) && echo \"$v\" >>\"$HOME/seen.log\" || echo none >>\"$HOME/seen.log\"', { unless = false })\n",
         "niwa.dock { autohide = false }\n",
     );
     applied(home.path());
@@ -773,8 +773,8 @@ fn a_module_declaration_with_the_hosts_value_writes_it_at_its_place() {
     let home = home(
         "local dock = niwa.dock { autohide = false }\n\
          if dock.changed then\n  niwa.file(\"~/.branched\", { content = \"x\" })\nend\n",
-        "niwa.run('/usr/bin/plutil -extract autohide raw \"$HOME/Library/Preferences/com.apple.dock.plist\" \
-         >>\"$HOME/seen.log\" 2>/dev/null || echo none >>\"$HOME/seen.log\"', { unless = false })\n",
+        "niwa.run('v=$(/usr/bin/plutil -extract autohide raw \"$HOME/Library/Preferences/com.apple.dock.plist\" \
+         2>/dev/null) && echo \"$v\" >>\"$HOME/seen.log\" || echo none >>\"$HOME/seen.log\"', { unless = false })\n",
         "niwa.dock { autohide = false }\n",
     );
     applied(home.path());
