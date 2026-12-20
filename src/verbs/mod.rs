@@ -192,21 +192,20 @@ pub fn secrets_used(paths: &Paths) -> Option<Vec<(String, Option<String>)>> {
 /// of that run declares with another spec, from a quiet run of the
 /// config before a plan pass. A host declaration that overrides
 /// nothing there is no winner, so a config whose host file overrides
-/// nothing holds no output and plans once. It runs the config with no engine,
-/// as `check` does, but skips `check`'s tests of `@self` sources and
-/// of the gate. It compares nothing, runs no command, looks up no
-/// secret, and every result it reads says nothing changed and that the
-/// resource is present. It reads the plan pass's facts and prints
-/// nothing. It has its own time limit, so a plan runs the config's
-/// code twice. It cannot fail the run: when it raises an error or
-/// finds a conflict it names no winner, and the plan pass reports what
-/// is wrong. A declaration that depends on a result can make it name
-/// a winner the plan pass does not declare, or miss one it does: a
-/// module declaration only the passes that read results make is
-/// missed.
-/// `plan_pass` plans again when an early answer from a wrong winner
-/// differs from what the plan's own winner gets. A declaration whose
-/// winner it missed answers with its own verdict.
+/// nothing holds no output and plans once. It runs the config with
+/// no engine, as `check` does, but skips `check`'s tests of `@self`
+/// sources and of the gate. It compares nothing, runs no command,
+/// looks up no secret, and every result it reads says nothing changed
+/// and that the resource is present. It reads the plan pass's facts
+/// and prints nothing. It has its own time limit, so a plan runs the
+/// config's code twice. It cannot fail the run: when it raises an
+/// error or finds a conflict it names no winner, and the plan pass
+/// reports what is wrong. A declaration that depends on a result can
+/// make it name a winner the plan pass does not declare, or miss one
+/// it does: a module declaration only the passes that read results
+/// make is missed. `plan_pass` plans again when an early answer from
+/// a wrong winner differs from what the plan's own winner gets. A
+/// declaration whose winner it missed answers with its own verdict.
 fn host_winners(
     paths: &Paths,
     facts: &crate::facts::Facts,
