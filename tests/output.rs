@@ -877,3 +877,63 @@ fn force_takes_targets_and_protection_shows_the_diff() {
         "the unnamed file keeps its hand edits"
     );
 }
+
+/// Apply and then plan `niwa.brew.service "redis"` against a stub brew
+/// whose `services start` writes the plist under `plist`'s name, or
+/// writes nothing when `plist` is empty.
+fn brew_service_runs(plist: &str) -> (std::process::Output, std::process::Output) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("stub-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(
+        bin.join("brew"),
+        "#!/bin/sh\ncase \"$1\" in\ninstall)\n  shift\n  for name in \"$@\"; do\n    \
+         /bin/mkdir -p \"$HOMEBREW_PREFIX/Cellar/$name/1.0\" || exit 1\n    \
+         echo '{}' >\"$HOMEBREW_PREFIX/Cellar/$name/1.0/INSTALL_RECEIPT.json\" || exit 1\n  \
+         done ;;\nservices)\n  test -z \"$PLIST\" && exit 0\n  \
+         /bin/mkdir -p \"$HOME/Library/LaunchAgents\" || exit 1\n  \
+         echo '<plist/>' >\"$HOME/Library/LaunchAgents/$PLIST.$3.plist\" ;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("brew"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(
+        home.path(),
+        "init.luau",
+        "local niwa = require(\"@niwa\")\nniwa.brew.service \"redis\"\n",
+    );
+    let envs = [("PATH", bin.to_str().unwrap()), ("PLIST", plist)];
+    let apply = niwa(home.path(), &envs, &["apply", "--yes", "--dirty"]);
+    let plan = niwa(home.path(), &envs, &["plan"]);
+    (apply, plan)
+}
+
+#[test]
+fn a_brew_service_reads_as_started_under_either_plist_name() {
+    // Current Homebrew writes `sh.brew.<name>`, and an older one
+    // writes `homebrew.mxcl.<name>`.
+    for plist in ["sh.brew", "homebrew.mxcl"] {
+        let (apply, plan) = brew_service_runs(plist);
+        assert_eq!(apply.status.code(), Some(0), "{plist}: {}", stderr(&apply));
+        assert_eq!(plan.status.code(), Some(0), "{plist}: {}", stdout(&plan));
+    }
+}
+
+#[test]
+fn a_brew_service_with_no_plist_fails_and_stays_pending() {
+    let (apply, plan) = brew_service_runs("");
+    assert_eq!(apply.status.code(), Some(1), "{}", stderr(&apply));
+    let text = stderr(&apply);
+    assert!(
+        text.contains(
+            "brew.service:redis failed · init.luau:2\n  brew services start redis (exit 0)"
+        ),
+        "{text}"
+    );
+    assert_eq!(plan.status.code(), Some(2), "{}", stdout(&plan));
+    assert!(
+        stdout(&plan).contains("brew.service:redis"),
+        "{}",
+        stdout(&plan)
+    );
+}

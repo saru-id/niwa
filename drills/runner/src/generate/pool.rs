@@ -177,7 +177,9 @@ pub const POOL: [Declaration; 12] = [
         reads: 0,
         racy: false,
         home_only: false,
-        drift: Some("rm -f $HOME/Library/LaunchAgents/homebrew.mxcl.redis.plist"),
+        drift: Some(
+            "rm -f $HOME/Library/LaunchAgents/sh.brew.redis.plist $HOME/Library/LaunchAgents/homebrew.mxcl.redis.plist",
+        ),
     },
     Declaration {
         shape: "npm.global",

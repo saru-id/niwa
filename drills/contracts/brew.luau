@@ -168,7 +168,8 @@ return contract {
 		},
 
 		-- Homebrew writes the agent plist, and niwa's own check reads
-		-- that plist back rather than asking brew again.
+		-- that plist back rather than asking brew again. The stub is
+		-- current Homebrew, which names the plist `sh.brew.<formula>`.
 		entry {
 			name = "services-start",
 			cite = "src/services.rs:brew_service_start",
@@ -178,7 +179,7 @@ return contract {
 				exit = 0,
 				effect = {
 					fs.write(
-						"{home}/Library/LaunchAgents/homebrew.mxcl.{formula}.plist",
+						"{home}/Library/LaunchAgents/sh.brew.{formula}.plist",
 						'<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict/></plist>\n'
 					),
 				},
@@ -192,7 +193,12 @@ return contract {
 			types = { formula = "name" },
 			respond = {
 				exit = 0,
-				effect = { fs.remove("{home}/Library/LaunchAgents/homebrew.mxcl.{formula}.plist") },
+				-- The real stop takes the plist away under either name
+				-- a Homebrew of any version wrote.
+				effect = {
+					fs.remove("{home}/Library/LaunchAgents/sh.brew.{formula}.plist"),
+					fs.remove("{home}/Library/LaunchAgents/homebrew.mxcl.{formula}.plist"),
+				},
 			},
 		},
 	},

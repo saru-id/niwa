@@ -188,7 +188,7 @@ return scenario {
 
 		-- 19 · 10.10 · a declared agent and a brew service
 		sh [[test -f "$HOME/Library/LaunchAgents/dev.stefan.notes-sync.plist" || exit 1
-			test -f "$HOME/Library/LaunchAgents/homebrew.mxcl.redis.plist"]],
+			test -f "$HOME/Library/LaunchAgents/sh.brew.redis.plist"]],
 
 		-- 20 · 10.11 · one file per file of the directory source
 		sh [[cmp -s "$HOME/.local/bin/notes-sync" "$HOME/.config/niwa/files/bin/notes-sync" || exit 1

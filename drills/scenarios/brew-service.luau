@@ -12,6 +12,13 @@
 -- redis is the formula because it is the pool's service formula.
 -- Nothing else in this scenario depends on which server it is.
 --
+-- The drill image pins its recipe and its base, not a version of
+-- Homebrew. Current Homebrew names the plist and the launchd label
+-- `sh.brew.redis`, and an older one names both `homebrew.mxcl.redis`.
+-- niwa accepts either, so steps 6, 7, 11 and 12 accept either too.
+-- One path is all `expect.file` names, so those steps are shell
+-- checks.
+--
 -- The bottle is fetched by the scenario's own hand first. `brew
 -- uninstall` does not clear Homebrew's download cache, so an undo
 -- leaves the bottle in ~/Library/Caches/Homebrew, and a law would read
@@ -43,11 +50,14 @@ return scenario {
 		expect.calls("brew install redis"):before("brew services start redis"),
 
 		-- 6 · Homebrew's own plist is the receipt niwa reads back
-		expect.file("~/Library/LaunchAgents/homebrew.mxcl.redis.plist"):exists(),
+		sh [[test -f "$HOME/Library/LaunchAgents/sh.brew.redis.plist" ||
+			test -f "$HOME/Library/LaunchAgents/homebrew.mxcl.redis.plist"]],
 
 		-- 7 · and the server is running, which is the half of this
 		--     claim no fixture can answer
-		sh [[launchctl print "gui/$(id -u)/homebrew.mxcl.redis" |
+		sh [[launchctl print "gui/$(id -u)/sh.brew.redis" 2>/dev/null |
+			grep -q "state = running" ||
+			launchctl print "gui/$(id -u)/homebrew.mxcl.redis" |
 			grep -q "state = running"]],
 
 		-- 8 · the machine matches the declaration, read from the
@@ -60,8 +70,11 @@ return scenario {
 		-- 10
 		expect.calls("brew services stop redis"):count(1),
 
-		-- 11, 12 · the plist is unregistered and launchd lets it go
-		expect.file("~/Library/LaunchAgents/homebrew.mxcl.redis.plist"):absent(),
-		sh [[! launchctl print "gui/$(id -u)/homebrew.mxcl.redis" >/dev/null 2>&1]],
+		-- 11, 12 · the plist is unregistered under either name, and
+		--          launchd lets go of either label
+		sh [[test ! -e "$HOME/Library/LaunchAgents/sh.brew.redis.plist" &&
+			test ! -e "$HOME/Library/LaunchAgents/homebrew.mxcl.redis.plist"]],
+		sh [[! launchctl print "gui/$(id -u)/sh.brew.redis" >/dev/null 2>&1 &&
+			! launchctl print "gui/$(id -u)/homebrew.mxcl.redis" >/dev/null 2>&1]],
 	},
 }

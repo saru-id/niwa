@@ -63,7 +63,7 @@ pub fn compare(
             None => Action::Create,
         },
         Kind::BrewService => {
-            if crate::services::brew_service_plist(paths, &declaration.identity.key).is_file() {
+            if crate::services::brew_service_started(paths, &declaration.identity.key) {
                 Action::InSync
             } else {
                 Action::Create
@@ -360,6 +360,40 @@ mod tests {
             compare(&declaration, &paths, &journal, &lock_default()),
             Action::Create
         ));
+    }
+
+    #[test]
+    fn a_brew_service_is_started_under_either_plist_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_in(dir.path());
+        let agents = dir.path().join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        let declaration = Declaration {
+            identity: Identity::new(Kind::BrewService, "homebrew/core/redis"),
+            spec: Value::Map(BTreeMap::new()),
+            provenance: Provenance {
+                file: "test.luau".to_string(),
+                line: 1,
+            },
+            unit: Unit::Init,
+            privileged: false,
+        };
+        let journal = Journal::default();
+        assert!(matches!(
+            compare(&declaration, &paths, &journal, &lock_default()),
+            Action::Create
+        ));
+        for name in ["sh.brew.redis.plist", "homebrew.mxcl.redis.plist"] {
+            std::fs::write(agents.join(name), "<plist/>\n").unwrap();
+            assert!(
+                matches!(
+                    compare(&declaration, &paths, &journal, &lock_default()),
+                    Action::InSync
+                ),
+                "{name}"
+            );
+            std::fs::remove_file(agents.join(name)).unwrap();
+        }
     }
 
     #[test]

@@ -31,7 +31,7 @@ return scenario {
 		expect.calls("brew install redis"):before("brew services start redis"),
 
 		-- 6 · Homebrew's own plist is the receipt niwa reads back
-		expect.file("~/Library/LaunchAgents/homebrew.mxcl.redis.plist"):exists(),
+		expect.file("~/Library/LaunchAgents/sh.brew.redis.plist"):exists(),
 
 		-- 7
 		run "niwa plan",

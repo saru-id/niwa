@@ -280,7 +280,7 @@ fn apply_brew_service(
 ) -> Result<(Outcome, Option<Effect>), Error> {
     let name = &declaration.identity.key;
     let invocation = crate::services::brew_service_start(name);
-    if !crate::services::brew_service_plist(paths, name).is_file() {
+    if !crate::services::brew_service_started(paths, name) {
         return Err(Error::ResourceFailed {
             identity: declaration.identity.to_string(),
             provenance: declaration.provenance.to_string(),
