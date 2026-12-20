@@ -417,7 +417,9 @@ fn spawn_prefetches(
 }
 
 /// `--only` scopes the run to one unit; a name nothing answers to is
-/// a refusal, not a silent no-op.
+/// a refusal, not a silent no-op. A unit whose every declaration a
+/// host file overrides has no item, only overridden declarations, and
+/// it still answers to its name.
 fn scope_to_only(intent: &mut crate::model::action::Plan, only: Option<&str>) -> Result<(), Error> {
     let Some(only) = only else {
         return Ok(());
@@ -425,6 +427,7 @@ fn scope_to_only(intent: &mut crate::model::action::Plan, only: Option<&str>) ->
     if !intent
         .items
         .iter()
+        .chain(&intent.overridden)
         .any(|item| item.declaration.unit.is_named(only))
     {
         return Err(Error::Apply {

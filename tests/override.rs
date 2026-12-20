@@ -1731,3 +1731,56 @@ fn one_large_print_costs_the_hold_no_copy() {
     // in either.
     assert!(held * 10 < plain * 14, "held {held} plain {plain}");
 }
+
+/// A module whose every declaration the host file overrides with
+/// another value is still a unit `--only` can name. The scoped plan
+/// holds nothing of it, so the apply has nothing to do: it writes no
+/// key and no journal step, and the execute pass does not run, so the
+/// line the config prints appears once.
+#[test]
+fn only_a_module_the_host_overrides_whole_has_nothing_to_do() {
+    let home = overriding(
+        "print(\"config ran\")\nniwa.dock { autohide = true }\n",
+        "niwa.dock { autohide = false }\n",
+        false,
+    );
+    let output = apply_output(home.path(), &["--only", "desktop"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let screen = stdout(&output);
+    assert!(screen.contains("0 resources · nothing to do"), "{screen}");
+    assert_eq!(screen.matches("config ran").count(), 1, "{screen}");
+    assert_eq!(autohide(home.path()), None);
+    assert_eq!(autohide_writes(home.path()), 0);
+}
+
+/// The same module with one item of its own: under `--only` that item
+/// lands, and the key the host file wins is not written.
+#[test]
+fn only_a_module_the_host_overrides_in_part_applies_its_own_item() {
+    let home = overriding(
+        "niwa.dock { autohide = true }\nniwa.file(\"~/.mine\", { content = \"x\" })\n",
+        "niwa.dock { autohide = false }\n",
+        false,
+    );
+    applied_with(home.path(), &["--only", "desktop"]);
+    assert!(home.path().join(".mine").is_file());
+    assert_eq!(autohide(home.path()), None);
+    assert_eq!(autohide_writes(home.path()), 0);
+}
+
+/// A name no unit answers to is still refused.
+#[test]
+fn only_a_name_nothing_answers_to_is_refused() {
+    let home = overriding(
+        "niwa.dock { autohide = true }\n",
+        "niwa.dock { autohide = false }\n",
+        false,
+    );
+    let output = apply_output(home.path(), &["--only", "zz"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stderr(&output),
+        "applying --only zz failed\n  no module or host has that name\n"
+    );
+    assert_eq!(autohide(home.path()), None);
+}
